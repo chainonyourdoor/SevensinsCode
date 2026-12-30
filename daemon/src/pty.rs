@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TerminalSnapshot {
@@ -69,14 +70,21 @@ impl ActivePty {
 pub struct PtyManager {
     paths: DaemonPaths,
     active: Mutex<Option<ActivePty>>,
+    updates: broadcast::Sender<TerminalSnapshot>,
 }
 
 impl PtyManager {
     pub fn new(paths: DaemonPaths) -> Arc<Self> {
+        let (updates, _) = broadcast::channel(128);
         Arc::new(Self {
             paths,
             active: Mutex::new(None),
+            updates,
         })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<TerminalSnapshot> {
+        self.updates.subscribe()
     }
 
     pub fn start(&self, cwd_opt: Option<&str>, cols: u16, rows: u16) -> Result<TerminalSnapshot, String> {
@@ -99,6 +107,11 @@ impl PtyManager {
         let r_flag = Arc::clone(&running);
         let r_exit = Arc::clone(&exit_code);
         let r_buf = Arc::clone(&transcript);
+        let r_tx = self.updates.clone();
+        let r_sid = session_id.clone();
+        let r_cwd = cwd.clone();
+        let r_cols = Arc::new(Mutex::new((cols, rows)));
+        let r_cols_reader = Arc::clone(&r_cols);
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while r_flag.load(Ordering::Relaxed) {
@@ -107,7 +120,7 @@ impl PtyManager {
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                let ready = unsafe { libc::poll(&mut pfd, 1, 150) };
+                let ready = unsafe { libc::poll(&mut pfd, 1, 80) };
                 if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
                     let n = unsafe {
                         libc::read(master_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
@@ -116,7 +129,7 @@ impl PtyManager {
                         break;
                     }
                     let chunk = sanitize_pty_chunk(&String::from_utf8_lossy(&buf[..n as usize]));
-                    if let Ok(mut g) = r_buf.lock() {
+                    let snap_out = if let Ok(mut g) = r_buf.lock() {
                         g.push_str(&chunk);
                         if g.len() > 96_000 {
                             let mut cut = g.len() - 64_000;
@@ -125,7 +138,20 @@ impl PtyManager {
                             }
                             g.drain(..cut);
                         }
-                    }
+                        g.clone()
+                    } else {
+                        String::new()
+                    };
+                    let (cur_c, cur_r) = r_cols_reader.lock().map(|g| *g).unwrap_or((cols, rows));
+                    let _ = r_tx.send(TerminalSnapshot {
+                        session_id: r_sid.clone(),
+                        running: true,
+                        exit_code: None,
+                        cwd: r_cwd.clone(),
+                        cols: cur_c,
+                        rows: cur_r,
+                        output: snap_out,
+                    });
                 } else if ready > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR)) != 0 {
                     break;
                 }
@@ -141,6 +167,17 @@ impl PtyManager {
                 *g = Some(code);
             }
             r_flag.store(false, Ordering::Relaxed);
+            let snap_out = r_buf.lock().map(|g| g.clone()).unwrap_or_default();
+            let (cur_c, cur_r) = r_cols_reader.lock().map(|g| *g).unwrap_or((cols, rows));
+            let _ = r_tx.send(TerminalSnapshot {
+                session_id: r_sid,
+                running: false,
+                exit_code: Some(code),
+                cwd: r_cwd,
+                cols: cur_c,
+                rows: cur_r,
+                output: snap_out,
+            });
         });
 
         // Give bash a brief moment to emit initial prompt
@@ -162,6 +199,7 @@ impl PtyManager {
         };
         let snap = active.snapshot();
         *self.active.lock().unwrap() = Some(active);
+        let _ = self.updates.send(snap.clone());
         Ok(snap)
     }
 
@@ -169,7 +207,7 @@ impl PtyManager {
         self.active.lock().unwrap().as_ref().map(|a| a.snapshot())
     }
 
-    pub fn send_input(&self, data: &str) -> Result<TerminalSnapshot, String> {
+    pub fn write_raw(&self, data: &str) -> Result<(), String> {
         let guard = self.active.lock().unwrap();
         let active = guard.as_ref().ok_or_else(|| "No active terminal session".to_string())?;
         if !active.running.load(Ordering::Relaxed) {
@@ -190,9 +228,13 @@ impl PtyManager {
             }
             off += n as usize;
         }
-        // Brief settle so immediate shell echo / prompt redraw is returned in snapshot
-        std::thread::sleep(Duration::from_millis(35));
-        Ok(active.snapshot())
+        Ok(())
+    }
+
+    pub fn send_input(&self, data: &str) -> Result<TerminalSnapshot, String> {
+        self.write_raw(data)?;
+        std::thread::sleep(Duration::from_millis(25));
+        self.state().ok_or_else(|| "No active terminal session".to_string())
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
@@ -328,8 +370,10 @@ fn sanitize_pty_chunk(raw: &str) -> String {
                         }
                         seq.push(ch);
                     }
-                    // Keep SGR colors ('m') and erase/home controls ('J', 'K', 'H')
-                    if matches!(final_ch, 'm' | 'J' | 'K' | 'H') && !seq.starts_with('?') {
+                    // Keep SGR colors ('m'), erase/home ('J','K','H'), and cursor/edit controls ('A','B','C','D','G','P','@','X')
+                    if matches!(final_ch, 'm' | 'J' | 'K' | 'H' | 'A' | 'B' | 'C' | 'D' | 'G' | 'P' | '@' | 'X')
+                        && !seq.starts_with('?')
+                    {
                         out.push('\x1b');
                         out.push('[');
                         out.push_str(&seq);

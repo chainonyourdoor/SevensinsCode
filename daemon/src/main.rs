@@ -48,6 +48,10 @@ async fn main() {
 
     let http = reqwest::Client::builder()
         .user_agent(format!("SevensinsCode/{DAEMON_VERSION}"))
+        .http1_only()
+        .tcp_keepalive(Some(std::time::Duration::from_secs(20)))
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(30)))
+        .connect_timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("reqwest client");
 

@@ -17,6 +17,7 @@ class PrefsStore(context: Context) {
         chatDensity = ChatDensity.fromWire(prefs.getString("chat_density", "comfortable")),
         codeFontSizeSp = prefs.getFloat("code_font_sp", 12f),
         hideScreenPreview = prefs.getBoolean("hide_screen_preview", false),
+        hapticsEnabled = prefs.getBoolean("haptics_enabled", true),
         ttsAutoSpeak = prefs.getBoolean("tts_auto_speak", false),
         ttsSpeechRate = prefs.getFloat("tts_speech_rate", 1.0f),
         pinnedSessionIds = prefs.getStringSet("pinned_sessions", emptySet()).orEmpty().toSet(),
@@ -34,6 +35,7 @@ class PrefsStore(context: Context) {
             .putString("chat_density", p.chatDensity.wireName)
             .putFloat("code_font_sp", p.codeFontSizeSp)
             .putBoolean("hide_screen_preview", p.hideScreenPreview)
+            .putBoolean("haptics_enabled", p.hapticsEnabled)
             .putBoolean("tts_auto_speak", p.ttsAutoSpeak)
             .putFloat("tts_speech_rate", p.ttsSpeechRate)
             .putStringSet("pinned_sessions", p.pinnedSessionIds)
@@ -100,6 +102,7 @@ class PrefsStore(context: Context) {
             .put("chatDensity", p.chatDensity.wireName)
             .put("codeFontSizeSp", p.codeFontSizeSp.toDouble())
             .put("hideScreenPreview", p.hideScreenPreview)
+            .put("hapticsEnabled", p.hapticsEnabled)
             .put("ttsAutoSpeak", p.ttsAutoSpeak)
             .put("ttsSpeechRate", p.ttsSpeechRate.toDouble())
             .put("androidStorageMode", p.androidStorageMode.wireName)
@@ -117,6 +120,7 @@ class PrefsStore(context: Context) {
             chatDensity = ChatDensity.fromWire(obj.optString("chatDensity", cur.chatDensity.wireName)),
             codeFontSizeSp = obj.optDouble("codeFontSizeSp", cur.codeFontSizeSp.toDouble()).toFloat().coerceIn(10f, 16f),
             hideScreenPreview = obj.optBoolean("hideScreenPreview", cur.hideScreenPreview),
+            hapticsEnabled = obj.optBoolean("hapticsEnabled", cur.hapticsEnabled),
             ttsAutoSpeak = obj.optBoolean("ttsAutoSpeak", cur.ttsAutoSpeak),
             ttsSpeechRate = obj.optDouble("ttsSpeechRate", cur.ttsSpeechRate.toDouble()).toFloat().coerceIn(0.6f, 1.8f),
             androidStorageMode = AndroidStorageMode.fromWire(obj.optString("androidStorageMode", cur.androidStorageMode.wireName))

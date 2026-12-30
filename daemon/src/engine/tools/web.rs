@@ -766,6 +766,178 @@ async fn search_wikipedia(http: &Client, query: &str, n: usize) -> Result<Vec<Se
     Ok(out)
 }
 
+/// Linux headless browser automation tool: inspects rendered DOM text, evaluates JS,
+/// or captures a PNG screenshot using headless Chromium / Playwright when installed,
+/// falling back cleanly to HTTP fetch + HTML text extraction for `open`.
+pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("open");
+    let url = match args.get("url").and_then(Value::as_str).map(str::trim) {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => u.to_string(),
+        _ => return ToolExecResult::err("web", "Browser inspect", "Valid http(s):// url is required"),
+    };
+    let title = format!("Browser {action} {url}");
+
+    // Allow localhost/loopback for testing local dev servers; enforce SSRF guard for other private IPs
+    let is_local = url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+        || url.starts_with("http://[::1]");
+    if !is_local {
+        if let Err(e) = validate_public_url(&url).await {
+            return ToolExecResult::err("web", title, e);
+        }
+    }
+
+    let chromium_bin = ["chromium", "chromium-browser", "google-chrome"]
+        .iter()
+        .find(|bin| {
+            std::process::Command::new("sh")
+                .args(["-lc", &format!("command -v {bin} >/dev/null 2>&1")])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+        .copied();
+
+    match action {
+        "screenshot" => {
+            let Some(bin) = chromium_bin else {
+                return ToolExecResult::err(
+                    "web",
+                    title,
+                    "Headless Chromium is not installed in this Linux container. Install via `apt install chromium` or Playwright.",
+                );
+            };
+            let rel_out = args
+                .get("output_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("browser-screenshot.png");
+            let out_path = if std::path::Path::new(rel_out).is_absolute() {
+                std::path::PathBuf::from(rel_out)
+            } else {
+                ctx.cwd.join(rel_out)
+            };
+            let out_str = out_path.to_string_lossy().to_string();
+            let status = tokio::process::Command::new(bin)
+                .args([
+                    "--headless=new",
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--window-size=1280,800",
+                    &format!("--screenshot={out_str}"),
+                    &url,
+                ])
+                .output()
+                .await;
+            match status {
+                Ok(o) if o.status.success() && out_path.exists() => {
+                    let size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                    ToolExecResult::ok(
+                        "web",
+                        title,
+                        format!("Saved screenshot to `{out_str}` ({size} bytes)."),
+                    )
+                }
+                Ok(o) => ToolExecResult::err(
+                    "web",
+                    title,
+                    format!(
+                        "Chromium screenshot failed: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ),
+                ),
+                Err(e) => ToolExecResult::err("web", title, format!("Failed running {bin}: {e}")),
+            }
+        }
+        "eval" => {
+            let script = args.get("script").and_then(Value::as_str).unwrap_or("document.title");
+            let node_script = format!(
+                "const {{ chromium }} = require('playwright');\n\
+                 (async () => {{\n\
+                   const b = await chromium.launch({{ args: ['--no-sandbox'] }});\n\
+                   const p = await b.newPage();\n\
+                   await p.goto({url_json}, {{ waitUntil: 'domcontentloaded', timeout: 25000 }});\n\
+                   const res = await p.evaluate(() => ({script}));\n\
+                   console.log(typeof res === 'string' ? res : JSON.stringify(res, null, 2));\n\
+                   await b.close();\n\
+                 }})().catch(e => {{ console.error(e.message || e); process.exit(1); }});",
+                url_json = serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_string()),
+                script = script
+            );
+            let out = tokio::process::Command::new("node")
+                .args(["-e", &node_script])
+                .output()
+                .await;
+            match out {
+                Ok(o) if o.status.success() => ToolExecResult::ok(
+                    "web",
+                    title,
+                    String::from_utf8_lossy(&o.stdout).trim().chars().take(12_000).collect::<String>(),
+                ),
+                Ok(o) => ToolExecResult::err(
+                    "web",
+                    title,
+                    format!(
+                        "Playwright eval failed (ensure `playwright` is installed in node): {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ),
+                ),
+                Err(e) => ToolExecResult::err("web", title, format!("Node/Playwright unavailable: {e}")),
+            }
+        }
+        _ => {
+            // Render DOM via headless Chromium --dump-dom if available, else clean HTTP fetch fallback
+            if let Some(bin) = chromium_bin {
+                if let Ok(o) = tokio::process::Command::new(bin)
+                    .args([
+                        "--headless=new",
+                        "--no-sandbox",
+                        "--disable-gpu",
+                        "--dump-dom",
+                        &url,
+                    ])
+                    .output()
+                    .await
+                {
+                    if o.status.success() {
+                        let html = String::from_utf8_lossy(&o.stdout);
+                        let readable = html_to_readable_text(&html);
+                        let clipped: String = readable.chars().take(16_000).collect();
+                        return ToolExecResult::ok(
+                            "web",
+                            title,
+                            format!("[Headless {bin} rendered DOM]\n{clipped}"),
+                        );
+                    }
+                }
+            }
+            let http_client = Client::builder()
+                .timeout(Duration::from_secs(20))
+                .user_agent("SevensinsCode/0.1")
+                .build();
+            let req_res = match http_client {
+                Ok(c) => c.get(&url).send().await,
+                Err(e) => return ToolExecResult::err("web", title, format!("HTTP client error: {e}")),
+            };
+            match req_res {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    let readable = html_to_readable_text(&body);
+                    let clipped: String = readable.chars().take(14_000).collect();
+                    ToolExecResult::ok(
+                        "web",
+                        title,
+                        format!("[HTTP {status} fallback — install chromium/playwright for JS DOM rendering]\n{clipped}"),
+                    )
+                }
+                Err(e) => ToolExecResult::err("web", title, format!("Browser request failed: {e}")),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

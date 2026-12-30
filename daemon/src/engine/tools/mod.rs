@@ -551,6 +551,20 @@ pub fn all_tool_defs(read_only_only: bool) -> Vec<LlmToolDef> {
             }),
         },
         LlmToolDef {
+            name: "browser_inspect".into(),
+            description: "Headless Linux browser automation: open and render DOM (Chromium/Playwright or HTTP fallback), capture PNG screenshot, or evaluate JS on a URL or localhost dev server.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["open", "screenshot", "eval"], "description": "Default 'open'" },
+                    "url": { "type": "string", "description": "Target http(s):// or http://localhost:... URL" },
+                    "script": { "type": "string", "description": "JS expression for action='eval'" },
+                    "output_path": { "type": "string", "description": "Output PNG path for action='screenshot'" }
+                },
+                "required": ["url"]
+            }),
+        },
+        LlmToolDef {
             name: "load_skill".into(),
             description: "Load the full Markdown instructions of an installed skill by name.".into(),
             parameters: json!({
@@ -764,6 +778,7 @@ pub async fn execute_tool(name: &str, args: &Value, ctx: &ToolContext) -> ToolEx
         "web_search" => web::web_search(args, ctx).await,
         "web_fetch" => web::web_fetch(args, ctx).await,
         "http_request" => web::http_request(args, ctx).await,
+        "browser_inspect" => web::browser_inspect(args, ctx).await,
         "load_skill" => {
             let sname = args.get("name").and_then(Value::as_str).unwrap_or("");
             match crate::engine::hooks::load_skill_markdown(&ctx.paths, &ctx.cwd, sname) {

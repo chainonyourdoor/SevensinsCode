@@ -194,6 +194,7 @@ private fun SevensinsCodeApp(
     val selectedGitDiff by vm.selectedGitDiff.collectAsState()
     val sshHosts by vm.sshHosts.collectAsState()
     val workspaceProjects by vm.workspaceProjects.collectAsState()
+    val configFile by vm.configFile.collectAsState()
     val ecosystem by vm.ecosystem.collectAsState()
     val dirListing by vm.dirListing.collectAsState()
     val openedFile by vm.openedFile.collectAsState()
@@ -333,6 +334,7 @@ private fun SevensinsCodeApp(
                             containerName = droidspacesStatus.selectedContainer,
                             chatDensity = prefs.chatDensity,
                             codeFontSizeSp = prefs.codeFontSizeSp,
+                            hapticsEnabled = prefs.hapticsEnabled,
                             pendingAttachments = pendingAttachments,
                             improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
@@ -472,6 +474,7 @@ private fun SevensinsCodeApp(
                 AppScreen.TERMINAL -> {
                     TerminalScreen(
                         snapshot = terminalState,
+                        hapticsEnabled = prefs.hapticsEnabled,
                         onBack = { vm.navigateTo(AppScreen.CHAT) },
                         onSendInput = vm::sendTerminalInput,
                         onResize = vm::resizeTerminal,
@@ -521,6 +524,7 @@ private fun SevensinsCodeApp(
                         deviceBridge = deviceBridge,
                         droidspacesStatus = droidspacesStatus,
                         envDoctor = envDoctor,
+                        configFile = configFile,
                         storageMode = prefs.androidStorageMode,
                         themeMode = prefs.themeMode,
                         dynamicColor = prefs.dynamicColor,
@@ -528,6 +532,7 @@ private fun SevensinsCodeApp(
                         chatDensity = prefs.chatDensity,
                         codeFontSizeSp = prefs.codeFontSizeSp,
                         hideScreenPreview = prefs.hideScreenPreview,
+                        hapticsEnabled = prefs.hapticsEnabled,
                         ttsAutoSpeak = prefs.ttsAutoSpeak,
                         ttsSpeechRate = prefs.ttsSpeechRate,
                         autoApprove = engineState.autoApprove,
@@ -538,6 +543,8 @@ private fun SevensinsCodeApp(
                             vm.refreshCodeIntelligence()
                         },
                         onOpenStats = { vm.navigateTo(AppScreen.STATS) },
+                        onLoadConfigFile = vm::loadConfigFile,
+                        onSaveConfigFile = vm::saveConfigFile,
                         onTestTts = onSpeakText,
                         onExportBackupJson = vm::exportBackupJson,
                         onImportBackupJson = vm::importBackupJson,
@@ -565,6 +572,7 @@ private fun SevensinsCodeApp(
                         onSetChatDensity = vm::setChatDensity,
                         onSetCodeFontSize = vm::setCodeFontSize,
                         onSetHideScreenPreview = vm::setHideScreenPreview,
+                        onSetHapticsEnabled = vm::setHapticsEnabled,
                         onSetTtsAutoSpeak = vm::setTtsAutoSpeak,
                         onSetTtsSpeechRate = vm::setTtsSpeechRate,
                         onOpenContainerSetup = { vm.navigateTo(AppScreen.SETUP) },

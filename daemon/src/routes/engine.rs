@@ -537,6 +537,8 @@ pub(super) async fn get_env_doctor(State(state): State<AppState>) -> impl IntoRe
         ("npm", "Node package manager"),
         ("cargo", "Rust toolchain"),
         ("sqlite3", "SQLite CLI"),
+        ("chromium", "Headless browser (DOM & screenshots)"),
+        ("playwright", "Playwright browser automation"),
     ];
     let mut checks = Vec::new();
     for (bin, desc) in tools {
@@ -584,5 +586,73 @@ pub(super) async fn improve_prompt_route(
     match state.engine.improve_prompt(&body.prompt, body.mode.as_deref()).await {
         Ok(improved) => Json(json!({ "ok": true, "improved": improved })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ConfigFileQuery {
+    target: Option<String>,
+}
+
+async fn resolve_config_target(state: &AppState, target: &str) -> (PathBuf, &'static str) {
+    match target {
+        "agents" => {
+            let cwd = state.engine.active_cwd().await;
+            (PathBuf::from(cwd).join("AGENTS.md"), "# AGENTS.md\n\nProject instructions for SevensinsCode.\n")
+        }
+        "mcp" => (
+            state.paths.data_dir.join("mcp.json"),
+            "{\n  \"mcpServers\": {}\n}\n",
+        ),
+        _ => (
+            state.paths.data_dir.join("sevensinscode.json"),
+            "{\n  \"version\": 1,\n  \"caveman\": \"off\",\n  \"default_mode\": \"code\",\n  \"browser_headless\": true\n}\n",
+        ),
+    }
+}
+
+pub(super) async fn get_config_file(
+    State(state): State<AppState>,
+    Query(q): Query<ConfigFileQuery>,
+) -> impl IntoResponse {
+    let target = q.target.as_deref().unwrap_or("sevensinscode");
+    let (path, template) = resolve_config_target(&state, target).await;
+    let exists = path.is_file();
+    let content = std::fs::read_to_string(&path).unwrap_or_else(|_| template.to_string());
+    Json(json!({
+        "ok": true,
+        "target": target,
+        "path": path.to_string_lossy(),
+        "exists": exists,
+        "content": content
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SaveConfigFileBody {
+    target: String,
+    content: String,
+}
+
+pub(super) async fn save_config_file(
+    State(state): State<AppState>,
+    Json(body): Json<SaveConfigFileBody>,
+) -> impl IntoResponse {
+    let (path, _) = resolve_config_target(&state, &body.target).await;
+    if body.target != "agents" {
+        if let Err(e) = serde_json::from_str::<serde_json::Value>(&body.content) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("Invalid JSON: {e}") })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match crate::config::atomic_write(&path, body.content.as_bytes(), 0o600) {
+        Ok(()) => Json(json!({ "ok": true, "path": path.to_string_lossy() })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }

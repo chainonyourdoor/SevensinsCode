@@ -173,6 +173,16 @@ object AgentActivityFormatter {
                 val url = arg("url") ?: ""
                 ToolPresentation("Fetched page", "Fetching ${url.take(36)}…", url, ToolActivityKind.WEB)
             }
+            name == "browser_inspect" -> {
+                val url = arg("url") ?: ""
+                val act = arg("action") ?: "open"
+                val title = when (act) {
+                    "screenshot" -> "Captured browser screenshot"
+                    "eval" -> "Evaluated page JS"
+                    else -> "Inspected browser page"
+                }
+                ToolPresentation(title, "Opening ${url.take(36)}…", url, ToolActivityKind.WEB)
+            }
             name == "task" || name == "subagent" || name.contains("subagent") -> {
                 val role = arg("name", "role", "title") ?: "subagent"
                 ToolPresentation(

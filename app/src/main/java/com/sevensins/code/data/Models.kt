@@ -184,6 +184,13 @@ data class SshHostData(
     val identityFile: String = ""
 )
 
+data class ConfigFileData(
+    val target: String = "sevensinscode",
+    val path: String = "",
+    val exists: Boolean = false,
+    val content: String = ""
+)
+
 data class UserPrefs(
     val selectedContainer: String = "",
     val androidStorageMode: AndroidStorageMode = AndroidStorageMode.READ_ONLY,
@@ -194,6 +201,7 @@ data class UserPrefs(
     val chatDensity: ChatDensity = ChatDensity.COMFORTABLE,
     val codeFontSizeSp: Float = 12f,
     val hideScreenPreview: Boolean = false,
+    val hapticsEnabled: Boolean = true,
     val ttsAutoSpeak: Boolean = false,
     val ttsSpeechRate: Float = 1.0f,
     val pinnedSessionIds: Set<String> = emptySet(),

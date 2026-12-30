@@ -36,6 +36,7 @@ pub struct AppState {
 pub fn build_router(state: AppState, token: AuthToken) -> Router {
     let protected = Router::new()
         .route("/ws", get(ws_handler))
+        .route("/ws/terminal", get(ws_terminal_handler))
         // Chat & session management
         .route("/api/state", get(chat::get_state))
         .route("/api/auto-approve", post(chat::set_auto_approve))
@@ -66,6 +67,7 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/engine/context-breakdown", get(engine::get_context_breakdown))
         .route("/api/engine/env-doctor", get(engine::get_env_doctor))
         .route("/api/engine/improve-prompt", post(engine::improve_prompt_route))
+        .route("/api/engine/config-file", get(engine::get_config_file).put(engine::save_config_file))
         .route("/api/engine/repo-map", get(engine::get_repo_map))
         .route("/api/engine/mcp/tools", get(engine::get_mcp_tools))
         .route("/api/engine/mcp/reload", post(engine::reload_mcp_tools))
@@ -134,6 +136,89 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_ws(socket, state))
+}
+
+async fn ws_terminal_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_terminal_ws(socket, state))
+}
+
+async fn handle_terminal_ws(socket: WebSocket, state: AppState) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut rx = state.pty.subscribe();
+
+    let initial = match state.pty.state() {
+        Some(s) if s.running => Some(s),
+        _ => {
+            let cwd = state.engine.active_cwd().await;
+            state.pty.start(Some(&cwd), 80, 28).ok()
+        }
+    };
+    if let Some(snap) = initial {
+        if let Ok(txt) = serde_json::to_string(&json!({ "type": "terminal", "snapshot": snap })) {
+            if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    let pty_for_send = Arc::clone(&state.pty);
+    let send_task = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(snap) => {
+                    if let Ok(txt) = serde_json::to_string(&json!({ "type": "terminal", "snapshot": snap })) {
+                        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(snap) = pty_for_send.state() {
+                        if let Ok(txt) = serde_json::to_string(&json!({ "type": "terminal", "snapshot": snap })) {
+                            if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = ws_rx.next().await {
+        if let Message::Text(text) = msg {
+            if let Ok(val) = serde_json::from_str::<Value>(text.as_str()) {
+                let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+                match kind {
+                    "input" => {
+                        if let Some(data) = val.get("data").and_then(Value::as_str) {
+                            let _ = state.pty.write_raw(data);
+                        }
+                    }
+                    "resize" => {
+                        let cols = val.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
+                        let rows = val.get("rows").and_then(Value::as_u64).unwrap_or(28) as u16;
+                        let _ = state.pty.resize(cols, rows);
+                    }
+                    "restart" => {
+                        let cwd = val.get("cwd").and_then(Value::as_str).map(String::from);
+                        let resolved = match cwd {
+                            Some(c) if !c.trim().is_empty() => c,
+                            _ => state.engine.active_cwd().await,
+                        };
+                        let _ = state.pty.start(Some(&resolved), 80, 28);
+                    }
+                    "stop" => {
+                        state.pty.stop();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    send_task.abort();
 }
 
 async fn handle_ws(socket: WebSocket, state: AppState) {

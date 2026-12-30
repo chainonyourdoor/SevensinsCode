@@ -253,6 +253,14 @@ impl NativeEngine {
         }));
     }
 
+    pub async fn active_cwd(&self) -> String {
+        let sid = self.active_session_id.lock().await.clone();
+        sid.and_then(|id| self.db.get_session(&id).ok().flatten())
+            .map(|s| s.cwd)
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| self.paths.default_workspace().to_string_lossy().to_string())
+    }
+
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         let recs = self.db.list_sessions(200)?;
         Ok(recs.into_iter().map(|s| s.to_summary()).collect())

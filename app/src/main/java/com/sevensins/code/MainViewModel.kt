@@ -181,6 +181,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _workspaceProjects = MutableStateFlow(DirListingData())
     val workspaceProjects: StateFlow<DirListingData> = _workspaceProjects.asStateFlow()
 
+    private val _configFile = MutableStateFlow(ConfigFileData())
+    val configFile: StateFlow<ConfigFileData> = _configFile.asStateFlow()
+
     private var terminalPollJob: Job? = null
 
     init {
@@ -274,6 +277,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHideScreenPreview(hide: Boolean) {
         val next = _prefs.value.copy(hideScreenPreview = hide)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        val next = _prefs.value.copy(hapticsEnabled = enabled)
         prefsStore.savePrefs(next)
         _prefs.value = next
     }
@@ -722,6 +731,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ─── Linux PTY Terminal ─────────────────────────────────────────────────
 
     private fun openTerminalScreen() {
+        daemonClient.connectTerminalWs { snap ->
+            _terminalState.value = snap
+        }
         viewModelScope.launch {
             val state = daemonClient.getTerminalState().getOrNull()
             if (state != null && state.running) {
@@ -731,26 +743,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .onSuccess { _terminalState.value = it }
                     .onFailure { showToast(it.message ?: "Terminal start failed") }
             }
-            startTerminalPolling()
-        }
-    }
-
-    private fun startTerminalPolling() {
-        terminalPollJob?.cancel()
-        terminalPollJob = viewModelScope.launch {
-            while (_activeScreen.value == AppScreen.TERMINAL) {
-                daemonClient.getTerminalState().onSuccess { _terminalState.value = it }
-                delay(250)
-            }
         }
     }
 
     private fun stopTerminalPolling() {
         terminalPollJob?.cancel()
         terminalPollJob = null
+        daemonClient.disconnectTerminalWs()
     }
 
     fun sendTerminalInput(data: String) {
+        if (daemonClient.sendTerminalWsInput(data)) return
         viewModelScope.launch {
             daemonClient.sendTerminalInput(data)
                 .onSuccess { _terminalState.value = it }
@@ -759,14 +762,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun restartTerminal() {
+        val cwd = engineState.value.cwd.ifBlank { null }
+        if (daemonClient.sendTerminalWsRestart(cwd)) return
         viewModelScope.launch {
-            daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
+            daemonClient.startTerminal(cwd)
                 .onSuccess { _terminalState.value = it }
                 .onFailure { showToast(it.message ?: "Terminal restart failed") }
         }
     }
 
     fun stopTerminal() {
+        if (daemonClient.sendTerminalWsStop()) return
         viewModelScope.launch {
             daemonClient.stopTerminal()
             daemonClient.getTerminalState().onSuccess { _terminalState.value = it }
@@ -774,8 +780,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resizeTerminal(cols: Int, rows: Int) {
+        val c = cols.coerceIn(40, 220)
+        val r = rows.coerceIn(12, 80)
+        if (daemonClient.sendTerminalWsResize(c, r)) return
         viewModelScope.launch {
-            daemonClient.resizeTerminal(cols.coerceIn(40, 220), rows.coerceIn(12, 80))
+            daemonClient.resizeTerminal(c, r)
+        }
+    }
+
+    fun loadConfigFile(target: String) {
+        viewModelScope.launch {
+            daemonClient.getConfigFile(target)
+                .onSuccess { _configFile.value = it }
+                .onFailure { showToast(it.message ?: "Failed loading config") }
+        }
+    }
+
+    fun saveConfigFile(target: String, content: String) {
+        viewModelScope.launch {
+            daemonClient.saveConfigFile(target, content)
+                .onSuccess { path ->
+                    _configFile.value = _configFile.value.copy(target = target, path = path, exists = true, content = content)
+                    showToast("Saved ${path.substringAfterLast('/')}")
+                }
+                .onFailure { showToast(it.message ?: "Save failed") }
         }
     }
 
@@ -845,8 +873,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
                 .onSuccess {
                     _terminalState.value = it
+                    daemonClient.connectTerminalWs { snap -> _terminalState.value = snap }
                     daemonClient.sendTerminalInput(sshCmd).onSuccess { snap -> _terminalState.value = snap }
-                    startTerminalPolling()
                 }
                 .onFailure { showToast(it.message ?: "Terminal start failed") }
         }

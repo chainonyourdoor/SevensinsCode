@@ -91,10 +91,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,6 +122,7 @@ fun ChatScreen(
     containerName: String,
     chatDensity: ChatDensity,
     codeFontSizeSp: Float,
+    hapticsEnabled: Boolean,
     pendingAttachments: List<AttachmentItem>,
     improvingPrompt: Boolean,
     voiceDraftText: String?,
@@ -151,6 +155,10 @@ fun ChatScreen(
     onNewSession: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    fun tick() {
+        if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
     var input by remember { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
@@ -348,6 +356,7 @@ fun ChatScreen(
                                     }
                                 },
                                 onClick = {
+                                    tick()
                                     showModeMenu = false
                                     onSetConfigOption("mode", opt.value)
                                 }
@@ -802,6 +811,7 @@ fun ChatScreen(
                         IconButton(
                             onClick = {
                                 if (!improvingPrompt) {
+                                    tick()
                                     onImprovePrompt(input, activeMode) { improved -> input = improved }
                                 }
                             },
@@ -849,6 +859,7 @@ fun ChatScreen(
                         else -> {
                             FilledTonalIconButton(
                                 onClick = {
+                                    tick()
                                     val prompt = input
                                     input = ""
                                     onSendPrompt(prompt)
@@ -1138,7 +1149,17 @@ private fun ExpressiveEmptyState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 56.dp, bottom = 24.dp, start = 8.dp, end = 8.dp),
+            .padding(top = 48.dp, bottom = 24.dp, start = 8.dp, end = 8.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        scheme.primaryContainer.copy(alpha = 0.22f),
+                        Color.Transparent
+                    )
+                )
+            )
+            .padding(horizontal = 16.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {

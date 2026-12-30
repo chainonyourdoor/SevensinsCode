@@ -46,9 +46,66 @@ class DaemonClient(
     @Volatile private var baseUrl: String = ""
     @Volatile private var authToken: String = ""
     @Volatile private var ws: WebSocket? = null
+    @Volatile private var termWs: WebSocket? = null
     @Volatile private var desiredConnected: Boolean = false
     private var reconnectJob: Job? = null
     private val alertedPermIds = mutableSetOf<String>()
+
+    fun connectTerminalWs(onSnapshot: (TerminalSnapshotData) -> Unit) {
+        disconnectTerminalWs()
+        if (baseUrl.isEmpty() || authToken.isEmpty()) return
+        val wsUrl = baseUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/ws/terminal"
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("Authorization", "Bearer $authToken")
+            .build()
+        termWs = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching {
+                    val obj = JSONObject(text)
+                    if (obj.optString("type") == "terminal") {
+                        val s = obj.optJSONObject("snapshot") ?: return
+                        onSnapshot(parseTerminalSnapshot(s))
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (termWs === webSocket) termWs = null
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (termWs === webSocket) termWs = null
+            }
+        })
+    }
+
+    fun disconnectTerminalWs() {
+        termWs?.close(1000, "Terminal closed")
+        termWs = null
+    }
+
+    fun sendTerminalWsInput(data: String): Boolean {
+        val sock = termWs ?: return false
+        return sock.send(JSONObject().put("type", "input").put("data", data).toString())
+    }
+
+    fun sendTerminalWsResize(cols: Int, rows: Int): Boolean {
+        val sock = termWs ?: return false
+        return sock.send(JSONObject().put("type", "resize").put("cols", cols).put("rows", rows).toString())
+    }
+
+    fun sendTerminalWsRestart(cwd: String?): Boolean {
+        val sock = termWs ?: return false
+        val obj = JSONObject().put("type", "restart")
+        if (!cwd.isNullOrBlank()) obj.put("cwd", cwd)
+        return sock.send(obj.toString())
+    }
+
+    fun sendTerminalWsStop(): Boolean {
+        val sock = termWs ?: return false
+        return sock.send(JSONObject().put("type", "stop").toString())
+    }
 
     fun currentBaseUrl(): String = baseUrl
 
@@ -974,6 +1031,23 @@ class DaemonClient(
             "/api/engine/improve-prompt",
             JSONObject().put("prompt", prompt).put("mode", mode)
         ).map { o -> o.optString("improved", prompt) }
+
+    suspend fun getConfigFile(target: String): Result<ConfigFileData> =
+        apiRequest("GET", "/api/engine/config-file?target=${enc(target)}").map { o ->
+            ConfigFileData(
+                target = o.optString("target", target),
+                path = o.optString("path", ""),
+                exists = o.optBoolean("exists", false),
+                content = o.optString("content", "")
+            )
+        }
+
+    suspend fun saveConfigFile(target: String, content: String): Result<String> =
+        apiRequest(
+            "PUT",
+            "/api/engine/config-file",
+            JSONObject().put("target", target).put("content", content)
+        ).map { o -> o.optString("path", target) }
 
     suspend fun execWorkspaceCommand(cwd: String?, command: String, timeoutSecs: Long = 180L): Result<WorkspaceExecResult> {
         val body = JSONObject().put("command", command).put("timeout_secs", timeoutSecs)

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Language
@@ -57,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.AndroidStorageMode
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
+import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DeviceBridgeStatusData
 import com.sevensins.code.data.DroidspacesStatus
@@ -109,6 +112,7 @@ enum class SettingsPage(
 ) {
     MODELS("Models & Providers", "API keys, OpenAI/Anthropic/Gemini, fallback chain", "AI Models", Icons.Rounded.AutoAwesome, "models providers api key openai anthropic gemini fallback discover test"),
     CODING("Coding & Agent", "Auto-approve, skills & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent skills hooks approval behavior auto approve"),
+    CONFIG_EDITOR("Config & AGENTS.md", "Edit sevensinscode.json, AGENTS.md & mcp.json", "Your Assistant", Icons.Rounded.Description, "config json sevensinscode agents md mcp editor instructions"),
     CODE_INTEL("Code Intelligence", "Live repository symbol map for current workspace", "Your Assistant", Icons.Rounded.AccountTree, "codegraph repo map symbols index intelligence"),
     MEMORY("Memory", "Saved facts, preferences, workflows & project notes", "Your Assistant", Icons.Rounded.Psychology, "memory remember facts preferences pinned triggers"),
     VOICE("Voice & Speech", "Voice input & Android text-to-speech read aloud", "Your Assistant", Icons.Rounded.Mic, "voice speech tts read aloud microphone rate"),
@@ -141,6 +145,7 @@ fun SettingsScreen(
     deviceBridge: DeviceBridgeStatusData,
     droidspacesStatus: DroidspacesStatus,
     envDoctor: EnvDoctorData,
+    configFile: ConfigFileData,
     storageMode: AndroidStorageMode,
     themeMode: ThemeMode,
     dynamicColor: Boolean,
@@ -148,12 +153,15 @@ fun SettingsScreen(
     chatDensity: ChatDensity,
     codeFontSizeSp: Float,
     hideScreenPreview: Boolean,
+    hapticsEnabled: Boolean,
     ttsAutoSpeak: Boolean,
     ttsSpeechRate: Float,
     autoApprove: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenStats: () -> Unit,
+    onLoadConfigFile: (String) -> Unit,
+    onSaveConfigFile: (target: String, content: String) -> Unit,
     onTestTts: (String) -> Unit,
     onExportBackupJson: () -> String,
     onImportBackupJson: (String) -> Unit,
@@ -181,6 +189,7 @@ fun SettingsScreen(
     onSetChatDensity: (ChatDensity) -> Unit,
     onSetCodeFontSize: (Float) -> Unit,
     onSetHideScreenPreview: (Boolean) -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit,
     onSetTtsAutoSpeak: (Boolean) -> Unit,
     onSetTtsSpeechRate: (Float) -> Unit,
     onOpenContainerSetup: () -> Unit,
@@ -384,6 +393,7 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.SEARCH -> SearchKeysSettingsPage(searchConfig, onSaveSearchKeys)
+                SettingsPage.CONFIG_EDITOR -> ConfigEditorSettingsPage(configFile, onLoadConfigFile, onSaveConfigFile)
                 SettingsPage.MCP -> McpSettingsPage(ecosystem, onUpsertMcp, onDeleteMcp, onReloadMcp)
                 SettingsPage.TELEGRAM -> TelegramSettingsPage(telegramConfig, onSaveTelegram)
                 SettingsPage.AUTOMATIONS -> AutomationsSettingsPage(automations, onCreateAutomation, onToggleAutomation, onDeleteAutomation)
@@ -396,7 +406,8 @@ fun SettingsScreen(
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
-                        ExpressiveSwitchRow(0, 1, "Wallpaper dynamic color", "Use Material You colors from your Android wallpaper (Android 12+)", dynamicColor, onSetDynamicColor)
+                        ExpressiveSwitchRow(0, 2, "Wallpaper dynamic color", "Use Material You colors from your Android wallpaper (Android 12+)", dynamicColor, onSetDynamicColor)
+                        ExpressiveSwitchRow(1, 2, "Haptic feedback", "Subtle tactile rumble on Termux keys, send, mode switches, and approvals", hapticsEnabled, onSetHapticsEnabled)
                     }
                     if (!dynamicColor) {
                         ExpressiveSectionLabel("Color Palette")
@@ -550,6 +561,65 @@ fun SettingsScreen(
                 null -> Unit
             }
             Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConfigEditorSettingsPage(
+    configFile: ConfigFileData,
+    onLoad: (String) -> Unit,
+    onSave: (target: String, content: String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var activeTarget by remember { mutableStateOf("sevensinscode") }
+    var draft by remember(configFile.target, configFile.content) { mutableStateOf(configFile.content) }
+
+    LaunchedEffect(activeTarget) { onLoad(activeTarget) }
+
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+            "sevensinscode" to "sevensinscode.json",
+            "agents" to "AGENTS.md",
+            "mcp" to "mcp.json"
+        ).forEach { (id, label) ->
+            FilterChip(
+                selected = activeTarget == id,
+                onClick = { activeTarget = id },
+                label = { Text(label) }
+            )
+        }
+    }
+
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = configFile.path.ifBlank { activeTarget },
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp,
+                color = scheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                minLines = 10,
+                maxLines = 22,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, lineHeight = 18.sp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onLoad(activeTarget) },
+                    modifier = Modifier.weight(1f),
+                    shape = CircleShape
+                ) { Text("Reload") }
+                Button(
+                    onClick = { onSave(activeTarget, draft) },
+                    modifier = Modifier.weight(1f),
+                    shape = CircleShape
+                ) { Text("Save") }
+            }
         }
     }
 }
