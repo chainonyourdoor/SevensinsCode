@@ -7,6 +7,7 @@ import com.sevensins.code.data.AndroidStorageMode
 import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
+import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.ConnectionManager
 import com.sevensins.code.data.ContextBreakdownData
 import com.sevensins.code.data.CustomProvider

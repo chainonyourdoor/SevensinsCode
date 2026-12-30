@@ -65,7 +65,7 @@ class DaemonClient(
                     val obj = JSONObject(text)
                     if (obj.optString("type") == "terminal") {
                         val s = obj.optJSONObject("snapshot") ?: return
-                        onSnapshot(parseTerminalSnapshot(s))
+                        onSnapshot(parseTerminal(s))
                     }
                 }
             }
