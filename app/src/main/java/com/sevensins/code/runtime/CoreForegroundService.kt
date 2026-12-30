@@ -229,14 +229,16 @@ class CoreForegroundService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_agy_mark)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(pi)
             .setOngoing(true)
             .setSilent(true)
-            .setProgress(0, 0, busy)
-            .build()
+        if (busy) {
+            builder.setProgress(0, 0, true)
+        }
+        return builder.build()
     }
 }

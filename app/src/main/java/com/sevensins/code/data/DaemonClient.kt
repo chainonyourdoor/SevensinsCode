@@ -92,7 +92,6 @@ class DaemonClient(
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 _state.update { it.copy(connected = true, connecting = false, lastError = null) }
-                CoreForegroundService.acquire(appContext, "ws", "SevensinsCode", "Connected to Linux core", false)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -100,6 +99,7 @@ class DaemonClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                CoreForegroundService.release(appContext, "turn")
                 if (response?.code == 401) {
                     _state.update { it.copy(connected = false, connecting = false, lastError = "Authentication expired — resyncing…") }
                     onAuthRejected()
@@ -108,11 +108,11 @@ class DaemonClient(
                 _state.update {
                     it.copy(connected = false, connecting = false, lastError = t.message ?: "Connection lost")
                 }
-                CoreForegroundService.acquire(appContext, "ws", "SevensinsCode", "Reconnecting to Linux core…", false)
                 scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                CoreForegroundService.release(appContext, "turn")
                 _state.update { it.copy(connected = false, connecting = false) }
                 if (desiredConnected && code != 1000) {
                     scheduleReconnect()
@@ -132,6 +132,12 @@ class DaemonClient(
         }
     }
 
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val v = optString(key, "").trim()
+        return if (v.isEmpty() || v == "null") null else v
+    }
+
     private fun handleWsMessage(raw: String) {
         try {
             val obj = JSONObject(raw)
@@ -145,11 +151,23 @@ class DaemonClient(
                     CoreForegroundService.acquire(appContext, "turn", "SevensinsCode", "Agent working…", true)
                 }
                 "turn_end" -> {
-                    _state.update { it.copy(busy = false) }
+                    val err = obj.optNullableString("error")
+                    _state.update { cur ->
+                        val msgs = cur.messages.toMutableList()
+                        if (msgs.isNotEmpty() && msgs.last().role == MessageRole.ASSISTANT) {
+                            val last = msgs.last()
+                            msgs[msgs.lastIndex] = last.copy(streaming = false, error = err ?: last.error)
+                        }
+                        cur.copy(busy = false, messages = msgs, lastError = err ?: cur.lastError)
+                    }
                     CoreForegroundService.release(appContext, "turn")
                 }
+                "update" -> {
+                    val upd = obj.optJSONObject("update") ?: return
+                    applyLiveUpdate(upd)
+                }
                 "permission_request" -> {
-                    val pObj = obj.optJSONObject("permission") ?: return
+                    val pObj = obj.optJSONObject("request") ?: obj.optJSONObject("permission") ?: return
                     val perm = parsePermission(pObj) ?: return
                     _state.update { cur ->
                         val next = cur.pendingPermissions.filterNot { it.rpcId == perm.rpcId } + perm
@@ -186,11 +204,126 @@ class DaemonClient(
                     }
                 }
                 "error" -> {
-                    val msg = obj.optString("message", "Unknown daemon error")
+                    val msg = obj.optNullableString("message") ?: "Unknown daemon error"
                     _state.update { it.copy(lastError = msg) }
                 }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun applyLiveUpdate(upd: JSONObject) {
+        val kind = upd.optString("sessionUpdate", "")
+        when (kind) {
+            "agent_message_chunk" -> {
+                val chunk = upd.optJSONObject("content")?.optString("text", "")
+                    ?: upd.optString("text", "")
+                if (chunk.isEmpty()) return
+                _state.update { cur ->
+                    val msgs = cur.messages.toMutableList()
+                    val lastIdx = msgs.indexOfLast { it.role == MessageRole.ASSISTANT && it.streaming }
+                    if (lastIdx >= 0) {
+                        val m = msgs[lastIdx]
+                        msgs[lastIdx] = m.copy(text = m.text + chunk)
+                    } else {
+                        msgs.add(ChatMessage(id = "live-${System.currentTimeMillis()}", role = MessageRole.ASSISTANT, text = chunk, streaming = true))
+                    }
+                    cur.copy(busy = true, messages = msgs)
+                }
+            }
+            "agent_thought_chunk" -> {
+                val chunk = upd.optJSONObject("content")?.optString("text", "")
+                    ?: upd.optString("text", "")
+                if (chunk.isEmpty()) return
+                _state.update { cur ->
+                    val msgs = cur.messages.toMutableList()
+                    val lastIdx = msgs.indexOfLast { it.role == MessageRole.ASSISTANT && it.streaming }
+                    if (lastIdx >= 0) {
+                        val m = msgs[lastIdx]
+                        msgs[lastIdx] = m.copy(thought = m.thought + chunk)
+                    } else {
+                        msgs.add(ChatMessage(id = "live-${System.currentTimeMillis()}", role = MessageRole.ASSISTANT, thought = chunk, streaming = true))
+                    }
+                    cur.copy(busy = true, messages = msgs)
+                }
+            }
+            "tool_call", "tool_call_update" -> {
+                val callId = upd.optString("toolCallId", "").ifEmpty { upd.optString("tool_call_id", "") }
+                if (callId.isEmpty()) return
+                val toolTitle = upd.optString("title", "").ifEmpty { upd.optString("name", "tool") }
+                val toolName = upd.optString("name", "").ifEmpty { toolTitle }
+                val status = upd.optString("status", "in_progress")
+                val toolKind = upd.optString("kind", "")
+                val rawIn = upd.optString("rawInput", "").ifEmpty { upd.optString("raw_input", "") }
+                val rawOut = upd.optString("rawOutput", "").ifEmpty { upd.optString("raw_output", "") }
+                _state.update { cur ->
+                    val msgs = cur.messages.toMutableList()
+                    val lastIdx = msgs.indexOfLast { it.role == MessageRole.ASSISTANT && it.streaming }
+                    val target = if (lastIdx >= 0) msgs[lastIdx] else ChatMessage(
+                        id = "live-${System.currentTimeMillis()}",
+                        role = MessageRole.ASSISTANT,
+                        streaming = true
+                    ).also { msgs.add(it) }
+                    val idx = if (lastIdx >= 0) lastIdx else msgs.lastIndex
+                    val tools = target.tools.toMutableList()
+                    val existingIdx = tools.indexOfFirst { it.toolCallId == callId }
+                    if (existingIdx >= 0) {
+                        val prev = tools[existingIdx]
+                        tools[existingIdx] = prev.copy(
+                            name = toolName.ifEmpty { prev.name },
+                            title = toolTitle.ifEmpty { prev.title },
+                            status = status.ifEmpty { prev.status },
+                            kind = toolKind.ifEmpty { prev.kind },
+                            rawInput = rawIn.ifEmpty { prev.rawInput },
+                            rawOutput = rawOut.ifEmpty { prev.rawOutput }
+                        )
+                    } else {
+                        tools.add(
+                            ToolCallState(
+                                toolCallId = callId,
+                                name = toolName,
+                                title = toolTitle,
+                                status = status,
+                                kind = toolKind,
+                                rawInput = rawIn,
+                                rawOutput = rawOut
+                            )
+                        )
+                    }
+                    msgs[idx] = target.copy(tools = tools)
+                    cur.copy(busy = true, messages = msgs)
+                }
+            }
+            "plan" -> {
+                val arr = upd.optJSONArray("entries") ?: return
+                val entries = buildList {
+                    for (i in 0 until arr.length()) {
+                        val e = arr.optJSONObject(i) ?: continue
+                        add(
+                            PlanEntry(
+                                content = e.optString("content", ""),
+                                status = e.optString("status", "pending"),
+                                priority = e.optString("priority", "")
+                            )
+                        )
+                    }
+                }
+                _state.update { cur ->
+                    val msgs = cur.messages.toMutableList()
+                    val lastIdx = msgs.indexOfLast { it.role == MessageRole.ASSISTANT && it.streaming }
+                    if (lastIdx >= 0) {
+                        msgs[lastIdx] = msgs[lastIdx].copy(plan = entries)
+                    }
+                    cur.copy(messages = msgs)
+                }
+            }
+            "usage_update" -> {
+                val used = upd.optLong("used", 0L)
+                val size = upd.optLong("size", 0L)
+                if (size > 0L) {
+                    _state.update { it.copy(contextUsage = ContextUsage(used = used, size = size)) }
+                }
+            }
         }
     }
 
@@ -213,6 +346,15 @@ class DaemonClient(
             }
         }
 
+        val busyNow = s.optBoolean("busy", false)
+        val goalRunning = goal?.status == "running" || goal?.status == "waiting_quota"
+        if (busyNow || goalRunning) {
+            val label = if (goalRunning) "Autonomous goal running…" else "Agent working…"
+            CoreForegroundService.acquire(appContext, "turn", "SevensinsCode", label, true)
+        } else {
+            CoreForegroundService.release(appContext, "turn")
+        }
+
         _state.update { cur ->
             cur.copy(
                 connected = true,
@@ -220,8 +362,8 @@ class DaemonClient(
                 daemonUrl = baseUrl,
                 daemonVersion = s.optString("daemon_version", ""),
                 ready = s.optBoolean("ready", false),
-                busy = s.optBoolean("busy", false),
-                sessionId = s.optString("session_id", "").ifEmpty { null },
+                busy = busyNow,
+                sessionId = s.optNullableString("session_id"),
                 cwd = s.optString("cwd", ""),
                 title = s.optString("title", ""),
                 messages = messages,
@@ -231,7 +373,7 @@ class DaemonClient(
                 contextUsage = ctx,
                 autoApprove = s.optBoolean("auto_approve", false),
                 pendingPermissions = perms,
-                lastError = s.optString("last_error", "").ifEmpty { null },
+                lastError = s.optNullableString("last_error"),
                 activeGoal = goal,
                 queueCount = s.optInt("queue_count", 0),
                 deviceBridgeConnected = s.optBoolean("device_bridge_connected", false)
@@ -360,7 +502,7 @@ class DaemonClient(
                             mimeType = o.optString("mime_type", mimeType),
                             size = o.optLong("size", bytes.size.toLong()),
                             kind = o.optString("kind", "file"),
-                            previewUrl = o.optString("preview_url", "").ifBlank { null }
+                            previewUrl = o.optNullableString("preview_url")
                         )
                     )
                 }
@@ -805,7 +947,7 @@ class DaemonClient(
         return apiRequest("GET", "/api/dirs$suffix").map { o ->
             DirListingData(
                 current = o.optString("current", ""),
-                parent = o.optString("parent", "").ifEmpty { null },
+                parent = o.optNullableString("parent"),
                 entries = parseDirEntries(o.optJSONArray("entries")),
                 quickPaths = parseDirEntries(o.optJSONArray("quick_paths"))
             )
@@ -822,7 +964,7 @@ class DaemonClient(
                 size = o.optLong("size", 0L),
                 truncated = o.optBoolean("truncated", false),
                 content = o.optString("content", ""),
-                error = o.optString("error", "").ifEmpty { null }
+                error = o.optNullableString("error")
             )
         }
 
@@ -987,7 +1129,7 @@ class DaemonClient(
                         plan = plan,
                         streaming = o.optBoolean("streaming", false),
                         timestamp = o.optLong("timestamp", 0L),
-                        error = o.optString("error", "").ifEmpty { null }
+                        error = o.optNullableString("error")
                     )
                 )
             }

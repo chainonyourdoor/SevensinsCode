@@ -1115,6 +1115,7 @@ async fn upsert_tool_card(
             "update": {
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": card.tool_call_id,
+                "name": card.name,
                 "title": card.title,
                 "status": card.status,
                 "kind": card.kind,

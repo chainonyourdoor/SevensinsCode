@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,6 +103,7 @@ import com.sevensins.code.data.EngineUiState
 import com.sevensins.code.data.MessageRole
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.expressivePanelBorder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -196,7 +199,14 @@ fun ChatScreen(
         ChatDensity.SPACIOUS -> 20.dp
     }
 
-    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text?.length) {
+    val lastMsg = state.messages.lastOrNull()
+    LaunchedEffect(
+        state.messages.size,
+        lastMsg?.text?.length,
+        lastMsg?.thought?.length,
+        lastMsg?.tools?.size,
+        state.busy
+    ) {
         if (state.messages.isNotEmpty() && !findOpen) {
             listState.animateScrollToItem(state.messages.lastIndex)
         }
@@ -459,6 +469,11 @@ fun ChatScreen(
                     }
                 )
             }
+            if (state.busy) {
+                item(key = "live_turn_status") {
+                    LiveTurnStatusRow(lastMessage = state.messages.lastOrNull())
+                }
+            }
         }
 
         if (state.pendingPermissions.isNotEmpty()) {
@@ -687,6 +702,55 @@ fun ChatScreen(
 
     if (showWebPreview) {
         WebPreviewDialog(onDismiss = { showWebPreview = false })
+    }
+}
+
+@Composable
+private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
+    val scheme = MaterialTheme.colorScheme
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            elapsedSec++
+        }
+    }
+    val activeTool = lastMessage?.tools?.lastOrNull { it.status == "in_progress" || it.status == "running" }
+    val statusText = when {
+        activeTool != null -> "Running ${activeTool.title.ifBlank { activeTool.name }}…"
+        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> "Responding…"
+        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> "Thinking…"
+        else -> "Working…"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(15.dp),
+            strokeWidth = 2.dp,
+            color = scheme.primary
+        )
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (elapsedSec > 0) {
+            Text(
+                text = "${elapsedSec}s",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp,
+                color = scheme.onSurfaceVariant
+            )
+        }
     }
 }
 

@@ -355,6 +355,8 @@ pub async fn stream_responses(
     let mut buf = String::new();
     let mut calls_by_item: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     let mut emitted_ids = std::collections::HashSet::new();
+    let mut saw_completed = false;
+    let mut saw_output = false;
 
     loop {
         let next_chunk = tokio::select! {
@@ -396,6 +398,7 @@ pub async fn stream_responses(
                     }
                     if let Some(d) = val.get("delta").and_then(Value::as_str) {
                         if !d.is_empty() {
+                            saw_output = true;
                             let _ = tx.send(StreamEvent::TextDelta(d.to_string())).await;
                         }
                     }
@@ -403,6 +406,7 @@ pub async fn stream_responses(
                 "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                     if let Some(d) = val.get("delta").and_then(Value::as_str) {
                         if !d.is_empty() {
+                            saw_output = true;
                             let _ = tx.send(StreamEvent::ThoughtDelta(d.to_string())).await;
                         }
                     }
@@ -481,6 +485,7 @@ pub async fn stream_responses(
                     }
                 }
                 "response.completed" => {
+                    saw_completed = true;
                     if let Some(usage) = val.get("response").and_then(|r| r.get("usage")) {
                         let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
                         let output = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -499,12 +504,22 @@ pub async fn stream_responses(
                     }
                 }
                 "error" | "response.failed" => {
-                    let msg = val
+                    if saw_completed {
+                        continue;
+                    }
+                    let extracted = val
                         .get("error")
-                        .and_then(|e| e.get("message"))
+                        .and_then(|e| e.get("message").or_else(|| e.as_str().map(|_| e)))
                         .or_else(|| val.get("response").and_then(|r| r.get("error")).and_then(|e| e.get("message")))
+                        .or_else(|| val.get("message"))
                         .and_then(Value::as_str)
-                        .unwrap_or("Responses API error");
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if extracted.is_none() && saw_output {
+                        // Some proxies emit a bare error sentinel after finishing text output
+                        continue;
+                    }
+                    let msg = extracted.unwrap_or("Responses API error");
                     return Err(LlmError::Transient(msg.to_string()));
                 }
                 _ => {}
