@@ -1,0 +1,740 @@
+package com.sevensins.code
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.sevensins.code.data.AndroidStorageMode
+import com.sevensins.code.data.AutomationItemData
+import com.sevensins.code.data.ConnectionManager
+import com.sevensins.code.data.CustomProvider
+import com.sevensins.code.data.DaemonClient
+import com.sevensins.code.data.DeviceBridgeStatusData
+import com.sevensins.code.data.DirListingData
+import com.sevensins.code.data.DroidspacesController
+import com.sevensins.code.data.DroidspacesStatus
+import com.sevensins.code.data.EcosystemOverviewData
+import com.sevensins.code.data.EngineContextData
+import com.sevensins.code.data.EngineUiState
+import com.sevensins.code.data.FileCheckpointData
+import com.sevensins.code.data.FilePreviewData
+import com.sevensins.code.data.GitDiffData
+import com.sevensins.code.data.GitStatusData
+import com.sevensins.code.data.PrefsStore
+import com.sevensins.code.data.ProviderApiMode
+import com.sevensins.code.data.ProviderTestResult
+import com.sevensins.code.data.RequestLogItemData
+import com.sevensins.code.data.SearchConfigData
+import com.sevensins.code.data.StructuredMemoryData
+import com.sevensins.code.data.TelegramConfigData
+import com.sevensins.code.data.TerminalSnapshotData
+import com.sevensins.code.data.UserPrefs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+enum class AppScreen {
+    SETUP,
+    CHAT,
+    FILES,
+    TERMINAL,
+    SETTINGS
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefsStore = PrefsStore(application)
+    private val controller = DroidspacesController(application)
+
+    private lateinit var connectionManager: ConnectionManager
+    private val daemonClient: DaemonClient = DaemonClient(
+        appContext = application,
+        scope = viewModelScope,
+        onAuthRejected = {
+            viewModelScope.launch {
+                val recovered = connectionManager.resyncTokenAndReconnect()
+                if (!recovered) {
+                    _activeScreen.value = AppScreen.SETUP
+                    showToast("Daemon token expired. Reconnect container.")
+                }
+            }
+        }
+    )
+
+    init {
+        connectionManager = ConnectionManager(prefsStore, controller, daemonClient)
+    }
+
+    val droidspacesStatus: StateFlow<DroidspacesStatus> = connectionManager.status
+    val engineState: StateFlow<EngineUiState> = daemonClient.state
+
+    private val _prefs = MutableStateFlow(prefsStore.loadPrefs())
+    val prefs: StateFlow<UserPrefs> = _prefs.asStateFlow()
+
+    private val _activeScreen = MutableStateFlow(AppScreen.SETUP)
+    val activeScreen: StateFlow<AppScreen> = _activeScreen.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _providers = MutableStateFlow<List<CustomProvider>>(emptyList())
+    val providers: StateFlow<List<CustomProvider>> = _providers.asStateFlow()
+
+    private val _fallbackModels = MutableStateFlow<List<String>>(emptyList())
+    val fallbackModels: StateFlow<List<String>> = _fallbackModels.asStateFlow()
+
+    private val _providerTestResult = MutableStateFlow<ProviderTestResult?>(null)
+    val providerTestResult: StateFlow<ProviderTestResult?> = _providerTestResult.asStateFlow()
+
+    private val _sessionContext = MutableStateFlow(EngineContextData())
+    val sessionContext: StateFlow<EngineContextData> = _sessionContext.asStateFlow()
+
+    private val _checkpoints = MutableStateFlow<List<FileCheckpointData>>(emptyList())
+    val checkpoints: StateFlow<List<FileCheckpointData>> = _checkpoints.asStateFlow()
+
+    private val _gitStatus = MutableStateFlow(GitStatusData())
+    val gitStatus: StateFlow<GitStatusData> = _gitStatus.asStateFlow()
+
+    private val _selectedGitDiff = MutableStateFlow<GitDiffData?>(null)
+    val selectedGitDiff: StateFlow<GitDiffData?> = _selectedGitDiff.asStateFlow()
+
+    private val _ecosystem = MutableStateFlow(EcosystemOverviewData())
+    val ecosystem: StateFlow<EcosystemOverviewData> = _ecosystem.asStateFlow()
+
+    private val _dirListing = MutableStateFlow(DirListingData())
+    val dirListing: StateFlow<DirListingData> = _dirListing.asStateFlow()
+
+    private val _openedFile = MutableStateFlow<FilePreviewData?>(null)
+    val openedFile: StateFlow<FilePreviewData?> = _openedFile.asStateFlow()
+
+    private val _terminalState = MutableStateFlow(TerminalSnapshotData())
+    val terminalState: StateFlow<TerminalSnapshotData> = _terminalState.asStateFlow()
+
+    private val _telegramConfig = MutableStateFlow(TelegramConfigData())
+    val telegramConfig: StateFlow<TelegramConfigData> = _telegramConfig.asStateFlow()
+
+    private val _searchConfig = MutableStateFlow(SearchConfigData())
+    val searchConfig: StateFlow<SearchConfigData> = _searchConfig.asStateFlow()
+
+    private val _automations = MutableStateFlow<List<AutomationItemData>>(emptyList())
+    val automations: StateFlow<List<AutomationItemData>> = _automations.asStateFlow()
+
+    private val _memories = MutableStateFlow<List<StructuredMemoryData>>(emptyList())
+    val memories: StateFlow<List<StructuredMemoryData>> = _memories.asStateFlow()
+
+    private val _requestLog = MutableStateFlow<List<RequestLogItemData>>(emptyList())
+    val requestLog: StateFlow<List<RequestLogItemData>> = _requestLog.asStateFlow()
+
+    private val _deviceBridgeStatus = MutableStateFlow(DeviceBridgeStatusData())
+    val deviceBridgeStatus: StateFlow<DeviceBridgeStatusData> = _deviceBridgeStatus.asStateFlow()
+
+    private var terminalPollJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val fast = connectionManager.tryFastAutoConnect()
+            if (fast) {
+                _activeScreen.value = AppScreen.CHAT
+                refreshProviders()
+            } else {
+                connectionManager.scanContainers()
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        daemonClient.ensureConnected()
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    private fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _activeScreen.value = screen
+        if (screen != AppScreen.TERMINAL) {
+            stopTerminalPolling()
+        }
+        when (screen) {
+            AppScreen.FILES -> loadDir(engineState.value.cwd.ifBlank { null })
+            AppScreen.TERMINAL -> openTerminalScreen()
+            AppScreen.SETTINGS -> refreshAllSettings()
+            AppScreen.SETUP -> scanContainers()
+            AppScreen.CHAT -> Unit
+        }
+    }
+
+    // ─── Containers & Setup ─────────────────────────────────────────────────
+
+    fun scanContainers() {
+        viewModelScope.launch {
+            connectionManager.scanContainers()
+        }
+    }
+
+    fun selectContainer(name: String) {
+        connectionManager.selectContainer(name)
+        _prefs.value = prefsStore.loadPrefs()
+    }
+
+    fun setStorageMode(mode: AndroidStorageMode) {
+        val next = _prefs.value.copy(androidStorageMode = mode)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun connectSelectedContainer(name: String = droidspacesStatus.value.selectedContainer) {
+        if (name.isBlank()) {
+            showToast("Select a Linux container first")
+            return
+        }
+        viewModelScope.launch {
+            val res = connectionManager.connectContainer(name, _prefs.value.androidStorageMode)
+            if (res.isSuccess) {
+                _activeScreen.value = AppScreen.CHAT
+                refreshProviders()
+            } else {
+                showToast(res.exceptionOrNull()?.message ?: "Could not connect to $name")
+            }
+        }
+    }
+
+    fun connectManual(url: String, token: String) {
+        viewModelScope.launch {
+            val res = connectionManager.connectManual(url, token)
+            if (res.isSuccess) {
+                _activeScreen.value = AppScreen.CHAT
+                refreshProviders()
+            } else {
+                showToast(res.exceptionOrNull()?.message ?: "Manual connection failed")
+            }
+        }
+    }
+
+    fun startContainer(name: String) {
+        viewModelScope.launch {
+            val r = connectionManager.startContainer(name)
+            showToast(if (r.isSuccess) "Started $name" else r.exceptionOrNull()?.message ?: "Start failed")
+        }
+    }
+
+    fun stopContainer(name: String) {
+        viewModelScope.launch {
+            val r = connectionManager.stopContainer(name)
+            showToast(if (r.isSuccess) "Stopped $name" else r.exceptionOrNull()?.message ?: "Stop failed")
+        }
+    }
+
+    // ─── Chat, Steering & Sessions ──────────────────────────────────────────
+
+    fun sendPrompt(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val isBusy = engineState.value.busy
+            val res = if (isBusy && !trimmed.startsWith("/")) {
+                daemonClient.enqueuePrompt(trimmed, "steer")
+            } else {
+                daemonClient.sendPrompt(trimmed)
+            }
+            if (res.isFailure) {
+                showToast(res.exceptionOrNull()?.message ?: "Failed to send prompt")
+            } else if (isBusy && !trimmed.startsWith("/")) {
+                showToast("Queued as mid-run steering note")
+            }
+        }
+    }
+
+    fun runSlashCommand(command: String) {
+        sendPrompt(command)
+    }
+
+    fun cancelTurn() {
+        viewModelScope.launch {
+            daemonClient.cancelTurn()
+        }
+    }
+
+    fun resolvePermission(rpcId: String, optionId: String, autoApprove: Boolean = false) {
+        viewModelScope.launch {
+            val r = daemonClient.resolvePermission(rpcId, optionId, autoApprove)
+            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Permission response failed")
+        }
+    }
+
+    fun setAutoApprove(enabled: Boolean) {
+        viewModelScope.launch {
+            daemonClient.setAutoApprove(enabled)
+        }
+    }
+
+    fun setConfigOption(configId: String, value: String) {
+        viewModelScope.launch {
+            val r = daemonClient.setConfigOption(configId, value)
+            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Config update failed")
+        }
+    }
+
+    fun createNewSession(cwd: String? = null) {
+        viewModelScope.launch {
+            val r = daemonClient.createSession(cwd)
+            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Could not create session")
+        }
+    }
+
+    fun loadSession(sessionId: String, cwd: String? = null) {
+        viewModelScope.launch {
+            val r = daemonClient.loadSession(sessionId, cwd)
+            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Could not load session")
+        }
+    }
+
+    fun forkSession() {
+        viewModelScope.launch {
+            val r = daemonClient.forkSession()
+            showToast(if (r.isSuccess) "Forked session" else r.exceptionOrNull()?.message ?: "Fork failed")
+        }
+    }
+
+    fun renameSession(sessionId: String, newTitle: String) {
+        viewModelScope.launch {
+            val r = daemonClient.renameSession(sessionId, newTitle)
+            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Rename failed")
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        viewModelScope.launch {
+            val r = daemonClient.deleteSession(sessionId)
+            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Delete failed")
+        }
+    }
+
+    // ─── Inspector: Goals, Context, Checkpoints, Git, Ecosystem ────────────
+
+    fun refreshInspector() {
+        viewModelScope.launch {
+            val sid = engineState.value.sessionId
+            val cwd = engineState.value.cwd.ifBlank { null }
+            daemonClient.getSessionContext(sid).onSuccess { _sessionContext.value = it }
+            daemonClient.listCheckpoints(sid).onSuccess { _checkpoints.value = it }
+            daemonClient.getGitStatus(cwd).onSuccess { _gitStatus.value = it }
+            daemonClient.getEcosystemOverview().onSuccess { _ecosystem.value = it }
+        }
+    }
+
+    fun startGoal(
+        objective: String,
+        verifyCommand: String,
+        maxTurns: Int,
+        maxMinutes: Int,
+        keepImproving: Boolean
+    ) {
+        viewModelScope.launch {
+            val r = daemonClient.startGoal(objective, verifyCommand, maxTurns, maxMinutes, keepImproving)
+            showToast(if (r.isSuccess) "Autonomous goal started" else r.exceptionOrNull()?.message ?: "Goal start failed")
+        }
+    }
+
+    fun stopGoal() {
+        viewModelScope.launch {
+            val r = daemonClient.stopGoal()
+            showToast(if (r.isSuccess) "Goal stopped" else r.exceptionOrNull()?.message ?: "Stop goal failed")
+        }
+    }
+
+    fun resumeGoal() {
+        viewModelScope.launch {
+            val r = daemonClient.resumeGoal()
+            showToast(if (r.isSuccess) "Goal resumed" else r.exceptionOrNull()?.message ?: "Resume goal failed")
+        }
+    }
+
+    fun saveSessionContext(summary: String, pinnedInstructions: String) {
+        viewModelScope.launch {
+            val r = daemonClient.updateSessionContext(summary, pinnedInstructions)
+            if (r.isSuccess) {
+                showToast("Session context saved")
+                refreshInspector()
+            } else {
+                showToast(r.exceptionOrNull()?.message ?: "Failed saving context")
+            }
+        }
+    }
+
+    fun rewindCheckpoint(id: String) {
+        viewModelScope.launch {
+            val r = daemonClient.rewindCheckpoint(id)
+            showToast(r.getOrElse { it.message ?: "Rewind failed" })
+            refreshInspector()
+        }
+    }
+
+    fun loadGitDiff(path: String) {
+        viewModelScope.launch {
+            val root = _gitStatus.value.root.ifBlank { engineState.value.cwd.ifBlank { null } }
+            daemonClient.getGitDiff(root, path)
+                .onSuccess { _selectedGitDiff.value = it }
+                .onFailure { showToast(it.message ?: "Diff failed") }
+        }
+    }
+
+    fun clearGitDiff() {
+        _selectedGitDiff.value = null
+    }
+
+    fun upsertMcpServer(name: String, transport: String, command: String, argsText: String, url: String) {
+        viewModelScope.launch {
+            val args = argsText.split(" ").map { it.trim() }.filter { it.isNotEmpty() }
+            daemonClient.upsertMcpServer(name, transport, command, args, url)
+                .onSuccess {
+                    _ecosystem.value = it
+                    showToast("MCP server '$name' saved")
+                }
+                .onFailure { showToast(it.message ?: "MCP save failed") }
+        }
+    }
+
+    fun deleteMcpServer(name: String) {
+        viewModelScope.launch {
+            daemonClient.deleteMcpServer(name)
+                .onSuccess {
+                    _ecosystem.value = it
+                    showToast("Removed MCP '$name'")
+                }
+                .onFailure { showToast(it.message ?: "Delete MCP failed") }
+        }
+    }
+
+    fun reloadMcpTools() {
+        viewModelScope.launch {
+            daemonClient.reloadMcpTools()
+                .onSuccess {
+                    showToast("MCP servers reloaded")
+                    refreshInspector()
+                }
+                .onFailure { showToast(it.message ?: "MCP reload failed") }
+        }
+    }
+
+    // ─── Files & Code Editor ────────────────────────────────────────────────
+
+    fun loadDir(path: String? = null, showHidden: Boolean = false) {
+        viewModelScope.launch {
+            daemonClient.listDir(path, showHidden)
+                .onSuccess { _dirListing.value = it }
+                .onFailure { showToast(it.message ?: "Failed to read directory") }
+        }
+    }
+
+    fun openFile(path: String) {
+        viewModelScope.launch {
+            daemonClient.previewFile(path)
+                .onSuccess { _openedFile.value = it }
+                .onFailure { showToast(it.message ?: "Failed opening file") }
+        }
+    }
+
+    fun closeOpenedFile() {
+        _openedFile.value = null
+    }
+
+    fun saveOpenedFile(path: String, content: String) {
+        viewModelScope.launch {
+            daemonClient.saveFile(path, content)
+                .onSuccess {
+                    _openedFile.value = _openedFile.value?.copy(content = content, size = content.length.toLong())
+                    showToast("Saved ${path.substringAfterLast('/')}")
+                }
+                .onFailure { showToast(it.message ?: "Save failed") }
+        }
+    }
+
+    fun createNewFile(parent: String, name: String) {
+        viewModelScope.launch {
+            daemonClient.createFile(parent, name, "")
+                .onSuccess { createdPath ->
+                    loadDir(parent)
+                    if (createdPath.isNotEmpty()) openFile(createdPath)
+                }
+                .onFailure { showToast(it.message ?: "Create file failed") }
+        }
+    }
+
+    fun createNewDir(parent: String, name: String) {
+        viewModelScope.launch {
+            daemonClient.createDir(parent, name)
+                .onSuccess { loadDir(parent) }
+                .onFailure { showToast(it.message ?: "Create folder failed") }
+        }
+    }
+
+    fun renameFsEntry(path: String, newName: String) {
+        viewModelScope.launch {
+            daemonClient.renameFs(path, newName)
+                .onSuccess { loadDir(_dirListing.value.current) }
+                .onFailure { showToast(it.message ?: "Rename failed") }
+        }
+    }
+
+    fun deleteFsEntry(path: String) {
+        viewModelScope.launch {
+            daemonClient.deleteFs(path)
+                .onSuccess {
+                    if (_openedFile.value?.path == path) _openedFile.value = null
+                    loadDir(_dirListing.value.current)
+                }
+                .onFailure { showToast(it.message ?: "Delete failed") }
+        }
+    }
+
+    // ─── Linux PTY Terminal ─────────────────────────────────────────────────
+
+    private fun openTerminalScreen() {
+        viewModelScope.launch {
+            val state = daemonClient.getTerminalState().getOrNull()
+            if (state != null && state.running) {
+                _terminalState.value = state
+            } else {
+                daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
+                    .onSuccess { _terminalState.value = it }
+                    .onFailure { showToast(it.message ?: "Terminal start failed") }
+            }
+            startTerminalPolling()
+        }
+    }
+
+    private fun startTerminalPolling() {
+        terminalPollJob?.cancel()
+        terminalPollJob = viewModelScope.launch {
+            while (_activeScreen.value == AppScreen.TERMINAL) {
+                daemonClient.getTerminalState().onSuccess { _terminalState.value = it }
+                delay(700)
+            }
+        }
+    }
+
+    private fun stopTerminalPolling() {
+        terminalPollJob?.cancel()
+        terminalPollJob = null
+    }
+
+    fun sendTerminalInput(data: String) {
+        viewModelScope.launch {
+            daemonClient.sendTerminalInput(data)
+                .onSuccess { _terminalState.value = it }
+                .onFailure { showToast(it.message ?: "Terminal write failed") }
+        }
+    }
+
+    fun restartTerminal() {
+        viewModelScope.launch {
+            daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
+                .onSuccess { _terminalState.value = it }
+                .onFailure { showToast(it.message ?: "Terminal restart failed") }
+        }
+    }
+
+    fun stopTerminal() {
+        viewModelScope.launch {
+            daemonClient.stopTerminal()
+            daemonClient.getTerminalState().onSuccess { _terminalState.value = it }
+        }
+    }
+
+    // ─── Settings: Providers, Bot, Cron, Search, Memory, Debug ─────────────
+
+    fun refreshAllSettings() {
+        refreshProviders()
+        viewModelScope.launch {
+            daemonClient.getTelegramConfig().onSuccess { _telegramConfig.value = it }
+            daemonClient.getSearchConfig().onSuccess { _searchConfig.value = it }
+            daemonClient.listAutomations().onSuccess { _automations.value = it }
+            daemonClient.listStructuredMemories(engineState.value.cwd.ifBlank { null })
+                .onSuccess { _memories.value = it }
+            daemonClient.getRequestLog().onSuccess { _requestLog.value = it }
+            daemonClient.getDeviceBridgeStatus().onSuccess { _deviceBridgeStatus.value = it }
+        }
+    }
+
+    fun refreshProviders() {
+        viewModelScope.launch {
+            daemonClient.getProviders().onSuccess { (list, fb) ->
+                _providers.value = list
+                _fallbackModels.value = fb
+            }
+        }
+    }
+
+    fun clearProviderTestResult() {
+        _providerTestResult.value = null
+    }
+
+    fun upsertProvider(
+        id: String?,
+        name: String,
+        apiMode: ProviderApiMode,
+        baseUrl: String,
+        apiKey: String,
+        extraKeysCsv: String,
+        modelsCsv: String,
+        defaultModel: String,
+        setActive: Boolean
+    ) {
+        viewModelScope.launch {
+            val extra = extraKeysCsv.lines().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
+            val models = modelsCsv.lines().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
+            daemonClient.upsertProvider(
+                id = id,
+                name = name,
+                apiMode = apiMode,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                extraApiKeys = if (extraKeysCsv.isBlank()) null else extra,
+                models = models,
+                defaultModel = defaultModel.ifBlank { models.firstOrNull().orEmpty() },
+                enabled = true,
+                setActive = setActive
+            ).onSuccess {
+                _providers.value = it
+                showToast("Saved provider $name")
+            }.onFailure {
+                showToast(it.message ?: "Provider save failed")
+            }
+        }
+    }
+
+    fun activateProvider(id: String) {
+        viewModelScope.launch {
+            daemonClient.activateProvider(id)
+                .onSuccess { _providers.value = it; showToast("Activated provider") }
+                .onFailure { showToast(it.message ?: "Activate failed") }
+        }
+    }
+
+    fun deleteProvider(id: String) {
+        viewModelScope.launch {
+            daemonClient.deleteProvider(id)
+                .onSuccess { _providers.value = it; showToast("Deleted provider") }
+                .onFailure { showToast(it.message ?: "Delete failed") }
+        }
+    }
+
+    fun testProvider(id: String) {
+        viewModelScope.launch {
+            daemonClient.testProvider(id)
+                .onSuccess { _providerTestResult.value = it }
+                .onFailure { showToast(it.message ?: "Test failed") }
+        }
+    }
+
+    fun discoverProviderModels(
+        id: String?,
+        apiMode: ProviderApiMode,
+        baseUrl: String,
+        apiKey: String,
+        onDiscovered: (List<String>) -> Unit
+    ) {
+        viewModelScope.launch {
+            daemonClient.discoverModels(id, apiMode, baseUrl, apiKey)
+                .onSuccess { res ->
+                    _providerTestResult.value = res
+                    if (res.discoveredModels.isNotEmpty()) onDiscovered(res.discoveredModels)
+                }
+                .onFailure { showToast(it.message ?: "Discover failed") }
+        }
+    }
+
+    fun saveFallbackModels(csv: String) {
+        viewModelScope.launch {
+            val list = csv.lines().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
+            daemonClient.setFallbackModels(list)
+                .onSuccess { _fallbackModels.value = it; showToast("Fallback chain saved") }
+                .onFailure { showToast(it.message ?: "Save failed") }
+        }
+    }
+
+    fun saveTelegramConfig(enabled: Boolean, botToken: String, chatIdsCsv: String, defaultCwd: String) {
+        viewModelScope.launch {
+            val ids = chatIdsCsv.split(",", " ", "\n").mapNotNull { it.trim().toLongOrNull() }
+            daemonClient.updateTelegramConfig(enabled, botToken, ids, defaultCwd)
+                .onSuccess { _telegramConfig.value = it; showToast("Telegram settings saved") }
+                .onFailure { showToast(it.message ?: "Telegram save failed") }
+        }
+    }
+
+    fun saveSearchKeys(exa: String, tavily: String, brave: String, serper: String, jina: String) {
+        viewModelScope.launch {
+            daemonClient.updateSearchConfig(
+                exa = exa.takeIf { it.isNotBlank() },
+                tavily = tavily.takeIf { it.isNotBlank() },
+                brave = brave.takeIf { it.isNotBlank() },
+                serper = serper.takeIf { it.isNotBlank() },
+                jina = jina.takeIf { it.isNotBlank() }
+            ).onSuccess { _searchConfig.value = it; showToast("Search keys updated") }
+                .onFailure { showToast(it.message ?: "Search config failed") }
+        }
+    }
+
+    fun createAutomation(name: String, prompt: String, cwd: String, kind: String, value: String) {
+        viewModelScope.launch {
+            daemonClient.createAutomation(name, prompt, cwd, kind, value)
+                .onSuccess {
+                    daemonClient.listAutomations().onSuccess { _automations.value = it }
+                    showToast("Automation created")
+                }
+                .onFailure { showToast(it.message ?: "Create automation failed") }
+        }
+    }
+
+    fun toggleAutomation(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            daemonClient.toggleAutomation(id, enabled).onSuccess {
+                daemonClient.listAutomations().onSuccess { _automations.value = it }
+            }
+        }
+    }
+
+    fun deleteAutomation(id: String) {
+        viewModelScope.launch {
+            daemonClient.deleteAutomation(id).onSuccess {
+                daemonClient.listAutomations().onSuccess { _automations.value = it }
+                showToast("Automation removed")
+            }
+        }
+    }
+
+    fun upsertMemory(folder: String, scope: String, content: String, triggersCsv: String, pinned: Boolean) {
+        viewModelScope.launch {
+            val triggers = triggersCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val cwd = if (scope == "project") engineState.value.cwd else ""
+            daemonClient.upsertStructuredMemory(null, folder, scope, cwd, content, triggers, pinned)
+                .onSuccess {
+                    daemonClient.listStructuredMemories(engineState.value.cwd.ifBlank { null })
+                        .onSuccess { _memories.value = it }
+                    showToast("Memory saved")
+                }
+                .onFailure { showToast(it.message ?: "Memory save failed") }
+        }
+    }
+
+    fun deleteMemory(id: String) {
+        viewModelScope.launch {
+            daemonClient.deleteStructuredMemory(id).onSuccess {
+                daemonClient.listStructuredMemories(engineState.value.cwd.ifBlank { null })
+                    .onSuccess { _memories.value = it }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        stopTerminalPolling()
+        daemonClient.disconnect()
+        super.onCleared()
+    }
+}

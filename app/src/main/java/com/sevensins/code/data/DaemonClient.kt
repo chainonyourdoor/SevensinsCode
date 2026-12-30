@@ -1,0 +1,1122 @@
+package com.sevensins.code.data
+
+import android.content.Context
+import com.sevensins.code.runtime.CoreForegroundService
+import com.sevensins.code.runtime.DeviceRpcHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class DaemonClient(
+    private val appContext: Context,
+    private val scope: CoroutineScope,
+    private val onAuthRejected: () -> Unit = {}
+) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private val _state = MutableStateFlow(EngineUiState())
+    val state: StateFlow<EngineUiState> = _state.asStateFlow()
+
+    @Volatile private var baseUrl: String = ""
+    @Volatile private var authToken: String = ""
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var desiredConnected: Boolean = false
+    private var reconnectJob: Job? = null
+    private val alertedPermIds = mutableSetOf<String>()
+
+    fun currentBaseUrl(): String = baseUrl
+
+    fun connect(url: String, token: String) {
+        val cleanUrl = url.trim().trimEnd('/')
+        val cleanToken = token.trim()
+        if (cleanUrl.isEmpty() || cleanToken.isEmpty()) return
+        baseUrl = cleanUrl
+        authToken = cleanToken
+        desiredConnected = true
+        DaemonAuthStore.update(cleanUrl, cleanToken)
+        reconnectJob?.cancel()
+        openWebSocket()
+    }
+
+    fun disconnect() {
+        desiredConnected = false
+        reconnectJob?.cancel()
+        ws?.close(1000, "Client disconnected")
+        ws = null
+        CoreForegroundService.release(appContext, "ws")
+        CoreForegroundService.release(appContext, "turn")
+        _state.update { it.copy(connected = false, connecting = false) }
+    }
+
+    fun ensureConnected() {
+        if (desiredConnected && !_state.value.connected && !_state.value.connecting && baseUrl.isNotEmpty() && authToken.isNotEmpty()) {
+            openWebSocket()
+        }
+    }
+
+    private fun openWebSocket() {
+        ws?.cancel()
+        _state.update { it.copy(connecting = true, daemonUrl = baseUrl, lastError = null) }
+        val wsUrl = baseUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/ws"
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("Authorization", "Bearer $authToken")
+            .build()
+
+        ws = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                _state.update { it.copy(connected = true, connecting = false, lastError = null) }
+                CoreForegroundService.acquire(appContext, "ws", "SevensinsCode", "Connected to Linux core", false)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleWsMessage(text)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (response?.code == 401) {
+                    _state.update { it.copy(connected = false, connecting = false, lastError = "Authentication expired — resyncing…") }
+                    onAuthRejected()
+                    return
+                }
+                _state.update {
+                    it.copy(connected = false, connecting = false, lastError = t.message ?: "Connection lost")
+                }
+                CoreForegroundService.acquire(appContext, "ws", "SevensinsCode", "Reconnecting to Linux core…", false)
+                scheduleReconnect()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                _state.update { it.copy(connected = false, connecting = false) }
+                if (desiredConnected && code != 1000) {
+                    scheduleReconnect()
+                }
+            }
+        })
+    }
+
+    private fun scheduleReconnect() {
+        if (!desiredConnected) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            delay(2200)
+            if (desiredConnected && !_state.value.connected) {
+                openWebSocket()
+            }
+        }
+    }
+
+    private fun handleWsMessage(raw: String) {
+        try {
+            val obj = JSONObject(raw)
+            when (obj.optString("type", "")) {
+                "state" -> {
+                    val s = obj.optJSONObject("state") ?: return
+                    applySnapshot(s)
+                }
+                "turn_start" -> {
+                    _state.update { it.copy(busy = true, lastError = null) }
+                    CoreForegroundService.acquire(appContext, "turn", "SevensinsCode", "Agent working…", true)
+                }
+                "turn_end" -> {
+                    _state.update { it.copy(busy = false) }
+                    CoreForegroundService.release(appContext, "turn")
+                }
+                "permission_request" -> {
+                    val pObj = obj.optJSONObject("permission") ?: return
+                    val perm = parsePermission(pObj) ?: return
+                    _state.update { cur ->
+                        val next = cur.pendingPermissions.filterNot { it.rpcId == perm.rpcId } + perm
+                        cur.copy(pendingPermissions = next)
+                    }
+                    if (alertedPermIds.add(perm.rpcId)) {
+                        CoreForegroundService.showPermissionNotification(appContext, perm)
+                    }
+                }
+                "permission_resolved" -> {
+                    val id = obj.optString("rpc_id", "")
+                    if (id.isNotEmpty()) {
+                        alertedPermIds.remove(id)
+                        CoreForegroundService.cancelPermissionNotification(appContext, id)
+                        _state.update { cur ->
+                            cur.copy(pendingPermissions = cur.pendingPermissions.filterNot { it.rpcId == id })
+                        }
+                    }
+                }
+                "device_rpc_request" -> {
+                    val callId = obj.optString("call_id", "")
+                    val method = obj.optString("method", "").ifBlank { obj.optString("tool", "") }
+                    val params = obj.optJSONObject("params") ?: obj.optJSONObject("args") ?: JSONObject()
+                    if (callId.isNotEmpty() && method.isNotEmpty()) {
+                        scope.launch(Dispatchers.IO) {
+                            val (ok, output) = DeviceRpcHandler.handle(appContext, method, params)
+                            val reply = JSONObject()
+                                .put("type", "device_rpc_response")
+                                .put("call_id", callId)
+                                .put("ok", ok)
+                                .put("output", output)
+                            ws?.send(reply.toString())
+                        }
+                    }
+                }
+                "error" -> {
+                    val msg = obj.optString("message", "Unknown daemon error")
+                    _state.update { it.copy(lastError = msg) }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applySnapshot(s: JSONObject) {
+        val messages = parseMessages(s.optJSONArray("messages"))
+        val sessions = parseSessions(s.optJSONArray("sessions"))
+        val configOptions = parseConfigOptions(s.optJSONArray("config_options"))
+        val commands = parseCommands(s.optJSONArray("available_commands"))
+        val perms = parsePermissions(s.optJSONArray("pending_permissions"))
+        val ctx = s.optJSONObject("context_usage")?.let {
+            ContextUsage(used = it.optLong("used", 0L), size = it.optLong("size", 0L))
+        }
+        val goal = s.optJSONObject("active_goal")?.let { parseGoal(it) }
+
+        val activeIds = perms.map { it.rpcId }.toSet()
+        alertedPermIds.retainAll(activeIds)
+        for (p in perms) {
+            if (alertedPermIds.add(p.rpcId)) {
+                CoreForegroundService.showPermissionNotification(appContext, p)
+            }
+        }
+
+        _state.update { cur ->
+            cur.copy(
+                connected = true,
+                connecting = false,
+                daemonUrl = baseUrl,
+                daemonVersion = s.optString("daemon_version", ""),
+                ready = s.optBoolean("ready", false),
+                busy = s.optBoolean("busy", false),
+                sessionId = s.optString("session_id", "").ifEmpty { null },
+                cwd = s.optString("cwd", ""),
+                title = s.optString("title", ""),
+                messages = messages,
+                sessions = sessions,
+                configOptions = configOptions,
+                availableCommands = commands,
+                contextUsage = ctx,
+                autoApprove = s.optBoolean("auto_approve", false),
+                pendingPermissions = perms,
+                lastError = s.optString("last_error", "").ifEmpty { null },
+                activeGoal = goal,
+                queueCount = s.optInt("queue_count", 0),
+                deviceBridgeConnected = s.optBoolean("device_bridge_connected", false)
+            )
+        }
+    }
+
+    private suspend fun apiRequest(
+        method: String,
+        path: String,
+        body: JSONObject? = null
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty() || authToken.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Not connected to SevensinsCode daemon"))
+        }
+        try {
+            val reqBuilder = Request.Builder()
+                .url("$baseUrl$path")
+                .header("Authorization", "Bearer $authToken")
+            val reqBody = body?.toString()?.toRequestBody(jsonMedia)
+            when (method.uppercase()) {
+                "GET" -> reqBuilder.get()
+                "POST" -> reqBuilder.post(reqBody ?: "{}".toRequestBody(jsonMedia))
+                "PUT" -> reqBuilder.put(reqBody ?: "{}".toRequestBody(jsonMedia))
+                "DELETE" -> if (reqBody != null) reqBuilder.delete(reqBody) else reqBuilder.delete()
+                else -> reqBuilder.method(method.uppercase(), reqBody)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 401) {
+                    onAuthRejected()
+                    return@withContext Result.failure(IllegalStateException("Unauthorized (401)"))
+                }
+                val text = resp.body?.string().orEmpty()
+                val obj = try {
+                    if (text.trim().startsWith("{")) JSONObject(text)
+                    else JSONObject().put("raw", text)
+                } catch (_: Exception) {
+                    JSONObject().put("raw", text)
+                }
+                if (!resp.isSuccessful) {
+                    val err = obj.optString("error", "HTTP ${resp.code}")
+                    return@withContext Result.failure(IllegalStateException(err))
+                }
+                Result.success(obj)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    // ─── Chat & Sessions ────────────────────────────────────────────────────
+
+    suspend fun refreshState(): Result<Unit> = apiRequest("GET", "/api/state").map { applySnapshot(it) }
+
+    suspend fun sendPrompt(text: String): Result<Unit> =
+        apiRequest("POST", "/api/prompt", JSONObject().put("text", text)).map { Unit }
+
+    suspend fun enqueuePrompt(text: String, steerMode: String = "steer"): Result<Unit> =
+        apiRequest(
+            "POST",
+            "/api/engine/queue",
+            JSONObject().put("text", text).put("steer_mode", steerMode)
+        ).map { Unit }
+
+    suspend fun cancelTurn(): Result<Unit> = apiRequest("POST", "/api/cancel").map { Unit }
+
+    suspend fun resolvePermission(rpcId: String, optionId: String, autoApprove: Boolean = false): Result<Unit> =
+        apiRequest(
+            "POST",
+            "/api/permission",
+            JSONObject()
+                .put("rpc_id", rpcId)
+                .put("option_id", optionId)
+                .put("auto_approve", autoApprove)
+        ).map { Unit }
+
+    suspend fun setAutoApprove(enabled: Boolean): Result<Unit> =
+        apiRequest("POST", "/api/auto-approve", JSONObject().put("enabled", enabled)).map { Unit }
+
+    suspend fun setConfigOption(configId: String, value: String): Result<Unit> =
+        apiRequest(
+            "POST",
+            "/api/config",
+            JSONObject().put("config_id", configId).put("value", value)
+        ).map { Unit }
+
+    suspend fun createSession(cwd: String? = null): Result<String> {
+        val body = JSONObject().apply { if (!cwd.isNullOrBlank()) put("cwd", cwd) }
+        return apiRequest("POST", "/api/sessions/new", body).map { it.optString("session_id", "") }
+    }
+
+    suspend fun loadSession(sessionId: String, cwd: String? = null): Result<Unit> {
+        val body = JSONObject().put("session_id", sessionId).apply {
+            if (!cwd.isNullOrBlank()) put("cwd", cwd)
+        }
+        return apiRequest("POST", "/api/sessions/load", body).map { Unit }
+    }
+
+    suspend fun forkSession(): Result<String> =
+        apiRequest("POST", "/api/sessions/fork").map { it.optString("session_id", "") }
+
+    suspend fun renameSession(sessionId: String, newTitle: String): Result<Unit> =
+        apiRequest(
+            "POST",
+            "/api/sessions/rename",
+            JSONObject().put("session_id", sessionId).put("new_title", newTitle)
+        ).map { Unit }
+
+    suspend fun deleteSession(sessionId: String): Result<Unit> =
+        apiRequest("POST", "/api/sessions/delete", JSONObject().put("session_id", sessionId)).map { Unit }
+
+    // ─── Providers ──────────────────────────────────────────────────────────
+
+    suspend fun getProviders(): Result<Pair<List<CustomProvider>, List<String>>> =
+        apiRequest("GET", "/api/providers").map { obj ->
+            val list = parseProviders(obj.optJSONArray("providers"))
+            val fb = parseStringArray(obj.optJSONArray("fallback_models"))
+            list to fb
+        }
+
+    suspend fun upsertProvider(
+        id: String?,
+        name: String,
+        apiMode: ProviderApiMode,
+        baseUrl: String,
+        apiKey: String,
+        extraApiKeys: List<String>?,
+        models: List<String>,
+        defaultModel: String,
+        enabled: Boolean = true,
+        setActive: Boolean = false
+    ): Result<List<CustomProvider>> {
+        val body = JSONObject()
+            .put("name", name)
+            .put("api_mode", apiMode.wireName)
+            .put("base_url", baseUrl)
+            .put("api_key", apiKey)
+            .put("models", JSONArray(models))
+            .put("default_model", defaultModel)
+            .put("enabled", enabled)
+            .put("set_active", setActive)
+        if (!id.isNullOrBlank()) body.put("id", id)
+        if (extraApiKeys != null) body.put("extra_api_keys", JSONArray(extraApiKeys))
+        return apiRequest("POST", "/api/providers", body).map { parseProviders(it.optJSONArray("providers")) }
+    }
+
+    suspend fun deleteProvider(id: String): Result<List<CustomProvider>> =
+        apiRequest("DELETE", "/api/providers/${enc(id)}").map { parseProviders(it.optJSONArray("providers")) }
+
+    suspend fun activateProvider(id: String): Result<List<CustomProvider>> =
+        apiRequest("POST", "/api/providers/${enc(id)}/activate").map { parseProviders(it.optJSONArray("providers")) }
+
+    suspend fun testProvider(id: String): Result<ProviderTestResult> =
+        apiRequest("POST", "/api/providers/${enc(id)}/test").map { parseProviderTest(it) }
+
+    suspend fun discoverModels(
+        id: String?,
+        apiMode: ProviderApiMode,
+        baseUrl: String,
+        apiKey: String
+    ): Result<ProviderTestResult> {
+        val body = JSONObject()
+            .put("api_mode", apiMode.wireName)
+            .put("base_url", baseUrl)
+            .put("api_key", apiKey)
+        if (!id.isNullOrBlank()) body.put("id", id)
+        return apiRequest("POST", "/api/providers/discover", body).map { parseProviderTest(it) }
+    }
+
+    suspend fun setFallbackModels(models: List<String>): Result<List<String>> =
+        apiRequest(
+            "PUT",
+            "/api/providers/fallback",
+            JSONObject().put("fallback_models", JSONArray(models))
+        ).map { parseStringArray(it.optJSONArray("fallback_models")) }
+
+    // ─── Native Engine: Goals, Context, Checkpoints, Memories ──────────────
+
+    suspend fun startGoal(
+        objective: String,
+        verifyCommand: String,
+        maxTurns: Int,
+        maxMinutes: Int,
+        keepImproving: Boolean
+    ): Result<GoalSummaryData?> = apiRequest(
+        "POST",
+        "/api/engine/goal/start",
+        JSONObject()
+            .put("objective", objective)
+            .put("verify_command", verifyCommand)
+            .put("max_turns", maxTurns)
+            .put("max_minutes", maxMinutes)
+            .put("keep_improving", keepImproving)
+    ).map { it.optJSONObject("goal")?.let(::parseGoal) }
+
+    suspend fun stopGoal(): Result<Unit> = apiRequest("POST", "/api/engine/goal/stop").map { Unit }
+
+    suspend fun resumeGoal(): Result<GoalSummaryData?> =
+        apiRequest("POST", "/api/engine/goal/resume").map { it.optJSONObject("goal")?.let(::parseGoal) }
+
+    suspend fun getSessionContext(sessionId: String? = null): Result<EngineContextData> {
+        val q = if (!sessionId.isNullOrBlank()) "?session_id=${enc(sessionId)}" else ""
+        return apiRequest("GET", "/api/engine/session/context$q").map { o ->
+            EngineContextData(
+                sessionId = o.optString("session_id", ""),
+                summary = o.optString("summary", ""),
+                pinnedInstructions = o.optString("pinned_instructions", ""),
+                autoCompactTokens = if (o.isNull("auto_compact_tokens")) null else o.optLong("auto_compact_tokens"),
+                checkpointsCount = o.optInt("checkpoints_count", 0),
+                queueCount = o.optInt("queue_count", 0)
+            )
+        }
+    }
+
+    suspend fun updateSessionContext(
+        summary: String,
+        pinnedInstructions: String,
+        autoCompactTokens: Long? = null
+    ): Result<Unit> {
+        val body = JSONObject()
+            .put("summary", summary)
+            .put("pinned_instructions", pinnedInstructions)
+        if (autoCompactTokens != null) body.put("auto_compact_tokens", autoCompactTokens)
+        return apiRequest("PUT", "/api/engine/session/context", body).map { Unit }
+    }
+
+    suspend fun listCheckpoints(sessionId: String? = null): Result<List<FileCheckpointData>> {
+        val q = if (!sessionId.isNullOrBlank()) "?session_id=${enc(sessionId)}" else ""
+        return apiRequest("GET", "/api/engine/checkpoints$q").map { obj ->
+            val arr = obj.optJSONArray("checkpoints") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        FileCheckpointData(
+                            id = o.optString("id", ""),
+                            filePath = o.optString("file_path", ""),
+                            existedBefore = o.optBoolean("existed_before", true),
+                            addedLines = o.optInt("added_lines", 0),
+                            deletedLines = o.optInt("deleted_lines", 0),
+                            createdAt = o.optLong("created_at", 0L)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun rewindCheckpoint(id: String): Result<String> =
+        apiRequest("POST", "/api/engine/checkpoints/${enc(id)}/rewind").map { it.optString("message", "Rewound") }
+
+    suspend fun listStructuredMemories(cwd: String? = null): Result<List<StructuredMemoryData>> {
+        val q = if (!cwd.isNullOrBlank()) "?cwd=${enc(cwd)}" else ""
+        return apiRequest("GET", "/api/engine/memories$q").map { obj ->
+            val arr = obj.optJSONArray("memories") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        StructuredMemoryData(
+                            id = o.optString("id", ""),
+                            folder = o.optString("folder", "Fact"),
+                            scope = o.optString("scope", "global"),
+                            projectCwd = o.optString("project_cwd", ""),
+                            content = o.optString("content", ""),
+                            triggers = parseStringArray(o.optJSONArray("triggers")),
+                            pinned = o.optBoolean("pinned", false)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun upsertStructuredMemory(
+        id: String?,
+        folder: String,
+        scope: String,
+        projectCwd: String,
+        content: String,
+        triggers: List<String>,
+        pinned: Boolean
+    ): Result<Unit> {
+        val body = JSONObject()
+            .put("folder", folder)
+            .put("scope", scope)
+            .put("project_cwd", projectCwd)
+            .put("content", content)
+            .put("triggers", JSONArray(triggers))
+            .put("pinned", pinned)
+        if (!id.isNullOrBlank()) body.put("id", id)
+        return apiRequest("POST", "/api/engine/memories", body).map { Unit }
+    }
+
+    suspend fun deleteStructuredMemory(id: String): Result<Unit> =
+        apiRequest("DELETE", "/api/engine/memories/${enc(id)}").map { Unit }
+
+    // ─── Bot, Automations, Search, Debug ────────────────────────────────────
+
+    suspend fun getTelegramConfig(): Result<TelegramConfigData> =
+        apiRequest("GET", "/api/engine/telegram").map { parseTelegram(it.optJSONObject("telegram")) }
+
+    suspend fun updateTelegramConfig(
+        enabled: Boolean,
+        botToken: String,
+        allowedChatIds: List<Long>,
+        defaultCwd: String
+    ): Result<TelegramConfigData> = apiRequest(
+        "PUT",
+        "/api/engine/telegram",
+        JSONObject()
+            .put("enabled", enabled)
+            .put("bot_token", botToken)
+            .put("allowed_chat_ids", JSONArray(allowedChatIds))
+            .put("default_cwd", defaultCwd)
+    ).map { parseTelegram(it.optJSONObject("telegram")) }
+
+    suspend fun getSearchConfig(): Result<SearchConfigData> =
+        apiRequest("GET", "/api/engine/search-config").map { parseSearchConfig(it.optJSONObject("providers")) }
+
+    suspend fun updateSearchConfig(
+        exa: String?,
+        tavily: String?,
+        brave: String?,
+        serper: String?,
+        jina: String?
+    ): Result<SearchConfigData> {
+        val body = JSONObject()
+        if (exa != null) body.put("exa_key", exa)
+        if (tavily != null) body.put("tavily_key", tavily)
+        if (brave != null) body.put("brave_key", brave)
+        if (serper != null) body.put("serper_key", serper)
+        if (jina != null) body.put("jina_key", jina)
+        return apiRequest("PUT", "/api/engine/search-config", body).map {
+            parseSearchConfig(it.optJSONObject("providers"))
+        }
+    }
+
+    suspend fun listAutomations(): Result<List<AutomationItemData>> =
+        apiRequest("GET", "/api/engine/automations").map { obj ->
+            val arr = obj.optJSONArray("automations") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        AutomationItemData(
+                            id = o.optString("id", ""),
+                            name = o.optString("name", ""),
+                            prompt = o.optString("prompt", ""),
+                            cwd = o.optString("cwd", ""),
+                            scheduleKind = o.optString("schedule_kind", "daily"),
+                            scheduleValue = o.optString("schedule_value", ""),
+                            quietStartHour = if (o.isNull("quiet_start_hour")) null else o.optInt("quiet_start_hour"),
+                            quietEndHour = if (o.isNull("quiet_end_hour")) null else o.optInt("quiet_end_hour"),
+                            enabled = o.optBoolean("enabled", true),
+                            runCount = o.optInt("run_count", 0),
+                            lastStatus = o.optString("last_status", "scheduled"),
+                            lastOutput = o.optString("last_output", "")
+                        )
+                    )
+                }
+            }
+        }
+
+    suspend fun createAutomation(
+        name: String,
+        prompt: String,
+        cwd: String,
+        scheduleKind: String,
+        scheduleValue: String,
+        quietStartHour: Int? = null,
+        quietEndHour: Int? = null
+    ): Result<Unit> {
+        val body = JSONObject()
+            .put("name", name)
+            .put("prompt", prompt)
+            .put("cwd", cwd)
+            .put("schedule_kind", scheduleKind)
+            .put("schedule_value", scheduleValue)
+        if (quietStartHour != null) body.put("quiet_start_hour", quietStartHour)
+        if (quietEndHour != null) body.put("quiet_end_hour", quietEndHour)
+        return apiRequest("POST", "/api/engine/automations", body).map { Unit }
+    }
+
+    suspend fun toggleAutomation(id: String, enabled: Boolean): Result<Unit> =
+        apiRequest("POST", "/api/engine/automations/${enc(id)}/toggle", JSONObject().put("enabled", enabled)).map { Unit }
+
+    suspend fun deleteAutomation(id: String): Result<Unit> =
+        apiRequest("DELETE", "/api/engine/automations/${enc(id)}").map { Unit }
+
+    suspend fun getRequestLog(): Result<List<RequestLogItemData>> =
+        apiRequest("GET", "/api/engine/request-log").map { obj ->
+            val arr = obj.optJSONArray("requests") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        RequestLogItemData(
+                            sessionId = o.optString("session_id", ""),
+                            providerId = o.optString("provider_id", ""),
+                            modelId = o.optString("model_id", ""),
+                            inputTokens = o.optLong("input_tokens", 0L),
+                            outputTokens = o.optLong("output_tokens", 0L),
+                            cacheReadTokens = o.optLong("cache_read_tokens", 0L),
+                            durationMs = o.optLong("duration_ms", 0L),
+                            firstTokenMs = o.optLong("first_token_ms", 0L),
+                            status = o.optString("status", ""),
+                            createdAt = o.optLong("created_at", 0L)
+                        )
+                    )
+                }
+            }
+        }
+
+    suspend fun getDeviceBridgeStatus(): Result<DeviceBridgeStatusData> =
+        apiRequest("GET", "/api/engine/device/status").map { o ->
+            DeviceBridgeStatusData(
+                connected = o.optBoolean("connected", false),
+                connectedClients = o.optInt("connected_clients", 0)
+            )
+        }
+
+    // ─── Workspace FS, Git & Ecosystem ──────────────────────────────────────
+
+    suspend fun listDir(path: String? = null, showHidden: Boolean = false): Result<DirListingData> {
+        val params = buildList {
+            if (!path.isNullOrBlank()) add("path=${enc(path)}")
+            if (showHidden) add("show_hidden=true")
+        }.joinToString("&")
+        val suffix = if (params.isNotEmpty()) "?$params" else ""
+        return apiRequest("GET", "/api/dirs$suffix").map { o ->
+            DirListingData(
+                current = o.optString("current", ""),
+                parent = o.optString("parent", "").ifEmpty { null },
+                entries = parseDirEntries(o.optJSONArray("entries")),
+                quickPaths = parseDirEntries(o.optJSONArray("quick_paths"))
+            )
+        }
+    }
+
+    suspend fun previewFile(path: String): Result<FilePreviewData> =
+        apiRequest("GET", "/api/fs/preview?path=${enc(path)}").map { o ->
+            FilePreviewData(
+                path = o.optString("path", path),
+                name = o.optString("name", path.substringAfterLast('/')),
+                kind = o.optString("kind", "text"),
+                mimeType = o.optString("mime_type", "text/plain"),
+                size = o.optLong("size", 0L),
+                truncated = o.optBoolean("truncated", false),
+                content = o.optString("content", ""),
+                error = o.optString("error", "").ifEmpty { null }
+            )
+        }
+
+    suspend fun saveFile(path: String, content: String): Result<Unit> =
+        apiRequest("PUT", "/api/fs/file", JSONObject().put("path", path).put("content", content)).map { Unit }
+
+    suspend fun createFile(parent: String, name: String, content: String = ""): Result<String> =
+        apiRequest(
+            "POST",
+            "/api/fs/file",
+            JSONObject().put("parent", parent).put("name", name).put("content", content)
+        ).map { it.optString("path", "") }
+
+    suspend fun createDir(parent: String, name: String): Result<String> =
+        apiRequest("POST", "/api/fs/mkdir", JSONObject().put("parent", parent).put("name", name))
+            .map { it.optString("path", "") }
+
+    suspend fun renameFs(path: String, newName: String): Result<String> =
+        apiRequest("POST", "/api/fs/rename", JSONObject().put("path", path).put("new_name", newName))
+            .map { it.optString("path", "") }
+
+    suspend fun deleteFs(path: String): Result<Unit> =
+        apiRequest("POST", "/api/fs/delete", JSONObject().put("path", path)).map { Unit }
+
+    suspend fun getGitStatus(root: String? = null): Result<GitStatusData> {
+        val q = if (!root.isNullOrBlank()) "?root=${enc(root)}" else ""
+        return apiRequest("GET", "/api/git/status$q").map { o ->
+            val arr = o.optJSONArray("files")
+            val files = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val f = arr.optJSONObject(i) ?: continue
+                        add(
+                            GitFileChange(
+                                path = f.optString("path", ""),
+                                status = f.optString("status", ""),
+                                added = f.optInt("added", 0),
+                                deleted = f.optInt("deleted", 0)
+                            )
+                        )
+                    }
+                }
+            }
+            GitStatusData(
+                isGit = o.optBoolean("is_git", false),
+                root = o.optString("root", ""),
+                branch = o.optString("branch", ""),
+                files = files
+            )
+        }
+    }
+
+    suspend fun getGitDiff(root: String?, path: String): Result<GitDiffData> {
+        val params = buildList {
+            if (!root.isNullOrBlank()) add("root=${enc(root)}")
+            add("path=${enc(path)}")
+        }.joinToString("&")
+        return apiRequest("GET", "/api/git/diff?$params").map { o ->
+            GitDiffData(
+                path = o.optString("path", path),
+                diff = o.optString("diff", ""),
+                truncated = o.optBoolean("truncated", false)
+            )
+        }
+    }
+
+    suspend fun getEcosystemOverview(): Result<EcosystemOverviewData> =
+        apiRequest("GET", "/api/ecosystem/overview").map(::parseEcosystem)
+
+    suspend fun upsertMcpServer(
+        name: String,
+        transport: String,
+        command: String,
+        args: List<String>,
+        url: String
+    ): Result<EcosystemOverviewData> = apiRequest(
+        "POST",
+        "/api/ecosystem/mcp",
+        JSONObject()
+            .put("name", name)
+            .put("transport", transport)
+            .put("command", command)
+            .put("args", JSONArray(args))
+            .put("url", url)
+            .put("enabled", true)
+    ).map(::parseEcosystem)
+
+    suspend fun deleteMcpServer(name: String): Result<EcosystemOverviewData> =
+        apiRequest("DELETE", "/api/ecosystem/mcp?name=${enc(name)}").map(::parseEcosystem)
+
+    suspend fun reloadMcpTools(): Result<Unit> = apiRequest("POST", "/api/engine/mcp/reload").map { Unit }
+
+    // ─── Linux PTY Terminal ─────────────────────────────────────────────────
+
+    suspend fun startTerminal(cwd: String? = null, cols: Int = 80, rows: Int = 28): Result<TerminalSnapshotData> {
+        val body = JSONObject().put("cols", cols).put("rows", rows)
+        if (!cwd.isNullOrBlank()) body.put("cwd", cwd)
+        return apiRequest("POST", "/api/terminal/start", body).map(::parseTerminal)
+    }
+
+    suspend fun getTerminalState(): Result<TerminalSnapshotData> =
+        apiRequest("GET", "/api/terminal/state").map(::parseTerminal)
+
+    suspend fun sendTerminalInput(data: String): Result<TerminalSnapshotData> =
+        apiRequest("POST", "/api/terminal/input", JSONObject().put("data", data)).map(::parseTerminal)
+
+    suspend fun stopTerminal(): Result<Unit> = apiRequest("POST", "/api/terminal/stop").map { Unit }
+
+    // ─── JSON Parsers ───────────────────────────────────────────────────────
+
+    private fun parseMessages(arr: JSONArray?): List<ChatMessage> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val role = when (o.optString("role", "assistant").lowercase()) {
+                    "user" -> MessageRole.USER
+                    "system" -> MessageRole.SYSTEM
+                    else -> MessageRole.ASSISTANT
+                }
+                val toolsArr = o.optJSONArray("tools")
+                val tools = buildList {
+                    if (toolsArr != null) {
+                        for (j in 0 until toolsArr.length()) {
+                            val t = toolsArr.optJSONObject(j) ?: continue
+                            add(
+                                ToolCallState(
+                                    toolCallId = t.optString("tool_call_id", ""),
+                                    name = t.optString("name", ""),
+                                    title = t.optString("title", t.optString("name", "")),
+                                    status = t.optString("status", "completed"),
+                                    kind = t.optString("kind", ""),
+                                    rawInput = t.optString("raw_input", ""),
+                                    rawOutput = t.optString("raw_output", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                val planArr = o.optJSONArray("plan")
+                val plan = buildList {
+                    if (planArr != null) {
+                        for (j in 0 until planArr.length()) {
+                            val p = planArr.optJSONObject(j) ?: continue
+                            add(
+                                PlanEntry(
+                                    content = p.optString("content", ""),
+                                    status = p.optString("status", "pending"),
+                                    priority = p.optString("priority", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                add(
+                    ChatMessage(
+                        id = o.optString("id", "msg-$i"),
+                        role = role,
+                        text = o.optString("text", ""),
+                        thought = o.optString("thought", ""),
+                        tools = tools,
+                        plan = plan,
+                        streaming = o.optBoolean("streaming", false),
+                        timestamp = o.optLong("timestamp", 0L),
+                        error = o.optString("error", "").ifEmpty { null }
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseSessions(arr: JSONArray?): List<SessionSummary> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    SessionSummary(
+                        sessionId = o.optString("session_id", ""),
+                        title = o.optString("title", "New chat"),
+                        cwd = o.optString("cwd", ""),
+                        updatedAt = o.optLong("updated_at", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseConfigOptions(arr: JSONArray?): List<ConfigOptionGroup> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val optsArr = o.optJSONArray("options")
+                val opts = buildList {
+                    if (optsArr != null) {
+                        for (j in 0 until optsArr.length()) {
+                            val item = optsArr.optJSONObject(j) ?: continue
+                            add(
+                                ConfigOptionItem(
+                                    value = item.optString("value", ""),
+                                    name = item.optString("name", item.optString("value", "")),
+                                    description = item.optString("description", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                add(
+                    ConfigOptionGroup(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        category = o.optString("category", ""),
+                        currentValue = o.optString("currentValue", o.optString("current_value", "")),
+                        options = opts
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseCommands(arr: JSONArray?): List<SlashCommandItem> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim()
+                if (name.isNotEmpty()) {
+                    add(SlashCommandItem(name = name, description = o.optString("description", "")))
+                }
+            }
+        }
+    }
+
+    private fun parsePermissions(arr: JSONArray?): List<PermissionRequest> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                parsePermission(o)?.let(::add)
+            }
+        }
+    }
+
+    private fun parsePermission(o: JSONObject): PermissionRequest? {
+        val rpcId = o.optString("rpc_id_str", "").ifEmpty { o.optString("rpc_id", "") }
+        if (rpcId.isEmpty()) return null
+        val optsArr = o.optJSONArray("options")
+        val opts = buildList {
+            if (optsArr != null) {
+                for (i in 0 until optsArr.length()) {
+                    val item = optsArr.optJSONObject(i) ?: continue
+                    add(
+                        PermissionOption(
+                            optionId = item.optString("option_id", ""),
+                            name = item.optString("name", ""),
+                            kind = item.optString("kind", "")
+                        )
+                    )
+                }
+            }
+        }
+        return PermissionRequest(
+            rpcId = rpcId,
+            sessionId = o.optString("session_id", ""),
+            toolTitle = o.optString("tool_title", "Permission required"),
+            toolName = o.optString("tool_name", ""),
+            toolDetail = o.optString("tool_detail", ""),
+            options = opts,
+            createdAt = o.optLong("created_at", System.currentTimeMillis())
+        )
+    }
+
+    private fun parseGoal(o: JSONObject): GoalSummaryData = GoalSummaryData(
+        id = o.optString("id", ""),
+        objective = o.optString("objective", ""),
+        verifyCommand = o.optString("verify_command", ""),
+        status = o.optString("status", ""),
+        turnsUsed = o.optInt("turns_used", 0),
+        maxTurns = o.optInt("max_turns", 10),
+        tokensUsed = o.optLong("tokens_used", 0L),
+        maxTokens = o.optLong("max_tokens", 0L),
+        maxMinutes = o.optInt("max_minutes", 0),
+        keepImproving = o.optBoolean("keep_improving", false),
+        waitUntilMs = if (o.isNull("wait_until_ms")) null else o.optLong("wait_until_ms"),
+        lastCheckOutput = o.optString("last_check_output", "")
+    )
+
+    private fun parseProviders(arr: JSONArray?): List<CustomProvider> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    CustomProvider(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        apiMode = ProviderApiMode.fromWire(o.optString("api_mode", "openai_compatible")),
+                        baseUrl = o.optString("base_url", ""),
+                        hasApiKey = o.optBoolean("has_api_key", false),
+                        apiKeyPreview = o.optString("api_key_preview", ""),
+                        extraKeyCount = o.optInt("extra_key_count", 0),
+                        models = parseStringArray(o.optJSONArray("models")),
+                        defaultModel = o.optString("default_model", ""),
+                        enabled = o.optBoolean("enabled", true),
+                        active = o.optBoolean("active", false)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseProviderTest(o: JSONObject): ProviderTestResult = ProviderTestResult(
+        ok = o.optBoolean("ok", false),
+        statusCode = o.optInt("status_code", 0),
+        latencyMs = o.optLong("latency_ms", 0L),
+        discoveredModels = parseStringArray(o.optJSONArray("discovered_models")),
+        message = o.optString("message", o.optString("error", ""))
+    )
+
+    private fun parseTelegram(o: JSONObject?): TelegramConfigData {
+        if (o == null) return TelegramConfigData()
+        val idsArr = o.optJSONArray("allowed_chat_ids")
+        val ids = buildList {
+            if (idsArr != null) {
+                for (i in 0 until idsArr.length()) {
+                    add(idsArr.optLong(i))
+                }
+            }
+        }
+        return TelegramConfigData(
+            enabled = o.optBoolean("enabled", false),
+            hasToken = o.optBoolean("has_token", false),
+            tokenPreview = o.optString("token_preview", ""),
+            allowedChatIds = ids,
+            defaultCwd = o.optString("default_cwd", "")
+        )
+    }
+
+    private fun parseSearchConfig(o: JSONObject?): SearchConfigData {
+        if (o == null) return SearchConfigData()
+        fun parseOne(key: String): SearchProviderKeyStatus {
+            val s = o.optJSONObject(key) ?: return SearchProviderKeyStatus()
+            return SearchProviderKeyStatus(
+                configured = s.optBoolean("configured", false),
+                preview = s.optString("preview", "")
+            )
+        }
+        return SearchConfigData(
+            exa = parseOne("exa"),
+            tavily = parseOne("tavily"),
+            brave = parseOne("brave"),
+            serper = parseOne("serper"),
+            jina = parseOne("jina")
+        )
+    }
+
+    private fun parseDirEntries(arr: JSONArray?): List<DirEntry> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    DirEntry(
+                        name = o.optString("name", ""),
+                        path = o.optString("path", ""),
+                        isDir = o.optBoolean("is_dir", false),
+                        size = o.optLong("size", 0L),
+                        modifiedAt = o.optLong("modified_at", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseEcosystem(o: JSONObject): EcosystemOverviewData {
+        val serversArr = o.optJSONArray("mcp_servers")
+        val servers = buildList {
+            if (serversArr != null) {
+                for (i in 0 until serversArr.length()) {
+                    val s = serversArr.optJSONObject(i) ?: continue
+                    add(
+                        McpServerItem(
+                            name = s.optString("name", ""),
+                            transport = s.optString("transport", "stdio"),
+                            target = s.optString("target", ""),
+                            enabled = s.optBoolean("enabled", true)
+                        )
+                    )
+                }
+            }
+        }
+        val skillsArr = o.optJSONArray("skills")
+        val skills = buildList {
+            if (skillsArr != null) {
+                for (i in 0 until skillsArr.length()) {
+                    val s = skillsArr.optJSONObject(i) ?: continue
+                    add(
+                        SkillItem(
+                            name = s.optString("name", ""),
+                            description = s.optString("description", ""),
+                            source = s.optString("source", "user"),
+                            path = s.optString("path", "")
+                        )
+                    )
+                }
+            }
+        }
+        return EcosystemOverviewData(
+            mcpConfigPath = o.optString("mcp_config_path", ""),
+            mcpWritable = o.optBoolean("mcp_writable", true),
+            mcpServers = servers,
+            skills = skills
+        )
+    }
+
+    private fun parseTerminal(o: JSONObject): TerminalSnapshotData = TerminalSnapshotData(
+        sessionId = o.optString("session_id", ""),
+        running = o.optBoolean("running", false),
+        exitCode = if (o.isNull("exit_code")) null else o.optInt("exit_code"),
+        cwd = o.optString("cwd", ""),
+        cols = o.optInt("cols", 80),
+        rows = o.optInt("rows", 28),
+        output = o.optString("output", "")
+    )
+
+    private fun parseStringArray(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }
+    }
+}

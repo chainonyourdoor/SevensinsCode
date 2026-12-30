@@ -1,0 +1,210 @@
+mod chat;
+mod engine;
+mod providers;
+mod terminal;
+mod workspace;
+
+use crate::auth::{require_auth, AuthToken};
+use crate::config::{DaemonPaths, DAEMON_VERSION};
+use crate::engine::NativeEngine;
+use crate::pty::PtyManager;
+use crate::types::AttachmentRef;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{DefaultBodyLimit, State, WebSocketUpgrade};
+use axum::middleware;
+use axum::response::IntoResponse;
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub paths: DaemonPaths,
+    pub engine: Arc<NativeEngine>,
+    pub pty: Arc<PtyManager>,
+    pub http: Client,
+    pub events: broadcast::Sender<Value>,
+    pub container_name: String,
+    pub bind_addr: String,
+    pub instance_id: String,
+}
+
+pub fn build_router(state: AppState, token: AuthToken) -> Router {
+    let protected = Router::new()
+        .route("/ws", get(ws_handler))
+        // Chat & session management
+        .route("/api/state", get(chat::get_state))
+        .route("/api/auto-approve", post(chat::set_auto_approve))
+        .route("/api/sessions", get(chat::list_sessions))
+        .route("/api/sessions/new", post(chat::create_session))
+        .route("/api/sessions/load", post(chat::load_session))
+        .route("/api/sessions/fork", post(chat::fork_session))
+        .route("/api/sessions/rename", post(chat::rename_session))
+        .route("/api/sessions/delete", post(chat::delete_session))
+        .route("/api/config", post(chat::set_config_option))
+        .route("/api/prompt", post(chat::send_prompt))
+        .route("/api/cancel", post(chat::cancel_turn))
+        .route("/api/permission", post(chat::resolve_permission))
+        // LLM Providers & fallbacks
+        .route("/api/providers", get(providers::get_providers).post(providers::upsert_provider))
+        .route("/api/providers/fallback", put(providers::set_fallback_models))
+        .route("/api/providers/discover", post(providers::discover_provider_models))
+        .route("/api/providers/{id}", delete(providers::delete_provider))
+        .route("/api/providers/{id}/activate", post(providers::activate_provider))
+        .route("/api/providers/{id}/test", post(providers::test_provider_route))
+        // Native Engine (goals, context, checkpoints, queue, memories, codegraph, mcp, hooks, search, cron, telegram, debug)
+        .route("/api/engine/goal", get(engine::get_goal))
+        .route("/api/engine/goal/start", post(engine::start_goal))
+        .route("/api/engine/goal/stop", post(engine::stop_goal))
+        .route("/api/engine/goal/resume", post(engine::resume_goal))
+        .route("/api/engine/session/context", get(engine::get_session_context).put(engine::update_session_context))
+        .route("/api/engine/usage", get(engine::get_usage_stats))
+        .route("/api/engine/repo-map", get(engine::get_repo_map))
+        .route("/api/engine/mcp/tools", get(engine::get_mcp_tools))
+        .route("/api/engine/mcp/reload", post(engine::reload_mcp_tools))
+        .route("/api/engine/hooks", get(engine::get_hooks))
+        .route("/api/engine/search-config", get(engine::get_search_config).put(engine::update_search_config))
+        .route("/api/engine/automations", get(engine::list_automations).post(engine::create_automation_route))
+        .route("/api/engine/automations/{id}/toggle", post(engine::toggle_automation_route))
+        .route("/api/engine/automations/{id}", delete(engine::delete_automation_route))
+        .route("/api/engine/telegram", get(engine::get_telegram_config).put(engine::update_telegram_config))
+        .route("/api/engine/request-log", get(engine::get_request_log))
+        .route("/api/engine/device/status", get(engine::get_device_bridge_status))
+        .route("/api/engine/checkpoints", get(engine::list_checkpoints))
+        .route("/api/engine/checkpoints/{id}/rewind", post(engine::rewind_checkpoint))
+        .route("/api/engine/queue", get(engine::list_queue).post(engine::enqueue_prompt))
+        .route("/api/engine/queue/{id}", delete(engine::delete_queued_prompt))
+        .route("/api/engine/memories", get(engine::list_structured_memories).post(engine::upsert_structured_memory))
+        .route("/api/engine/memories/{id}", delete(engine::delete_structured_memory))
+        // Workspace FS, Git, Uploads & Ecosystem
+        .route("/api/dirs", get(workspace::get_dirs))
+        .route("/api/fs/preview", get(workspace::get_file_preview))
+        .route("/api/fs/mkdir", post(workspace::mkdir_route))
+        .route("/api/fs/file", post(workspace::create_file_route).put(workspace::save_file_route))
+        .route("/api/fs/rename", post(workspace::rename_fs_route))
+        .route("/api/fs/delete", post(workspace::delete_fs_route))
+        .route("/api/fs/search", get(workspace::search_workspace_files_route))
+        .route("/api/git/status", get(workspace::git_status_route))
+        .route("/api/git/diff", get(workspace::git_diff_route))
+        .route("/api/ecosystem/overview", get(workspace::get_ecosystem_overview))
+        .route("/api/ecosystem/mcp", post(workspace::upsert_mcp_route).delete(workspace::delete_mcp_route))
+        .route("/api/memories", get(workspace::get_memories).put(workspace::put_memories))
+        .route("/api/uploads", get(workspace::list_uploads).post(workspace::upload_file).delete(workspace::clear_uploads))
+        .route("/api/uploads/{name}", get(workspace::get_upload_file))
+        // Real Linux PTY terminal
+        .route("/api/terminal/start", post(terminal::start_terminal))
+        .route("/api/terminal/state", get(terminal::get_terminal_state))
+        .route("/api/terminal/input", post(terminal::send_terminal_input))
+        .route("/api/terminal/resize", post(terminal::resize_terminal))
+        .route("/api/terminal/stop", post(terminal::stop_terminal))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .route_layer(middleware::from_fn_with_state(token, require_auth));
+
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+        .with_state(state)
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({
+        "ok": true,
+        "service": "sevensinscoded",
+        "version": DAEMON_VERSION,
+        "container_name": state.container_name,
+        "bind_addr": state.bind_addr,
+        "instance_id": state.instance_id,
+    }))
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws(socket, state))
+}
+
+async fn handle_ws(socket: WebSocket, state: AppState) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    state.engine.device_bridge.client_connected();
+
+    let mut rx = state.events.subscribe();
+    let snapshot = state.engine.build_snapshot().await;
+    let init = json!({
+        "type": "state",
+        "state": snapshot
+    });
+    if let Ok(txt) = serde_json::to_string(&init) {
+        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+            state.engine.device_bridge.client_disconnected();
+            return;
+        }
+    }
+
+    let send_engine = Arc::clone(&state.engine);
+    let send_task = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(evt) => {
+                    if let Ok(txt) = serde_json::to_string(&evt) {
+                        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let fresh = send_engine.build_snapshot().await;
+                    let resync = json!({ "type": "state", "state": fresh });
+                    if let Ok(txt) = serde_json::to_string(&resync) {
+                        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = ws_rx.next().await {
+        if let Message::Text(text) = msg {
+            if let Ok(val) = serde_json::from_str::<Value>(text.as_str()) {
+                let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                match kind {
+                    "prompt" => {
+                        let prompt_text = val.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                        let atts: Vec<AttachmentRef> = val
+                            .get("attachments")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default();
+                        if let Err(e) = state.engine.send_prompt(prompt_text, atts).await {
+                            let _ = state.events.send(json!({ "type": "error", "message": e }));
+                        }
+                    }
+                    "cancel" => {
+                        let _ = state.engine.cancel_turn().await;
+                    }
+                    "permission_response" => {
+                        let rpc_id = val.get("rpc_id").and_then(Value::as_str).unwrap_or("");
+                        let opt_id = val.get("option_id").and_then(Value::as_str).unwrap_or("");
+                        let auto = val.get("auto_approve").and_then(Value::as_bool).unwrap_or(false);
+                        let _ = state.engine.resolve_permission(rpc_id, opt_id, auto).await;
+                    }
+                    "device_rpc_response" => {
+                        let call_id = val.get("call_id").and_then(Value::as_str).unwrap_or("");
+                        let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                        let output = val.get("output").and_then(Value::as_str).unwrap_or("").to_string();
+                        if !call_id.is_empty() {
+                            state.engine.device_bridge.resolve_response(call_id, ok, output).await;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    state.engine.device_bridge.client_disconnected();
+    send_task.abort();
+}

@@ -1,0 +1,1437 @@
+//! Core Sevensins Native Agent execution loop:
+//! system prompt assembly, context hygiene & compaction, streaming LLM turns,
+//! mid-run steering, permission gating, parallel read-only tool batching,
+//! verification tracking, and durable SQLite persistence.
+
+use crate::types::{
+    AttachmentRef, ChatMessage, PendingPermission, PermissionOption, ToolCallState,
+};
+use crate::config::DaemonPaths;
+use crate::engine::db::{EngineDb, NativeSessionRecord, UsageEntry};
+use crate::engine::hooks::{
+    list_available_skills, run_post_tool_hooks, run_pre_tool_hooks, run_stop_hooks,
+    PreHookDecision, StopHookDecision,
+};
+use crate::engine::llm::router::stream_with_resilience;
+use crate::engine::llm::{
+    estimate_context_window, estimate_tokens_str, LlmContentPart, LlmError, LlmMessage, LlmRequest,
+    StreamEvent, ThinkingLevel,
+};
+use crate::engine::subagent::{run_subagent_tool, subagent_tool_def, SubagentParentCtx};
+use crate::engine::tools::codegraph::build_repo_map;
+use crate::engine::tools::device_rpc::DeviceBridge;
+use crate::engine::tools::mcp::McpHub;
+use crate::engine::tools::{
+    all_tool_defs, execute_tool, is_read_only_tool, tool_display_title, tool_risk, ToolContext,
+    ToolExecResult, ToolRisk, VerificationRecord,
+};
+use crate::providers::{collect_all_secret_keys, load_providers};
+use crate::workspace::load_memories;
+use base64::Engine;
+use futures_util::future::join_all;
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
+
+const MAX_AGENT_ITERATIONS: usize = 40;
+const STALL_TIMEOUT_SECS: u64 = 180;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionMode {
+    ConfirmAll,
+    ConfirmRisky,
+    FullAuto,
+    FullAccess,
+}
+
+impl PermissionMode {
+    pub fn from_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "confirm_all" | "strict" => Self::ConfirmAll,
+            "full_auto" | "auto" => Self::FullAuto,
+            "full_access" | "unrestricted" => Self::FullAccess,
+            _ => Self::ConfirmRisky,
+        }
+    }
+}
+
+pub struct SessionRun {
+    pub cancel_tx: watch::Sender<bool>,
+    pub steering_tx: mpsc::UnboundedSender<(String, Vec<AttachmentRef>)>,
+    pub pending_permissions: Mutex<BTreeMap<String, PendingPermission>>,
+    pub permission_waiters: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    pub live_messages: Mutex<Vec<ChatMessage>>,
+    pub tool_outputs: Arc<StdMutex<HashMap<String, String>>>,
+    pub verifications: Arc<StdMutex<Vec<VerificationRecord>>>,
+    pub subagent_action_lock: Arc<Mutex<()>>,
+}
+
+impl SessionRun {
+    pub fn new(_session_id: String, initial_messages: Vec<ChatMessage>) -> (Arc<Self>, watch::Receiver<bool>, mpsc::UnboundedReceiver<(String, Vec<AttachmentRef>)>) {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (steering_tx, steering_rx) = mpsc::unbounded_channel();
+        let run = Arc::new(Self {
+            cancel_tx,
+            steering_tx,
+            pending_permissions: Mutex::new(BTreeMap::new()),
+            permission_waiters: Mutex::new(HashMap::new()),
+            live_messages: Mutex::new(initial_messages),
+            tool_outputs: Arc::new(StdMutex::new(HashMap::new())),
+            verifications: Arc::new(StdMutex::new(Vec::new())),
+            subagent_action_lock: Arc::new(Mutex::new(())),
+        });
+        (run, cancel_rx, steering_rx)
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.cancel_tx.send(true);
+    }
+
+    pub async fn resolve_permission(&self, rpc_id: &str, option_id: &str) -> Result<(), String> {
+        self.pending_permissions.lock().await.remove(rpc_id);
+        let tx = self.permission_waiters.lock().await.remove(rpc_id);
+        if let Some(waiter) = tx {
+            let _ = waiter.send(option_id.to_string());
+            Ok(())
+        } else {
+            Err("Permission request not found".to_string())
+        }
+    }
+}
+
+pub struct RunParams {
+    pub paths: DaemonPaths,
+    pub db: Arc<EngineDb>,
+    pub mcp: Arc<McpHub>,
+    pub device_bridge: Arc<DeviceBridge>,
+    pub http: Client,
+    pub events: broadcast::Sender<Value>,
+    pub active_session_id: Arc<Mutex<Option<String>>>,
+    pub auto_approve: Arc<StdMutex<bool>>,
+    pub session: NativeSessionRecord,
+    pub run: Arc<SessionRun>,
+    pub cancel_rx: watch::Receiver<bool>,
+    pub steering_rx: mpsc::UnboundedReceiver<(String, Vec<AttachmentRef>)>,
+}
+
+pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord, String> {
+    let sid = params.session.id.clone();
+    let mut session = params.session.clone();
+    let is_plan_mode = session.mode == "plan";
+    let perm_mode = PermissionMode::from_str(&session.permission_mode);
+    let thinking = ThinkingLevel::from_str(&session.thought_level);
+    let cwd_path = PathBuf::from(&session.cwd);
+    let effective_model_ref = if is_plan_mode && !session.plan_model_ref.trim().is_empty() {
+        session.plan_model_ref.clone()
+    } else {
+        session.model_ref.clone()
+    };
+
+    // Build LLM conversation history from persisted messages
+    let initial_ui_msgs = params.run.live_messages.lock().await.clone();
+    let mut llm_history = build_llm_messages(&initial_ui_msgs);
+    let latest_user_text = initial_ui_msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "USER")
+        .map(|m| m.text.clone())
+        .unwrap_or_default();
+
+    // Create the live assistant message for this turn
+    let assistant_seq = initial_ui_msgs.len() as i64;
+    let assistant_id = format!("a-{}", uuid::Uuid::new_v4());
+    let assistant_msg = ChatMessage {
+        id: assistant_id.clone(),
+        role: "ASSISTANT".to_string(),
+        text: String::new(),
+        thought: String::new(),
+        attachments: Vec::new(),
+        tools: Vec::new(),
+        plan: Vec::new(),
+        streaming: true,
+        timestamp: chrono::Utc::now().timestamp_millis(),
+        error: None,
+    };
+    {
+        let mut live = params.run.live_messages.lock().await;
+        live.push(assistant_msg.clone());
+    }
+    let _ = params.db.upsert_message(&sid, assistant_seq, &assistant_msg);
+
+    let mut turn_error: Option<String> = None;
+    let mut stop_hook_nudged = false;
+
+    // Lazy-connect configured native MCP servers once per daemon/reload
+    params.mcp.ensure_loaded(Some(&cwd_path)).await;
+
+    for iter in 0..MAX_AGENT_ITERATIONS {
+        if *params.cancel_rx.borrow() {
+            turn_error = Some("Cancelled".to_string());
+            break;
+        }
+
+        // Drain any mid-run steering messages after iteration 0 without resetting prompt cache
+        if iter > 0 {
+            let mut steered = Vec::new();
+            while let Ok(item) = params.steering_rx.try_recv() {
+                steered.push(item);
+            }
+            if !steered.is_empty() {
+                for (stext, satts) in steered {
+                    let parts = build_user_parts(&stext, &satts);
+                    llm_history.push(LlmMessage::User { parts });
+                }
+            }
+        }
+
+        // Shrink old tool outputs to keep context window crisp
+        shrink_stale_tool_results(&mut llm_history, 8);
+
+        let store = load_providers(&params.paths);
+        let secrets = collect_all_secret_keys(&store);
+        let mut tool_defs = all_tool_defs(is_plan_mode);
+        tool_defs.push(subagent_tool_def());
+        if !is_plan_mode {
+            tool_defs.extend(params.mcp.llm_tool_defs().await);
+        }
+
+        let system_prompt = build_system_prompt(
+            &params.paths,
+            &params.db,
+            &session,
+            &cwd_path,
+            &latest_user_text,
+            is_plan_mode,
+        );
+
+        let est_window = estimate_context_window(&effective_model_ref);
+        session.context_size = est_window;
+        let est_used = estimate_request_tokens(&system_prompt, &llm_history, &tool_defs);
+        let compact_threshold = session
+            .auto_compact_tokens
+            .unwrap_or_else(|| (est_window * 80) / 100)
+            .max(16_000);
+
+        // Auto-compact older history into session.summary when threshold is exceeded
+        if est_used > compact_threshold && llm_history.len() > 8 {
+            if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history) {
+                session.summary = new_summary;
+                session.updated_at = chrono::Utc::now().timestamp_millis();
+                let _ = params.db.update_session(&session);
+            }
+        }
+
+        let req = LlmRequest {
+            model: effective_model_ref.clone(),
+            system_prompt: system_prompt.clone(),
+            messages: llm_history.clone(),
+            tools: tool_defs,
+            thinking,
+            max_tokens: 16_384,
+        };
+
+        // Stream LLM turn and emit real-time WS incremental chunks
+        let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
+        let events_tx = params.events.clone();
+        let run_ref = Arc::clone(&params.run);
+        let aid = assistant_id.clone();
+
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<StreamEvent>();
+        let ui_pump = tokio::spawn(async move {
+            while let Some(ev) = ui_rx.recv().await {
+                match ev {
+                    StreamEvent::TextDelta(chunk) => {
+                        {
+                            let mut live = run_ref.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid) {
+                                m.text.push_str(&chunk);
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_tx.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": chunk }
+                                }
+                            }));
+                        }
+                    }
+                    StreamEvent::ThoughtDelta(chunk) => {
+                        {
+                            let mut live = run_ref.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid) {
+                                m.thought.push_str(&chunk);
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_tx.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "agent_thought_chunk",
+                                    "content": { "type": "text", "text": chunk }
+                                }
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let llm_res = stream_with_resilience(
+            &params.http,
+            &store,
+            &effective_model_ref,
+            &req,
+            Duration::from_secs(STALL_TIMEOUT_SECS),
+            params.cancel_rx.clone(),
+            |ev| {
+                if matches!(ev, StreamEvent::TextDelta(_) | StreamEvent::ThoughtDelta(_)) {
+                    let _ = ui_tx.send(ev.clone());
+                }
+            },
+        )
+        .await;
+        drop(ui_tx);
+        let _ = ui_pump.await;
+
+        let outcome = match llm_res {
+            Ok(o) => o,
+            Err(LlmError::Cancelled) => {
+                turn_error = Some("Cancelled".to_string());
+                break;
+            }
+            Err(LlmError::ContextTooLong { message, limit_hint }) => {
+                if let Some(hint) = limit_hint.filter(|&h| h >= 8_192) {
+                    session.context_size = hint;
+                }
+                if llm_history.len() > 6 && iter < MAX_AGENT_ITERATIONS - 1 {
+                    if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history) {
+                        session.summary = new_summary;
+                        let _ = params.db.update_session(&session);
+                        continue;
+                    }
+                }
+                turn_error = Some(message);
+                break;
+            }
+            Err(err) => {
+                turn_error = Some(err.message());
+                break;
+            }
+        };
+
+        // Record token usage & update live context gauge
+        let used_tokens = if outcome.usage.input_tokens > 0 {
+            outcome.usage.input_tokens + outcome.usage.output_tokens
+        } else {
+            est_used + estimate_tokens_str(&outcome.text)
+        };
+        session.context_used = used_tokens;
+        session.total_input_tokens = session.total_input_tokens.saturating_add(outcome.usage.input_tokens);
+        session.total_output_tokens = session.total_output_tokens.saturating_add(outcome.usage.output_tokens);
+        session.total_cache_read = session.total_cache_read.saturating_add(outcome.usage.cache_read_tokens);
+        session.updated_at = chrono::Utc::now().timestamp_millis();
+        let _ = params.db.update_session(&session);
+        let _ = params.db.record_usage(&UsageEntry {
+            session_id: sid.clone(),
+            provider_id: outcome.provider_id.clone(),
+            model_id: outcome.model_id.clone(),
+            input_tokens: outcome.usage.input_tokens,
+            output_tokens: outcome.usage.output_tokens,
+            cache_read_tokens: outcome.usage.cache_read_tokens,
+            duration_ms: outcome.duration_ms,
+            first_token_ms: outcome.first_token_ms,
+            status: "ok".to_string(),
+            created_at: session.updated_at,
+        });
+
+        if params.active_session_id.lock().await.as_deref() == Some(sid.as_str()) {
+            let _ = params.events.send(json!({
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": session.context_used,
+                    "size": session.context_size
+                }
+            }));
+        }
+
+        // If fallback/key rotation happened, append subtle note into thought trace
+        if let Some(note) = outcome.switched_note {
+            let mut live = params.run.live_messages.lock().await;
+            if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+                if !m.thought.is_empty() && !m.thought.ends_with('\n') {
+                    m.thought.push('\n');
+                }
+                m.thought.push_str(&format!("[Router] {note}\n"));
+            }
+        }
+
+        llm_history.push(LlmMessage::Assistant {
+            text: outcome.text.clone(),
+            thought: outcome.thought.clone(),
+            tool_calls: outcome.tool_calls.clone(),
+        });
+
+        // Persist assistant snapshot before running tools (crash-safe!)
+        persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
+
+        if outcome.tool_calls.is_empty() {
+            // Check if a steering message arrived during final text generation
+            let mut steered_late = Vec::new();
+            while let Ok(item) = params.steering_rx.try_recv() {
+                steered_late.push(item);
+            }
+            if !steered_late.is_empty() {
+                for (stext, satts) in steered_late {
+                    let parts = build_user_parts(&stext, &satts);
+                    llm_history.push(LlmMessage::User { parts });
+                }
+                continue;
+            }
+            // Evaluate Stop hooks (max 1 continuation nudge per turn to prevent infinite loops)
+            if !stop_hook_nudged {
+                if let StopHookDecision::Block { reason } =
+                    run_stop_hooks(&params.paths, &cwd_path, &outcome.text).await
+                {
+                    stop_hook_nudged = true;
+                    llm_history.push(LlmMessage::User {
+                        parts: vec![LlmContentPart::Text(format!(
+                            "[Stop Hook Required Action]\n{reason}"
+                        ))],
+                    });
+                    continue;
+                }
+            }
+            break;
+        }
+
+        // Execute tool calls: batch contiguous spawn_subagent or read-only calls concurrently, others sequentially
+        let mut idx = 0usize;
+        while idx < outcome.tool_calls.len() {
+            if *params.cancel_rx.borrow() {
+                turn_error = Some("Cancelled".to_string());
+                break;
+            }
+
+            let tc = &outcome.tool_calls[idx];
+            if tc.name == "spawn_subagent" {
+                let start = idx;
+                while idx < outcome.tool_calls.len() && outcome.tool_calls[idx].name == "spawn_subagent" {
+                    idx += 1;
+                }
+                let batch = &outcome.tool_calls[start..idx];
+                for call in batch {
+                    let role = call.arguments["role"].as_str().unwrap_or("Subagent");
+                    let raw_in = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+                    upsert_tool_card(
+                        &params.run,
+                        &assistant_id,
+                        &params.events,
+                        &params.active_session_id,
+                        &sid,
+                        ToolCallState {
+                            tool_call_id: call.id.clone(),
+                            name: call.name.clone(),
+                            title: format!("Subagent [{role}]"),
+                            status: "in_progress".to_string(),
+                            kind: "subagent".to_string(),
+                            raw_input: raw_in,
+                            raw_output: String::new(),
+                        },
+                    )
+                    .await;
+                }
+                let futs = batch.iter().map(|call| {
+                    let pctx = SubagentParentCtx {
+                        session_id: sid.clone(),
+                        message_id: assistant_id.clone(),
+                        tool_call_id: call.id.clone(),
+                        cwd: cwd_path.clone(),
+                        paths: params.paths.clone(),
+                        db: Arc::clone(&params.db),
+                        http: params.http.clone(),
+                        events: params.events.clone(),
+                        active_session_id: Arc::clone(&params.active_session_id),
+                        run: Arc::clone(&params.run),
+                        auto_approve: Arc::clone(&params.auto_approve),
+                        permission_mode: perm_mode,
+                        parent_plan_mode: is_plan_mode,
+                        default_model_ref: effective_model_ref.clone(),
+                        pinned_subagent_model_ref: session.subagent_model_ref.clone(),
+                        thinking,
+                        cancel_rx: params.cancel_rx.clone(),
+                    };
+                    let args = call.arguments.clone();
+                    async move { run_subagent_tool(&args, pctx).await }
+                });
+                let results = join_all(futs).await;
+                for (call, res) in batch.iter().zip(results.into_iter()) {
+                    commit_tool_outcome(
+                        &params,
+                        &sid,
+                        assistant_seq,
+                        &assistant_id,
+                        call,
+                        res,
+                        &mut llm_history,
+                    )
+                    .await;
+                }
+            } else if tc.name != "ask_user" && is_read_only_tool(&tc.name, &tc.arguments) {
+                let start = idx;
+                while idx < outcome.tool_calls.len()
+                    && outcome.tool_calls[idx].name != "ask_user"
+                    && is_read_only_tool(&outcome.tool_calls[idx].name, &outcome.tool_calls[idx].arguments)
+                {
+                    idx += 1;
+                }
+                let batch = &outcome.tool_calls[start..idx];
+
+                // Publish tool_call in_progress cards for whole read-only batch
+                for call in batch {
+                    let title = tool_display_title(&call.name, &call.arguments);
+                    let raw_in = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+                    upsert_tool_card(
+                        &params.run,
+                        &assistant_id,
+                        &params.events,
+                        &params.active_session_id,
+                        &sid,
+                        ToolCallState {
+                            tool_call_id: call.id.clone(),
+                            name: call.name.clone(),
+                            title,
+                            status: "in_progress".to_string(),
+                            kind: "read".to_string(),
+                            raw_input: raw_in,
+                            raw_output: String::new(),
+                        },
+                    )
+                    .await;
+                }
+
+                // Run read-only batch in parallel (including android_device_info via Reverse-RPC)
+                let futs = batch.iter().map(|call| {
+                    let device_bridge = Arc::clone(&params.device_bridge);
+                    let cancel_rx = params.cancel_rx.clone();
+                    let ctx = ToolContext {
+                        session_id: sid.clone(),
+                        message_id: assistant_id.clone(),
+                        tool_call_id: call.id.clone(),
+                        cwd: cwd_path.clone(),
+                        db: Arc::clone(&params.db),
+                        paths: params.paths.clone(),
+                        secrets: secrets.clone(),
+                        full_access: perm_mode == PermissionMode::FullAccess,
+                        cancel_rx: cancel_rx.clone(),
+                        tool_outputs: Arc::clone(&params.run.tool_outputs),
+                        verifications: Arc::clone(&params.run.verifications),
+                    };
+                    let name = call.name.clone();
+                    let args = call.arguments.clone();
+                    async move {
+                        if name.starts_with("android_") {
+                            device_bridge.execute_device_tool(&name, &args, cancel_rx).await
+                        } else {
+                            execute_tool(&name, &args, &ctx).await
+                        }
+                    }
+                });
+                let results = join_all(futs).await;
+
+                for (call, res) in batch.iter().zip(results.into_iter()) {
+                    commit_tool_outcome(
+                        &params,
+                        &sid,
+                        assistant_seq,
+                        &assistant_id,
+                        call,
+                        res,
+                        &mut llm_history,
+                    )
+                    .await;
+                }
+            } else {
+                // Sequential execution with permission gating or ask_user prompt
+                let call = &outcome.tool_calls[idx];
+                idx += 1;
+
+                let title = tool_display_title(&call.name, &call.arguments);
+                let raw_in = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+                upsert_tool_card(
+                    &params.run,
+                    &assistant_id,
+                    &params.events,
+                    &params.active_session_id,
+                    &sid,
+                    ToolCallState {
+                        tool_call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        title: title.clone(),
+                        status: "in_progress".to_string(),
+                        kind: "tool".to_string(),
+                        raw_input: raw_in.clone(),
+                        raw_output: String::new(),
+                    },
+                )
+                .await;
+
+                if call.name == "ask_user" {
+                    let res = handle_ask_user(&params, &sid, call).await;
+                    commit_tool_outcome(
+                        &params,
+                        &sid,
+                        assistant_seq,
+                        &assistant_id,
+                        call,
+                        res,
+                        &mut llm_history,
+                    )
+                    .await;
+                    continue;
+                }
+
+                // Hard guard in Plan mode
+                if is_plan_mode && !is_read_only_tool(&call.name, &call.arguments) {
+                    let res = ToolExecResult::err(
+                        "plan",
+                        title,
+                        "Plan mode is read-only. Switch to Code mode (/code) before modifying files or running shell commands.",
+                    );
+                    commit_tool_outcome(
+                        &params,
+                        &sid,
+                        assistant_seq,
+                        &assistant_id,
+                        call,
+                        res,
+                        &mut llm_history,
+                    )
+                    .await;
+                    continue;
+                }
+
+                // PreToolUse hook (can block or rewrite tool arguments)
+                let effective_args = match run_pre_tool_hooks(
+                    &params.paths,
+                    &cwd_path,
+                    &call.name,
+                    &call.arguments,
+                )
+                .await
+                {
+                    PreHookDecision::Block { reason } => {
+                        let res = ToolExecResult::err(
+                            "hook",
+                            title,
+                            format!("Blocked by PreToolUse hook: {reason}"),
+                        );
+                        commit_tool_outcome(
+                            &params,
+                            &sid,
+                            assistant_seq,
+                            &assistant_id,
+                            call,
+                            res,
+                            &mut llm_history,
+                        )
+                        .await;
+                        continue;
+                    }
+                    PreHookDecision::Allow { updated_input } => {
+                        updated_input.unwrap_or_else(|| call.arguments.clone())
+                    }
+                };
+
+                // Permission check
+                let risk = tool_risk(&call.name, &effective_args);
+                let auto_approve = *params.auto_approve.lock().unwrap_or_else(|e| e.into_inner());
+                let needs_approval = should_ask_permission(perm_mode, auto_approve, risk);
+                if needs_approval {
+                    let eff_raw = serde_json::to_string_pretty(&effective_args).unwrap_or_else(|_| raw_in.clone());
+                    match request_tool_approval(&params, &sid, &title, &call.name, &eff_raw).await {
+                        ApprovalOutcome::AllowOnce => {}
+                        ApprovalOutcome::AllowAlways => {
+                            if let Ok(mut aa) = params.auto_approve.lock() {
+                                *aa = true;
+                            }
+                        }
+                        ApprovalOutcome::Deny => {
+                            let res = ToolExecResult::err(
+                                "permission",
+                                title,
+                                "User denied permission for this tool call.",
+                            );
+                            commit_tool_outcome(
+                                &params,
+                                &sid,
+                                assistant_seq,
+                                &assistant_id,
+                                call,
+                                res,
+                                &mut llm_history,
+                            )
+                            .await;
+                            continue;
+                        }
+                        ApprovalOutcome::Cancelled => {
+                            turn_error = Some("Cancelled".to_string());
+                            break;
+                        }
+                    }
+                }
+
+                let mut res = if call.name.starts_with("mcp__") {
+                    params
+                        .mcp
+                        .call_qualified_tool(&call.name, &effective_args)
+                        .await
+                } else if call.name.starts_with("android_") {
+                    params
+                        .device_bridge
+                        .execute_device_tool(&call.name, &effective_args, params.cancel_rx.clone())
+                        .await
+                } else {
+                    let ctx = ToolContext {
+                        session_id: sid.clone(),
+                        message_id: assistant_id.clone(),
+                        tool_call_id: call.id.clone(),
+                        cwd: cwd_path.clone(),
+                        db: Arc::clone(&params.db),
+                        paths: params.paths.clone(),
+                        secrets: secrets.clone(),
+                        full_access: perm_mode == PermissionMode::FullAccess,
+                        cancel_rx: params.cancel_rx.clone(),
+                        tool_outputs: Arc::clone(&params.run.tool_outputs),
+                        verifications: Arc::clone(&params.run.verifications),
+                    };
+                    execute_tool(&call.name, &effective_args, &ctx).await
+                };
+
+                // PostToolUse hook feedback
+                if let Some(hook_note) = run_post_tool_hooks(
+                    &params.paths,
+                    &cwd_path,
+                    &call.name,
+                    &effective_args,
+                    &res.output,
+                    res.ok,
+                )
+                .await
+                {
+                    res.output.push_str(&format!("\n\n[PostToolUse Hook]\n{hook_note}"));
+                }
+
+                commit_tool_outcome(
+                    &params,
+                    &sid,
+                    assistant_seq,
+                    &assistant_id,
+                    call,
+                    res,
+                    &mut llm_history,
+                )
+                .await;
+            }
+        }
+    }
+
+    // Append concise verification summary if build/test/lint commands ran during this turn
+    let verifs = params
+        .run
+        .verifications
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    if !verifs.is_empty() && turn_error.is_none() {
+        let mut summary_lines = vec!["\n\n---\n**Verification checks**".to_string()];
+        for v in verifs.iter().take(8) {
+            let status = if v.stale {
+                "STALE (edited after check)"
+            } else if v.passed {
+                "PASSED"
+            } else {
+                "FAILED"
+            };
+            summary_lines.push(format!("- `{}` — **{}** (exit {})", v.command, status, v.exit_code));
+        }
+        let block = summary_lines.join("\n");
+        {
+            let mut live = params.run.live_messages.lock().await;
+            if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+                m.text.push_str(&block);
+            }
+        }
+        if params.active_session_id.lock().await.as_deref() == Some(sid.as_str()) {
+            let _ = params.events.send(json!({
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": block }
+                }
+            }));
+        }
+    }
+
+    // Finalize assistant message
+    {
+        let mut live = params.run.live_messages.lock().await;
+        if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+            m.streaming = false;
+            if let Some(ref err) = turn_error {
+                m.error = Some(err.clone());
+            }
+        }
+    }
+    persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
+
+    session.updated_at = chrono::Utc::now().timestamp_millis();
+    let _ = params.db.update_session(&session);
+
+    if let Some(err) = turn_error {
+        Err(err)
+    } else {
+        Ok(session)
+    }
+}
+
+pub(crate) enum ApprovalOutcome {
+    AllowOnce,
+    AllowAlways,
+    Deny,
+    Cancelled,
+}
+
+pub(crate) fn should_ask_permission(mode: PermissionMode, auto_approve: bool, risk: ToolRisk) -> bool {
+    if risk == ToolRisk::Destructive {
+        return mode != PermissionMode::FullAccess;
+    }
+    if auto_approve || mode == PermissionMode::FullAuto || mode == PermissionMode::FullAccess {
+        return false;
+    }
+    match mode {
+        PermissionMode::ConfirmAll => risk != ToolRisk::ReadOnly,
+        PermissionMode::ConfirmRisky => matches!(risk, ToolRisk::WorkspaceWrite | ToolRisk::Shell),
+        PermissionMode::FullAuto | PermissionMode::FullAccess => false,
+    }
+}
+
+async fn request_tool_approval(
+    params: &RunParams,
+    sid: &str,
+    title: &str,
+    tool_name: &str,
+    detail: &str,
+) -> ApprovalOutcome {
+    request_tool_approval_raw(
+        &params.run,
+        &params.events,
+        &params.cancel_rx,
+        sid,
+        title,
+        tool_name,
+        detail,
+    )
+    .await
+}
+
+pub(crate) async fn request_tool_approval_raw(
+    run: &Arc<SessionRun>,
+    events: &broadcast::Sender<Value>,
+    cancel_rx_src: &watch::Receiver<bool>,
+    sid: &str,
+    title: &str,
+    tool_name: &str,
+    detail: &str,
+) -> ApprovalOutcome {
+    let rpc_id_str = format!("perm-{}", &uuid::Uuid::new_v4().to_string()[..10]);
+    let req = PendingPermission {
+        rpc_id: Value::String(rpc_id_str.clone()),
+        rpc_id_str: rpc_id_str.clone(),
+        session_id: sid.to_string(),
+        tool_title: title.to_string(),
+        tool_name: tool_name.to_string(),
+        tool_detail: detail.chars().take(1800).collect(),
+        options: vec![
+            PermissionOption {
+                option_id: "allow_once".to_string(),
+                name: "Allow once".to_string(),
+                kind: "allow_once".to_string(),
+            },
+            PermissionOption {
+                option_id: "allow_always".to_string(),
+                name: "Always allow".to_string(),
+                kind: "allow_always".to_string(),
+            },
+            PermissionOption {
+                option_id: "deny".to_string(),
+                name: "Deny".to_string(),
+                kind: "reject_once".to_string(),
+            },
+        ],
+        created_at: chrono::Utc::now().timestamp_millis(),
+    };
+
+    let (tx, rx) = oneshot::channel();
+    run.pending_permissions
+        .lock()
+        .await
+        .insert(rpc_id_str.clone(), req.clone());
+    run.permission_waiters
+        .lock()
+        .await
+        .insert(rpc_id_str.clone(), tx);
+
+    let _ = events.send(json!({
+        "type": "permission_request",
+        "request": req
+    }));
+
+    let mut cancel_rx = cancel_rx_src.clone();
+    let choice = tokio::select! {
+        biased;
+        _ = async {
+            while !*cancel_rx.borrow() {
+                if cancel_rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        } => {
+            run.pending_permissions.lock().await.remove(&rpc_id_str);
+            run.permission_waiters.lock().await.remove(&rpc_id_str);
+            return ApprovalOutcome::Cancelled;
+        }
+        res = rx => res.unwrap_or_else(|_| "deny".to_string()),
+    };
+
+    let _ = events.send(json!({
+        "type": "permission_resolved",
+        "rpc_id": rpc_id_str
+    }));
+
+    match choice.as_str() {
+        "allow_always" => ApprovalOutcome::AllowAlways,
+        "allow_once" => ApprovalOutcome::AllowOnce,
+        _ => ApprovalOutcome::Deny,
+    }
+}
+
+async fn handle_ask_user(
+    params: &RunParams,
+    sid: &str,
+    call: &crate::engine::llm::LlmToolCall,
+) -> ToolExecResult {
+    let question = call
+        .arguments
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("Choose an option")
+        .trim()
+        .to_string();
+    let opts: Vec<String> = call
+        .arguments
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["Continue".to_string(), "Cancel".to_string()]);
+
+    let rpc_id_str = format!("ask-{}", &uuid::Uuid::new_v4().to_string()[..10]);
+    let perm_options: Vec<PermissionOption> = opts
+        .iter()
+        .enumerate()
+        .map(|(i, label)| PermissionOption {
+            option_id: format!("opt_{i}"),
+            name: if i == 0 {
+                format!("{label} (Recommended)")
+            } else {
+                label.clone()
+            },
+            kind: "allow_once".to_string(),
+        })
+        .collect();
+
+    let req = PendingPermission {
+        rpc_id: Value::String(rpc_id_str.clone()),
+        rpc_id_str: rpc_id_str.clone(),
+        session_id: sid.to_string(),
+        tool_title: "Question from Sevensins".to_string(),
+        tool_name: "ask_user".to_string(),
+        tool_detail: question.clone(),
+        options: perm_options.clone(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+    };
+
+    let (tx, rx) = oneshot::channel();
+    params
+        .run
+        .pending_permissions
+        .lock()
+        .await
+        .insert(rpc_id_str.clone(), req.clone());
+    params
+        .run
+        .permission_waiters
+        .lock()
+        .await
+        .insert(rpc_id_str.clone(), tx);
+
+    let _ = params.events.send(json!({
+        "type": "permission_request",
+        "request": req
+    }));
+
+    let mut cancel_rx = params.cancel_rx.clone();
+    let chosen_id = tokio::select! {
+        biased;
+        _ = async {
+            while !*cancel_rx.borrow() {
+                if cancel_rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        } => {
+            params.run.pending_permissions.lock().await.remove(&rpc_id_str);
+            params.run.permission_waiters.lock().await.remove(&rpc_id_str);
+            return ToolExecResult::err("question", "Question cancelled", "User cancelled turn while question was open.");
+        }
+        res = rx => res.unwrap_or_default(),
+    };
+
+    let _ = params.events.send(json!({
+        "type": "permission_resolved",
+        "rpc_id": rpc_id_str
+    }));
+
+    let chosen_label = perm_options
+        .iter()
+        .find(|o| o.option_id == chosen_id)
+        .map(|o| o.name.clone())
+        .unwrap_or(chosen_id);
+
+    ToolExecResult::ok(
+        "question",
+        format!("Answered: {chosen_label}"),
+        format!("User answered question '{question}' with: {chosen_label}"),
+    )
+}
+
+async fn commit_tool_outcome(
+    params: &RunParams,
+    sid: &str,
+    assistant_seq: i64,
+    assistant_id: &str,
+    call: &crate::engine::llm::LlmToolCall,
+    res: ToolExecResult,
+    llm_history: &mut Vec<LlmMessage>,
+) {
+    let status = if res.ok { "completed" } else { "failed" }.to_string();
+    let raw_in = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+
+    if let Some(entries) = res.plan_update.clone() {
+        {
+            let mut live = params.run.live_messages.lock().await;
+            if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+                m.plan = entries.clone();
+            }
+        }
+        if params.active_session_id.lock().await.as_deref() == Some(sid) {
+            let _ = params.events.send(json!({
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "plan",
+                    "entries": entries
+                }
+            }));
+        }
+    }
+
+    upsert_tool_card(
+        &params.run,
+        assistant_id,
+        &params.events,
+        &params.active_session_id,
+        sid,
+        ToolCallState {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            title: res.title.clone(),
+            status,
+            kind: res.kind.to_string(),
+            raw_input: raw_in,
+            raw_output: res.output.clone(),
+        },
+    )
+    .await;
+
+    persist_live_assistant(&params.db, sid, assistant_seq, &params.run, assistant_id).await;
+
+    llm_history.push(LlmMessage::ToolResult {
+        tool_call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        content: res.output,
+        is_error: !res.ok,
+    });
+}
+
+async fn upsert_tool_card(
+    run: &Arc<SessionRun>,
+    assistant_id: &str,
+    events: &broadcast::Sender<Value>,
+    active_session_id: &Arc<Mutex<Option<String>>>,
+    sid: &str,
+    card: ToolCallState,
+) {
+    {
+        let mut live = run.live_messages.lock().await;
+        if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+            if let Some(existing) = m
+                .tools
+                .iter_mut()
+                .find(|t| t.tool_call_id == card.tool_call_id)
+            {
+                *existing = card.clone();
+            } else {
+                m.tools.push(card.clone());
+            }
+        }
+    }
+    if active_session_id.lock().await.as_deref() == Some(sid) {
+        let _ = events.send(json!({
+            "type": "update",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": card.tool_call_id,
+                "title": card.title,
+                "status": card.status,
+                "kind": card.kind,
+                "rawInput": card.raw_input,
+                "rawOutput": card.raw_output
+            }
+        }));
+    }
+}
+
+async fn persist_live_assistant(
+    db: &Arc<EngineDb>,
+    sid: &str,
+    seq: i64,
+    run: &Arc<SessionRun>,
+    assistant_id: &str,
+) {
+    let snapshot = {
+        let live = run.live_messages.lock().await;
+        live.iter().find(|m| m.id == assistant_id).cloned()
+    };
+    if let Some(msg) = snapshot {
+        let _ = db.upsert_message(sid, seq, &msg);
+    }
+}
+
+pub fn build_system_prompt(
+    paths: &DaemonPaths,
+    db: &EngineDb,
+    session: &NativeSessionRecord,
+    cwd: &Path,
+    latest_user_text: &str,
+    is_plan_mode: bool,
+) -> String {
+    let mut prompt = String::with_capacity(4096);
+    prompt.push_str(
+        "You are Sevensins Native Engine, a high-capability Linux coding and engineering agent running directly inside a real Linux container on Android.\n\
+         Work methodically: inspect relevant files before editing, use atomic tools (edit_file, apply_patch, write_file) instead of printing large files when edits are requested, and verify changes with real build/test commands when available.\n\
+         Never claim code builds or passes tests unless you actually ran the verification command in this session.\n\n",
+    );
+
+    prompt.push_str(&format!(
+        "## Runtime Environment\n- Workspace (cwd): {}\n- Mode: {}\n- Permission policy: {}\n- Platform: Linux ({})\n",
+        cwd.display(),
+        if is_plan_mode { "PLAN (read-only exploration & planning)" } else { "CODE (full read/write/shell tools)" },
+        session.permission_mode,
+        std::env::consts::ARCH
+    ));
+
+    if is_plan_mode {
+        prompt.push_str(
+            "- PLAN MODE ACTIVE: Only read-only tools are available. Investigate the codebase and produce a crisp, concrete execution plan using update_plan.\n",
+        );
+    }
+
+    // Load project instructions (AGENTS.md / CLAUDE.md) if present
+    for fname in ["AGENTS.md", "CLAUDE.md"] {
+        let p = cwd.join(fname);
+        if p.is_file() {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                let clipped: String = raw.chars().take(6000).collect();
+                if !clipped.trim().is_empty() {
+                    prompt.push_str(&format!("\n## Project Instructions ({fname})\n{clipped}\n"));
+                }
+            }
+        }
+    }
+
+    // Inject global legacy memories (from Settings -> Global Memory)
+    let legacy_mem = load_memories(paths);
+    if legacy_mem.enabled && !legacy_mem.items.is_empty() {
+        prompt.push_str("\n## Persistent User Memories\n");
+        for item in legacy_mem.items.iter().take(24) {
+            prompt.push_str(&format!("- {}\n", item.text.trim()));
+        }
+    }
+
+    // Inject structured SQLite memories (global + current project, honoring triggers)
+    if let Ok(structured) = db.list_memories(Some(&cwd.to_string_lossy())) {
+        let query_lower = latest_user_text.to_ascii_lowercase();
+        let active_mems: Vec<_> = structured
+            .into_iter()
+            .filter(|m| {
+                if !m.only_when_triggered || m.pinned {
+                    return true;
+                }
+                m.triggers
+                    .iter()
+                    .any(|t| !t.is_empty() && query_lower.contains(&t.to_ascii_lowercase()))
+            })
+            .take(24)
+            .collect();
+        if !active_mems.is_empty() {
+            prompt.push_str("\n## Structured Memories\n");
+            for m in active_mems {
+                prompt.push_str(&format!("- [{}|{}] {}\n", m.folder, m.scope, m.content));
+            }
+        }
+    }
+
+    if !session.pinned_instructions.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\n## Pinned Session Instructions\n{}\n",
+            session.pinned_instructions.trim()
+        ));
+    }
+
+    if !session.summary.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\n## Compacted Conversation Summary\n{}\n",
+            session.summary.trim()
+        ));
+    }
+
+    // Inject compact available skills catalog (full SKILL.md loaded on demand via load_skill)
+    let skills = list_available_skills(paths, cwd);
+    if !skills.is_empty() {
+        prompt.push_str("\n## Available Skills (call load_skill to read full instructions)\n");
+        for sk in skills.iter().take(24) {
+            prompt.push_str(&format!("- `{}` ({}): {}\n", sk.name, sk.source, sk.description));
+        }
+    }
+
+    // Inject compact Aider-style Repo Map so the agent sees project symbols immediately
+    let repo_map = build_repo_map(cwd, cwd, 2800);
+    if !repo_map.trim().is_empty() {
+        prompt.push_str("\n## Workspace Repo Map\n");
+        prompt.push_str(&repo_map);
+    }
+
+    prompt
+}
+
+fn build_user_parts(text: &str, attachments: &[AttachmentRef]) -> Vec<LlmContentPart> {
+    let mut parts = Vec::new();
+    let mut notes = Vec::new();
+
+    for att in attachments {
+        let path = Path::new(&att.path);
+        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+        if att.kind == "IMAGE" && size <= 8 * 1024 * 1024 {
+            if let Ok(bytes) = fs::read(path) {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                parts.push(LlmContentPart::ImageBase64 {
+                    mime_type: att.mime_type.clone(),
+                    data: encoded,
+                });
+                notes.push(format!("- [image] {} -> {}", att.name, att.path));
+                continue;
+            }
+        }
+        notes.push(format!("- [file] {} -> {}", att.name, att.path));
+    }
+
+    let body = if notes.is_empty() {
+        text.to_string()
+    } else if text.trim().is_empty() {
+        format!("Attached files:\n{}", notes.join("\n"))
+    } else {
+        format!("{text}\n\n[Attached files]\n{}", notes.join("\n"))
+    };
+
+    parts.push(LlmContentPart::Text(body));
+    parts
+}
+
+fn build_llm_messages(ui_msgs: &[ChatMessage]) -> Vec<LlmMessage> {
+    let mut out = Vec::new();
+    for msg in ui_msgs {
+        if msg.role == "USER" {
+            out.push(LlmMessage::User {
+                parts: build_user_parts(&msg.text, &msg.attachments),
+            });
+        } else if msg.role == "ASSISTANT" {
+            // Reconstruct compact assistant turns from prior messages
+            let mut summary = msg.text.clone();
+            if !msg.tools.is_empty() {
+                let tool_notes: Vec<String> = msg
+                    .tools
+                    .iter()
+                    .map(|t| format!("[tool {} ({}): {}]", t.name, t.status, t.title))
+                    .collect();
+                if summary.is_empty() {
+                    summary = tool_notes.join("\n");
+                } else {
+                    summary = format!("{}\n\n{summary}", tool_notes.join("\n"));
+                }
+            }
+            if !summary.trim().is_empty() {
+                out.push(LlmMessage::Assistant {
+                    text: summary,
+                    thought: String::new(),
+                    tool_calls: Vec::new(),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn estimate_request_tokens(
+    system: &str,
+    messages: &[LlmMessage],
+    tools: &[crate::engine::llm::LlmToolDef],
+) -> u64 {
+    let mut total = estimate_tokens_str(system) + 256;
+    for t in tools {
+        total += estimate_tokens_str(&t.name)
+            + estimate_tokens_str(&t.description)
+            + estimate_tokens_str(&t.parameters.to_string());
+    }
+    for m in messages {
+        match m {
+            LlmMessage::User { parts } => {
+                for p in parts {
+                    match p {
+                        LlmContentPart::Text(t) => total += estimate_tokens_str(t),
+                        LlmContentPart::ImageBase64 { .. } => total += 1024,
+                    }
+                }
+            }
+            LlmMessage::Assistant {
+                text,
+                thought,
+                tool_calls,
+            } => {
+                total += estimate_tokens_str(text) + estimate_tokens_str(thought);
+                for tc in tool_calls {
+                    total += estimate_tokens_str(&tc.name)
+                        + estimate_tokens_str(&tc.arguments.to_string());
+                }
+            }
+            LlmMessage::ToolResult { content, .. } => {
+                total += estimate_tokens_str(content);
+            }
+        }
+    }
+    total
+}
+
+fn shrink_stale_tool_results(messages: &mut [LlmMessage], keep_recent: usize) {
+    if messages.len() <= keep_recent {
+        return;
+    }
+    let cutoff = messages.len() - keep_recent;
+    for msg in &mut messages[..cutoff] {
+        if let LlmMessage::ToolResult {
+            tool_call_id,
+            tool_name,
+            content,
+            ..
+        } = msg
+        {
+            if content.len() > 600 {
+                let preview: String = content.chars().take(280).collect();
+                *content = format!(
+                    "{preview}...\n[Compacted stale output of {tool_name} ({} chars). Call read_tool_output with tool_call_id='{tool_call_id}' if needed.]",
+                    content.len()
+                );
+            }
+        }
+    }
+}
+
+pub fn compact_history_extractive(
+    existing_summary: &str,
+    history: &mut Vec<LlmMessage>,
+) -> Result<String, String> {
+    if history.len() <= 4 {
+        return Ok(existing_summary.to_string());
+    }
+    let keep_tail = 4usize;
+    let split = history.len() - keep_tail;
+    let dropped: Vec<LlmMessage> = history.drain(0..split).collect();
+
+    let mut bullets = Vec::new();
+    if !existing_summary.trim().is_empty() {
+        bullets.push(existing_summary.trim().to_string());
+    }
+    for msg in dropped {
+        match msg {
+            LlmMessage::User { parts } => {
+                let text = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        LlmContentPart::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let short: String = text.trim().chars().take(220).collect();
+                if !short.is_empty() {
+                    bullets.push(format!("- User: {short}"));
+                }
+            }
+            LlmMessage::Assistant {
+                text, tool_calls, ..
+            } => {
+                let short: String = text.trim().chars().take(220).collect();
+                if !short.is_empty() {
+                    bullets.push(format!("- Assistant: {short}"));
+                } else if !tool_calls.is_empty() {
+                    let names: Vec<&str> = tool_calls.iter().map(|t| t.name.as_str()).collect();
+                    bullets.push(format!("- Assistant ran tools: {}", names.join(", ")));
+                }
+            }
+            LlmMessage::ToolResult { .. } => {}
+        }
+    }
+    let mut joined = bullets.join("\n");
+    if joined.len() > 8000 {
+        let start = joined.len() - 8000;
+        let mut boundary = start;
+        while boundary < joined.len() && !joined.is_char_boundary(boundary) {
+            boundary += 1;
+        }
+        joined = joined[boundary..].to_string();
+    }
+    Ok(joined)
+}

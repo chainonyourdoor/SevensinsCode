@@ -1,0 +1,100 @@
+name: Build SevensinsCode APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run Rust unit tests before building"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - uses: mozilla-actions/sccache-action@v0.0.11
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "daemon -> target"
+          shared-key: "sevensinscode-rust"
+          cache-on-failure: true
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: latest
+          use-cache: true
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Test Rust sevensinscoded daemon
+        if: ${{ inputs.run_tests }}
+        working-directory: daemon
+        run: cargo test
+
+      - name: Build static ARM64 sevensinscoded binary
+        working-directory: daemon
+        run: |
+          ulimit -n 8192 || true
+          cargo zigbuild --release --target aarch64-unknown-linux-musl
+          mkdir -p ../app/src/main/assets/daemon
+          cp target/aarch64-unknown-linux-musl/release/sevensinscoded ../app/src/main/assets/daemon/sevensinscoded
+          sha256sum ../app/src/main/assets/daemon/sevensinscoded | awk '{print $1}' > ../app/src/main/assets/daemon/sevensinscoded.sha256
+          ls -lh ../app/src/main/assets/daemon/
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.9.4
+          cache-read-only: false
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "KEYSTORE_B64 not configured; signing APK with default debug keystore"
+          fi
+
+      - name: Build Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          gradle :app:assembleRelease --build-cache --parallel --no-daemon --stacktrace
+          APP_VERSION=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          APK_NAME="SevensinsCode-v${APP_VERSION}-b${GITHUB_RUN_NUMBER}.apk"
+          cp "$APK" "$RUNNER_TEMP/$APK_NAME"
+          echo "APK_PATH=$RUNNER_TEMP/$APK_NAME" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          ls -lh "$RUNNER_TEMP/$APK_NAME"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.APK_NAME }}
+          path: ${{ env.APK_PATH }}
+          archive: false

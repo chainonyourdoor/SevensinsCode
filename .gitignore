@@ -1,0 +1,21 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Rust daemon
+daemon/target/
+daemon/Cargo.lock
+app/src/main/assets/daemon/sevensinscoded
+app/src/main/assets/daemon/sevensinscoded.sha256
+
+# OS / Misc
+.DS_Store
+*.swp
