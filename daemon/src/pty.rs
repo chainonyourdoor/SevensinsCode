@@ -115,7 +115,7 @@ impl PtyManager {
                     if n <= 0 {
                         break;
                     }
-                    let chunk = strip_ansi_partial(&String::from_utf8_lossy(&buf[..n as usize]));
+                    let chunk = sanitize_pty_chunk(&String::from_utf8_lossy(&buf[..n as usize]));
                     if let Ok(mut g) = r_buf.lock() {
                         g.push_str(&chunk);
                         if g.len() > 96_000 {
@@ -190,6 +190,8 @@ impl PtyManager {
             }
             off += n as usize;
         }
+        // Brief settle so immediate shell echo / prompt redraw is returned in snapshot
+        std::thread::sleep(Duration::from_millis(35));
         Ok(active.snapshot())
     }
 
@@ -259,6 +261,9 @@ fn spawn_bash_pty(cwd: &str, home_dir: &Path, cols: u16, rows: u16) -> Result<(R
     let c_cwd = CString::new(cwd).unwrap_or_else(|_| CString::new("/root").unwrap());
     let c_home = CString::new(format!("HOME={}", home_dir.display())).unwrap();
     let c_term = CString::new("TERM=xterm-256color").unwrap();
+    let c_colorterm = CString::new("COLORTERM=truecolor").unwrap();
+    let c_clicolor = CString::new("CLICOLOR=1").unwrap();
+    let c_lang = CString::new("LANG=C.UTF-8").unwrap();
     let c_path = CString::new("PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").unwrap();
 
     let pid = unsafe { libc::fork() };
@@ -282,7 +287,15 @@ fn spawn_bash_pty(cwd: &str, home_dir: &Path, cols: u16, rows: u16) -> Result<(R
             libc::close(master_fd);
             libc::chdir(c_cwd.as_ptr());
             let argv = [c_arg0.as_ptr(), c_arg1.as_ptr(), std::ptr::null()];
-            let envp = [c_home.as_ptr(), c_term.as_ptr(), c_path.as_ptr(), std::ptr::null()];
+            let envp = [
+                c_home.as_ptr(),
+                c_term.as_ptr(),
+                c_colorterm.as_ptr(),
+                c_clicolor.as_ptr(),
+                c_lang.as_ptr(),
+                c_path.as_ptr(),
+                std::ptr::null(),
+            ];
             libc::execve(c_shell.as_ptr(), argv.as_ptr(), envp.as_ptr());
             libc::_exit(127);
         }
@@ -294,7 +307,11 @@ fn spawn_bash_pty(cwd: &str, home_dir: &Path, cols: u16, rows: u16) -> Result<(R
     Ok((master_fd, pid))
 }
 
-fn strip_ansi_partial(raw: &str) -> String {
+/// Preserves ANSI SGR color codes, carriage returns (\r), backspaces (\x08),
+/// and screen/line erase CSI sequences (J/K/H) while stripping OSC title chatter
+/// and private DEC mode toggles (?2004h, ?25h, etc.) so the client VT100
+/// renderer displays crisp colors without duplicated prompts.
+fn sanitize_pty_chunk(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
@@ -302,13 +319,25 @@ fn strip_ansi_partial(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     chars.next();
+                    let mut seq = String::new();
+                    let mut final_ch = '\0';
                     while let Some(ch) = chars.next() {
                         if ('@'..='~').contains(&ch) {
+                            final_ch = ch;
                             break;
                         }
+                        seq.push(ch);
+                    }
+                    // Keep SGR colors ('m') and erase/home controls ('J', 'K', 'H')
+                    if matches!(final_ch, 'm' | 'J' | 'K' | 'H') && !seq.starts_with('?') {
+                        out.push('\x1b');
+                        out.push('[');
+                        out.push_str(&seq);
+                        out.push(final_ch);
                     }
                 }
                 Some(']') => {
+                    // Strip OSC window title sequences terminated by BEL or ST
                     chars.next();
                     while let Some(ch) = chars.next() {
                         if ch == '\x07' {
@@ -320,9 +349,16 @@ fn strip_ansi_partial(raw: &str) -> String {
                         }
                     }
                 }
-                _ => {}
+                Some('(') | Some(')') => {
+                    chars.next();
+                    let _ = chars.next();
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
             }
-        } else if c != '\r' {
+        } else if c != '\x07' {
             out.push(c);
         }
     }

@@ -208,6 +208,11 @@ impl NativeEngine {
             )
         };
 
+        let caveman_mode = prefs
+            .last_config
+            .get("caveman")
+            .cloned()
+            .unwrap_or_else(|| "off".to_string());
         let config_options = build_config_options(
             &store,
             &model_ref,
@@ -216,6 +221,7 @@ impl NativeEngine {
             &thought_level,
             &mode,
             &perm_mode,
+            &caveman_mode,
         );
 
         HubStateSnapshot {
@@ -415,10 +421,22 @@ impl NativeEngine {
             "mode" => {
                 rec.mode = match value {
                     "plan" => "plan".to_string(),
+                    "chat" => "chat".to_string(),
                     _ => "code".to_string(),
                 };
             }
             "permission" => rec.permission_mode = value.to_string(),
+            "caveman" => {
+                let normalized = match value {
+                    "lite" | "full" | "ultra" => value.to_string(),
+                    _ => "off".to_string(),
+                };
+                let mut prefs = load_daemon_prefs(&self.paths);
+                prefs.last_config.insert("caveman".to_string(), normalized);
+                let _ = save_daemon_prefs(&self.paths, &prefs);
+                self.broadcast_state().await;
+                return Ok(());
+            }
             _ => return Err(format!("Unsupported config option: {config_id}")),
         }
         self.db.update_session(&rec)?;
@@ -863,6 +881,64 @@ impl NativeEngine {
         Ok(())
     }
 
+    pub async fn improve_prompt(&self, draft: &str, mode: Option<&str>) -> Result<String, String> {
+        let trimmed = draft.trim();
+        if trimmed.is_empty() {
+            return Err("Prompt draft is empty".to_string());
+        }
+        let store = load_providers(&self.paths);
+        let active_model = {
+            let sid = self.active_session_id.lock().await.clone();
+            sid.and_then(|id| self.db.get_session(&id).ok().flatten())
+                .map(|s| s.model_ref)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| default_model_ref(&store))
+        };
+        let target = resolve_target(&store, &active_model)
+            .ok_or_else(|| "No API provider configured to improve prompt".to_string())?;
+
+        let mode_hint = match mode.unwrap_or("code") {
+            "chat" => "conversational chat",
+            "plan" => "read-only architecture planning",
+            _ => "software engineering and coding",
+        };
+        let req = LlmRequest {
+            model: target.model.clone(),
+            system_prompt: format!(
+                "You rewrite rough user prompts into clearer, more specific, directly actionable prompts for a {mode_hint} assistant.\n\
+                 Rules:\n\
+                 - Keep the exact same language as the user's draft (e.g., Indonesian stays Indonesian, English stays English).\n\
+                 - Preserve all technical details, filenames, errors, and intent without inventing requirements.\n\
+                 - Return ONLY the improved prompt text. No preamble, no quotes, no explanation."
+            ),
+            messages: vec![LlmMessage::User {
+                parts: vec![LlmContentPart::Text(trimmed.to_string())],
+            }],
+            tools: Vec::new(),
+            thinking: ThinkingLevel::Off,
+            max_tokens: 1024,
+        };
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let outcome = stream_with_resilience(
+            &self.http,
+            &store,
+            &target.model_ref,
+            &req,
+            Duration::from_secs(45),
+            cancel_rx,
+            |_| {},
+        )
+        .await
+        .map_err(|e| e.message())?;
+
+        let improved = outcome.text.trim().trim_matches('"').trim().to_string();
+        if improved.is_empty() {
+            Ok(trimmed.to_string())
+        } else {
+            Ok(improved)
+        }
+    }
+
     async fn try_handle_slash_command(
         &self,
         sid: &str,
@@ -893,6 +969,31 @@ impl NativeEngine {
                     "Switched to **Code mode** (full file, patch, git & shell tools enabled)."
                         .to_string(),
                 ))
+            }
+            "/chat" => {
+                session.mode = "chat".to_string();
+                self.db.update_session(&session)?;
+                Ok(Some(
+                    "Switched to **Chat mode** (fast conversation without repo or shell tools)."
+                        .to_string(),
+                ))
+            }
+            "/caveman" => {
+                let next = match arg.to_ascii_lowercase().as_str() {
+                    "off" | "0" | "none" => "off",
+                    "lite" | "light" => "lite",
+                    "ultra" | "max" => "ultra",
+                    "" | "on" | "full" => "full",
+                    _ => {
+                        return Err("Usage: /caveman [off|lite|full|ultra]".to_string());
+                    }
+                };
+                let mut prefs = load_daemon_prefs(&self.paths);
+                prefs.last_config.insert("caveman".to_string(), next.to_string());
+                let _ = save_daemon_prefs(&self.paths, &prefs);
+                Ok(Some(format!(
+                    "Token-saving Caveman style set to **{next}**."
+                )))
             }
             "/autocompact" => {
                 if arg.is_empty() || arg.eq_ignore_ascii_case("default") {
@@ -1717,6 +1818,7 @@ fn build_config_options(
     current_thinking: &str,
     current_mode: &str,
     current_perm: &str,
+    current_caveman: &str,
 ) -> Vec<Value> {
     let mut model_opts = Vec::new();
     for p in store.providers.iter().filter(|p| p.enabled) {
@@ -1799,7 +1901,20 @@ fn build_config_options(
             "currentValue": current_mode,
             "options": [
                 { "value": "code", "name": "Code", "description": "Full file, patch, git and shell tools" },
+                { "value": "chat", "name": "Chat", "description": "Fast conversation without repository or shell tools" },
                 { "value": "plan", "name": "Plan", "description": "Read-only exploration and structured planning" }
+            ]
+        }),
+        json!({
+            "id": "caveman",
+            "name": "Caveman Style",
+            "category": "style",
+            "currentValue": current_caveman,
+            "options": [
+                { "value": "off", "name": "Off", "description": "Normal detailed responses" },
+                { "value": "lite", "name": "Lite", "description": "Drop pleasantries and filler, stay concise" },
+                { "value": "full", "name": "Full", "description": "Terse fragments, ~50% fewer output tokens" },
+                { "value": "ultra", "name": "Ultra", "description": "Telegraphic shorthand, minimum tokens" }
             ]
         }),
         json!({
@@ -1836,6 +1951,8 @@ fn native_slash_commands() -> Vec<Value> {
         json!({ "name": "goal", "description": "Run autonomous goal loop (/goal <task> [--check \"cmd\"] [--turns 10])" }),
         json!({ "name": "plan", "description": "Switch to read-only Plan mode (uses Dual Plan Model if set)" }),
         json!({ "name": "code", "description": "Switch to full Code execution mode" }),
+        json!({ "name": "chat", "description": "Switch to lightweight Chat mode (no repo/shell tools)" }),
+        json!({ "name": "caveman", "description": "Token-saving concise style (/caveman off|lite|full|ultra)" }),
         json!({ "name": "btw", "description": "Ask a quick side question without polluting main context" }),
         json!({ "name": "cost", "description": "Show session and lifetime token usage, cache hits, and tok/s" }),
         json!({ "name": "compact", "description": "Summarize older turns into compact session memory" }),

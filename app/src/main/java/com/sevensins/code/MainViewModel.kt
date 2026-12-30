@@ -151,6 +151,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _usageStats = MutableStateFlow(UsageStatsBundle())
     val usageStats: StateFlow<UsageStatsBundle> = _usageStats.asStateFlow()
 
+    private val _improvingPrompt = MutableStateFlow(false)
+    val improvingPrompt: StateFlow<Boolean> = _improvingPrompt.asStateFlow()
+
     private val _repoMap = MutableStateFlow(RepoMapData())
     val repoMap: StateFlow<RepoMapData> = _repoMap.asStateFlow()
 
@@ -737,7 +740,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         terminalPollJob = viewModelScope.launch {
             while (_activeScreen.value == AppScreen.TERMINAL) {
                 daemonClient.getTerminalState().onSuccess { _terminalState.value = it }
-                delay(700)
+                delay(250)
             }
         }
     }
@@ -885,6 +888,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             daemonClient.gitPull(root)
                 .onSuccess { showToast("Pulled latest"); refreshGitPanel() }
                 .onFailure { showToast(it.message ?: "Pull failed") }
+        }
+    }
+
+    fun improvePrompt(draft: String, mode: String, onImproved: (String) -> Unit) {
+        val clean = draft.trim()
+        if (clean.length < 4 || _improvingPrompt.value) return
+        viewModelScope.launch {
+            _improvingPrompt.value = true
+            daemonClient.improvePrompt(clean, mode)
+                .onSuccess { improved ->
+                    if (improved.isNotBlank()) onImproved(improved)
+                }
+                .onFailure { showToast(it.message ?: "Could not improve prompt") }
+            _improvingPrompt.value = false
         }
     }
 

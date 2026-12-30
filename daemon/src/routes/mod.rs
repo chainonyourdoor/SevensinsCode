@@ -65,6 +65,7 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/engine/usage", get(engine::get_usage_stats))
         .route("/api/engine/context-breakdown", get(engine::get_context_breakdown))
         .route("/api/engine/env-doctor", get(engine::get_env_doctor))
+        .route("/api/engine/improve-prompt", post(engine::improve_prompt_route))
         .route("/api/engine/repo-map", get(engine::get_repo_map))
         .route("/api/engine/mcp/tools", get(engine::get_mcp_tools))
         .route("/api/engine/mcp/reload", post(engine::reload_mcp_tools))

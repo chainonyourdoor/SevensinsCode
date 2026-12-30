@@ -968,6 +968,13 @@ class DaemonClient(
             )
         }
 
+    suspend fun improvePrompt(prompt: String, mode: String): Result<String> =
+        apiRequest(
+            "POST",
+            "/api/engine/improve-prompt",
+            JSONObject().put("prompt", prompt).put("mode", mode)
+        ).map { o -> o.optString("improved", prompt) }
+
     suspend fun execWorkspaceCommand(cwd: String?, command: String, timeoutSecs: Long = 180L): Result<WorkspaceExecResult> {
         val body = JSONObject().put("command", command).put("timeout_secs", timeoutSecs)
         if (!cwd.isNullOrBlank()) body.put("cwd", cwd)

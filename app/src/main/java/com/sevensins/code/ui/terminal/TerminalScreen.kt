@@ -1,7 +1,7 @@
 package com.sevensins.code.ui.terminal
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material3.FilledTonalIconButton
@@ -47,12 +51,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.TerminalSnapshotData
@@ -72,15 +79,36 @@ fun TerminalScreen(
     val statusColors = LocalStatusColors.current
     var cmd by remember { mutableStateOf("") }
     var fontSizeSp by remember { mutableFloatStateOf(12f) }
+    var ctrlLatched by remember { mutableStateOf(false) }
+    var altLatched by remember { mutableStateOf(false) }
     val vScroll = rememberScrollState()
-    val hScroll = rememberScrollState()
 
     val renderedAnsi = remember(snapshot.output) {
-        parseAnsiTerminalText(snapshot.output.ifBlank { "Connecting to Linux PTY…" })
+        renderVt100Ansi(snapshot.output.ifBlank { "Connecting to Linux PTY…" })
     }
 
     LaunchedEffect(snapshot.output.length) {
         vScroll.animateScrollTo(vScroll.maxValue)
+    }
+
+    fun sendArrow(code: Char) {
+        val seq = when {
+            ctrlLatched && altLatched -> "\u001b[1;7$code"
+            ctrlLatched -> "\u001b[1;5$code"
+            altLatched -> "\u001b[1;3$code"
+            else -> "\u001b[$code"
+        }
+        ctrlLatched = false
+        altLatched = false
+        onSendInput(seq)
+    }
+
+    fun submitCommand() {
+        val payload = cmd
+        cmd = ""
+        ctrlLatched = false
+        altLatched = false
+        onSendInput(payload + "\n")
     }
 
     Column(
@@ -105,7 +133,9 @@ fun TerminalScreen(
                         if (snapshot.cwd.isNotBlank()) " · ${snapshot.cwd}" else "",
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 11.sp,
-                    color = if (snapshot.running) statusColors.success else scheme.onSurfaceVariant
+                    color = if (snapshot.running) statusColors.success else scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             IconButton(onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }) {
@@ -122,17 +152,17 @@ fun TerminalScreen(
             }
         }
 
-        // True dark ANSI terminal viewport with dynamic PTY resize calculation
+        // True dark ANSI VT100 terminal viewport (soft-wrapped, dynamic PTY resize)
         Surface(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            shape = RoundedCornerShape(20.dp),
+                .padding(horizontal = 10.dp),
+            shape = RoundedCornerShape(18.dp),
             color = Color(0xFF0E1117)
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val estCols = ((maxWidth.value - 24f) / (fontSizeSp * 0.62f)).toInt().coerceIn(50, 180)
+                val estCols = ((maxWidth.value - 24f) / (fontSizeSp * 0.62f)).toInt().coerceIn(44, 180)
                 val estRows = ((maxHeight.value - 24f) / (fontSizeSp * 1.45f)).toInt().coerceIn(14, 60)
                 LaunchedEffect(estCols, estRows, snapshot.running) {
                     if (snapshot.running && (kotlin.math.abs(estCols - snapshot.cols) >= 4 || kotlin.math.abs(estRows - snapshot.rows) >= 3)) {
@@ -143,7 +173,6 @@ fun TerminalScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(vScroll)
-                        .horizontalScroll(hScroll)
                         .padding(12.dp)
                 ) {
                     Text(
@@ -151,81 +180,151 @@ fun TerminalScreen(
                         color = Color(0xFFE6EDF3),
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = fontSizeSp.sp,
-                        lineHeight = (fontSizeSp * 1.42f).sp
+                        lineHeight = (fontSizeSp * 1.40f).sp,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
 
-        // Interactive VT100 control & arrow key strip
-        Row(
+        // Termux-style 2x7 Extra Keys grid with chip backgrounds & sticky CTRL/ALT
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            listOf(
-                "Ctrl+C" to "\u0003",
-                "Ctrl+D" to "\u0004",
-                "Ctrl+L" to "\u000c",
-                "Tab" to "\t",
-                "Esc" to "\u001b",
-                "↑" to "\u001b[A",
-                "↓" to "\u001b[B",
-                "←" to "\u001b[D",
-                "→" to "\u001b[C",
-                "Clear" to "clear\n",
-                "ls -la" to "ls -la\n",
-                "git status" to "git status\n"
-            ).forEach { (label, payload) ->
-                Surface(
-                    onClick = { onSendInput(payload) },
-                    shape = CircleShape,
-                    color = scheme.surfaceContainerHigh
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                ExtraKeyChip("ESC", Modifier.weight(1f)) {
+                    ctrlLatched = false; altLatched = false
+                    onSendInput("\u001b")
+                }
+                ExtraKeyChip("/", Modifier.weight(1f)) {
+                    when {
+                        ctrlLatched -> { ctrlLatched = false; onSendInput("\u001f") }
+                        altLatched -> { altLatched = false; onSendInput("\u001b/") }
+                        else -> cmd += "/"
+                    }
+                }
+                ExtraKeyChip("-", Modifier.weight(1f)) {
+                    when {
+                        ctrlLatched -> { ctrlLatched = false; onSendInput("\u001f") }
+                        altLatched -> { altLatched = false; onSendInput("\u001b-") }
+                        else -> cmd += "-"
+                    }
+                }
+                ExtraKeyChip("HOME", Modifier.weight(1f)) {
+                    ctrlLatched = false; altLatched = false
+                    onSendInput("\u001b[H")
+                }
+                ExtraKeyChip("↑", Modifier.weight(1f)) { sendArrow('A') }
+                ExtraKeyChip("END", Modifier.weight(1f)) {
+                    ctrlLatched = false; altLatched = false
+                    onSendInput("\u001b[F")
+                }
+                ExtraKeyChip("PGUP", Modifier.weight(1f)) {
+                    ctrlLatched = false; altLatched = false
+                    onSendInput("\u001b[5~")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                ExtraKeyChip(
+                    label = "TAB",
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.SwapHoriz
                 ) {
-                    Text(
-                        text = label,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.5.sp,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                    )
+                    ctrlLatched = false; altLatched = false
+                    if (cmd.isNotEmpty()) {
+                        val flush = cmd
+                        cmd = ""
+                        onSendInput("$flush\t")
+                    } else {
+                        onSendInput("\t")
+                    }
+                }
+                ExtraKeyChip("CTRL", Modifier.weight(1f), active = ctrlLatched) {
+                    ctrlLatched = !ctrlLatched
+                }
+                ExtraKeyChip("ALT", Modifier.weight(1f), active = altLatched) {
+                    altLatched = !altLatched
+                }
+                ExtraKeyChip("←", Modifier.weight(1f)) { sendArrow('D') }
+                ExtraKeyChip("↓", Modifier.weight(1f)) { sendArrow('B') }
+                ExtraKeyChip("→", Modifier.weight(1f)) { sendArrow('C') }
+                ExtraKeyChip("PGDN", Modifier.weight(1f)) {
+                    ctrlLatched = false; altLatched = false
+                    onSendInput("\u001b[6~")
                 }
             }
         }
 
-        // Pill command input
+        // Pill command input with live CTRL/ALT chord interception & IME Send
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(26.dp),
             color = scheme.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
         ) {
             Row(
-                modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     if (cmd.isEmpty()) {
-                        Text("Enter shell command…", fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, color = scheme.onSurfaceVariant)
+                        Text(
+                            text = when {
+                                ctrlLatched -> "CTRL active — press a key (c, d, l, z…)"
+                                altLatched -> "ALT active — press a key…"
+                                else -> "Enter shell command…"
+                            },
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.5.sp,
+                            color = if (ctrlLatched || altLatched) scheme.primary else scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     BasicTextField(
                         value = cmd,
-                        onValueChange = { cmd = it },
+                        onValueChange = { next ->
+                            if ((ctrlLatched || altLatched) && next.length == cmd.length + 1) {
+                                val typed = next.last()
+                                val payload = if (ctrlLatched) {
+                                    toControlSequence(typed)
+                                } else {
+                                    "\u001b$typed"
+                                }
+                                ctrlLatched = false
+                                altLatched = false
+                                if (payload != null) {
+                                    onSendInput(payload)
+                                    return@BasicTextField
+                                }
+                            }
+                            cmd = next
+                        },
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily, color = scheme.onSurface),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitCommand() }),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            color = scheme.onSurface
+                        ),
                         cursorBrush = SolidColor(scheme.primary),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 FilledTonalIconButton(
-                    onClick = {
-                        onSendInput(cmd + "\n")
-                        cmd = ""
-                    },
+                    onClick = { submitCommand() },
                     shape = CircleShape,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = scheme.primary,
@@ -237,6 +336,62 @@ fun TerminalScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ExtraKeyChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    icon: ImageVector? = null,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) scheme.primaryContainer else scheme.surfaceContainerHigh,
+        border = BorderStroke(
+            width = if (active) 1.dp else 0.75.dp,
+            color = if (active) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = modifier.height(34.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (active) scheme.onPrimaryContainer else scheme.onSurface,
+                    modifier = Modifier.size(17.dp)
+                )
+            } else {
+                Text(
+                    text = label,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = if (label.length >= 4) 10.5.sp else 12.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) scheme.onPrimaryContainer else scheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+private fun toControlSequence(ch: Char): String? {
+    val lower = ch.lowercaseChar()
+    return when {
+        lower in 'a'..'z' -> ((lower.code - 'a'.code) + 1).toChar().toString()
+        ch == '[' -> "\u001b"
+        ch == '\\' -> "\u001c"
+        ch == ']' -> "\u001d"
+        ch == '^' -> "\u001e"
+        ch == '_' || ch == '/' || ch == '-' -> "\u001f"
+        ch == ' ' -> "\u0000"
+        else -> null
     }
 }
 
@@ -279,50 +434,81 @@ private fun ansi256Color(n: Int): Color {
     return Color(0xFFE6EDF3)
 }
 
+private data class AnsiCell(val ch: Char, val style: SpanStyle)
+
 /**
- * Parses VT100/ANSI SGR colors and strips non-visual OSC/CSI terminal control codes
- * while honoring carriage-return (\r) overwrite on the active line.
+ * Stateful VT100/ANSI screen-line renderer:
+ * - Honors \r overwrite, \x08 backspace, CSI K (erase to EOL / full line), CSI 2J/3J (clear screen)
+ * - Parses SGR 16-color, bright, 256-color, and 24-bit RGB foreground/background + text styles
+ * - Prevents duplicate bash prompts on SIGWINCH / readline redraws
  */
-private fun parseAnsiTerminalText(raw: String): AnnotatedString {
-    // Normalize \r\n -> \n, then apply \r line overwrites per line
-    val normalized = buildString(raw.length) {
-        raw.replace("\r\n", "\n").split('\n').forEachIndexed { idx, line ->
-            if (idx > 0) append('\n')
-            val crIdx = line.lastIndexOf('\r')
-            append(if (crIdx >= 0) line.substring(crIdx + 1) else line)
+private fun renderVt100Ansi(raw: String): AnnotatedString {
+    val lines = mutableListOf(mutableListOf<AnsiCell>())
+    var row = 0
+    var col = 0
+
+    var fg: Color = Color.Unspecified
+    var bg: Color = Color.Unspecified
+    var bold = false
+    var italic = false
+    var underline = false
+    var dim = false
+
+    fun activeStyle(): SpanStyle = SpanStyle(
+        color = if (dim && fg != Color.Unspecified) fg.copy(alpha = 0.65f) else fg,
+        background = bg,
+        fontWeight = if (bold) FontWeight.Bold else null,
+        fontStyle = if (italic) FontStyle.Italic else null,
+        textDecoration = if (underline) TextDecoration.Underline else null
+    )
+
+    fun putChar(c: Char, style: SpanStyle) {
+        val line = lines[row]
+        while (line.size < col) {
+            line.add(AnsiCell(' ', SpanStyle()))
         }
+        if (col < line.size) {
+            line[col] = AnsiCell(c, style)
+        } else {
+            line.add(AnsiCell(c, style))
+        }
+        col++
     }
 
-    return buildAnnotatedString {
-        var fg: Color = Color.Unspecified
-        var bg: Color = Color.Unspecified
-        var bold = false
-        var italic = false
-        var underline = false
-        var dim = false
-
-        fun currentStyle(): SpanStyle = SpanStyle(
-            color = if (dim && fg != Color.Unspecified) fg.copy(alpha = 0.65f) else fg,
-            background = bg,
-            fontWeight = if (bold) FontWeight.Bold else null,
-            fontStyle = if (italic) FontStyle.Italic else null,
-            textDecoration = if (underline) TextDecoration.Underline else null
-        )
-
-        var i = 0
-        val n = normalized.length
-        while (i < n) {
-            val ch = normalized[i]
-            if (ch == '\u001B' && i + 1 < n) {
-                val next = normalized[i + 1]
-                when (next) {
-                    '[' -> {
-                        var j = i + 2
-                        while (j < n && normalized[j] !in '@'..'~') j++
-                        if (j < n) {
-                            val finalChar = normalized[j]
-                            val params = normalized.substring(i + 2, j)
-                            if (finalChar == 'm') {
+    var i = 0
+    val n = raw.length
+    while (i < n) {
+        val ch = raw[i]
+        when (ch) {
+            '\r' -> {
+                col = 0
+                i++
+            }
+            '\n' -> {
+                row++
+                if (row >= lines.size) lines.add(mutableListOf())
+                col = 0
+                i++
+            }
+            '\u0008' -> {
+                if (col > 0) col--
+                i++
+            }
+            '\t' -> {
+                val style = activeStyle()
+                val spaces = 4 - (col % 4)
+                repeat(spaces) { putChar(' ', style) }
+                i++
+            }
+            '\u001B' -> {
+                if (i + 1 < n && raw[i + 1] == '[') {
+                    var j = i + 2
+                    while (j < n && raw[j] !in '@'..'~') j++
+                    if (j < n) {
+                        val finalChar = raw[j]
+                        val params = raw.substring(i + 2, j)
+                        when (finalChar) {
+                            'm' -> {
                                 val codes = if (params.isEmpty()) listOf(0)
                                 else params.split(';').mapNotNull { it.toIntOrNull() }
                                 var k = 0
@@ -362,36 +548,78 @@ private fun parseAnsiTerminalText(raw: String): AnnotatedString {
                                     k++
                                 }
                             }
-                            i = j + 1
-                            continue
+                            'K' -> {
+                                val mode = params.toIntOrNull() ?: 0
+                                val line = lines[row]
+                                when (mode) {
+                                    0 -> if (col < line.size) line.subList(col, line.size).clear()
+                                    1 -> for (p in 0 until col.coerceAtMost(line.size)) line[p] = AnsiCell(' ', SpanStyle())
+                                    2 -> { line.clear(); col = 0 }
+                                }
+                            }
+                            'J' -> {
+                                val mode = params.toIntOrNull() ?: 0
+                                if (mode == 2 || mode == 3) {
+                                    lines.clear()
+                                    lines.add(mutableListOf())
+                                    row = 0
+                                    col = 0
+                                }
+                            }
+                            'H' -> {
+                                if (params.isEmpty() || params == "1;1") {
+                                    if (lines.size == 1 && lines[0].isEmpty()) {
+                                        row = 0; col = 0
+                                    }
+                                }
+                            }
                         }
+                        i = j + 1
+                    } else {
+                        i = n
                     }
-                    ']' -> {
-                        // OSC sequence terminated by BEL (\u0007) or ST (\u001B\\)
-                        var j = i + 2
-                        while (j < n && normalized[j] != '\u0007' && !(normalized[j] == '\u001B' && j + 1 < n && normalized[j + 1] == '\\')) {
-                            j++
-                        }
-                        i = if (j < n && normalized[j] == '\u001B') j + 2 else (j + 1).coerceAtMost(n)
-                        continue
+                } else if (i + 1 < n && raw[i + 1] == ']') {
+                    var j = i + 2
+                    while (j < n && raw[j] != '\u0007' && !(raw[j] == '\u001B' && j + 1 < n && raw[j + 1] == '\\')) {
+                        j++
                     }
-                    else -> {
-                        i += 2
-                        continue
-                    }
+                    i = if (j < n && raw[j] == '\u001B') j + 2 else (j + 1).coerceAtMost(n)
+                } else {
+                    i += 2
                 }
             }
-            if (ch == '\u0007' || ch == '\u0008') {
+            '\u0007' -> i++
+            else -> {
+                if (ch >= ' ') {
+                    putChar(ch, activeStyle())
+                }
                 i++
-                continue
             }
-            val start = i
-            while (i < n && normalized[i] != '\u001B' && normalized[i] != '\u0007' && normalized[i] != '\u0008') {
-                i++
+        }
+    }
+
+    return buildAnnotatedString {
+        lines.forEachIndexed { lineIdx, cells ->
+            if (lineIdx > 0) append('\n')
+            var runStart = 0
+            while (runStart < cells.size) {
+                val style = cells[runStart].style
+                var runEnd = runStart + 1
+                while (runEnd < cells.size && cells[runEnd].style == style) {
+                    runEnd++
+                }
+                val chunk = buildString(runEnd - runStart) {
+                    for (p in runStart until runEnd) append(cells[p].ch)
+                }
+                if (style == SpanStyle()) {
+                    append(chunk)
+                } else {
+                    pushStyle(style)
+                    append(chunk)
+                    pop()
+                }
+                runStart = runEnd
             }
-            pushStyle(currentStyle())
-            append(normalized.substring(start, i))
-            pop()
         }
     }
 }

@@ -123,6 +123,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     let sid = params.session.id.clone();
     let mut session = params.session.clone();
     let is_plan_mode = session.mode == "plan";
+    let is_chat_mode = session.mode == "chat";
     let perm_mode = PermissionMode::from_str(&session.permission_mode);
     let thinking = ThinkingLevel::from_str(&session.thought_level);
     let cwd_path = PathBuf::from(&session.cwd);
@@ -194,9 +195,15 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
 
         let store = load_providers(&params.paths);
         let secrets = collect_all_secret_keys(&store);
-        let mut tool_defs = all_tool_defs(is_plan_mode);
-        tool_defs.push(subagent_tool_def());
-        if !is_plan_mode {
+        let mut tool_defs = if is_chat_mode {
+            Vec::new()
+        } else {
+            all_tool_defs(is_plan_mode)
+        };
+        if !is_chat_mode {
+            tool_defs.push(subagent_tool_def());
+        }
+        if !is_plan_mode && !is_chat_mode {
             tool_defs.extend(params.mcp.llm_tool_defs().await);
         }
 
@@ -1150,17 +1157,32 @@ pub fn build_system_prompt(
     latest_user_text: &str,
     is_plan_mode: bool,
 ) -> String {
+    let is_chat_mode = session.mode == "chat";
     let mut prompt = String::with_capacity(4096);
-    prompt.push_str(
-        "You are Sevensins Native Engine, a high-capability Linux coding and engineering agent running directly inside a real Linux container on Android.\n\
-         Work methodically: inspect relevant files before editing, use atomic tools (edit_file, apply_patch, write_file) instead of printing large files when edits are requested, and verify changes with real build/test commands when available.\n\
-         Never claim code builds or passes tests unless you actually ran the verification command in this session.\n\n",
-    );
+    if is_chat_mode {
+        prompt.push_str(
+            "You are Sevensins Native Engine in fast CHAT mode.\n\
+             Have a direct, helpful, technically sharp conversation without invoking repository or shell tools.\n\
+             If the user asks to edit files or run commands, suggest switching the mode chip to Code.\n\n",
+        );
+    } else {
+        prompt.push_str(
+            "You are Sevensins Native Engine, a high-capability Linux coding and engineering agent running directly inside a real Linux container on Android.\n\
+             Work methodically: inspect relevant files before editing, use atomic tools (edit_file, apply_patch, write_file) instead of printing large files when edits are requested, and verify changes with real build/test commands when available.\n\
+             Never claim code builds or passes tests unless you actually ran the verification command in this session.\n\n",
+        );
+    }
 
     prompt.push_str(&format!(
         "## Runtime Environment\n- Workspace (cwd): {}\n- Mode: {}\n- Permission policy: {}\n- Platform: Linux ({})\n",
         cwd.display(),
-        if is_plan_mode { "PLAN (read-only exploration & planning)" } else { "CODE (full read/write/shell tools)" },
+        if is_chat_mode {
+            "CHAT (fast conversational, no tools)"
+        } else if is_plan_mode {
+            "PLAN (read-only exploration & planning)"
+        } else {
+            "CODE (full read/write/shell tools)"
+        },
         session.permission_mode,
         std::env::consts::ARCH
     ));
@@ -1169,6 +1191,25 @@ pub fn build_system_prompt(
         prompt.push_str(
             "- PLAN MODE ACTIVE: Only read-only tools are available. Investigate the codebase and produce a crisp, concrete execution plan using update_plan.\n",
         );
+    }
+
+    let caveman_mode = crate::config::load_daemon_prefs(paths)
+        .last_config
+        .get("caveman")
+        .map(|s| s.as_str())
+        .unwrap_or("off")
+        .to_string();
+    match caveman_mode.as_str() {
+        "lite" => prompt.push_str(
+            "\n## Output Style: Caveman Lite\nKeep replies tight and direct. Skip filler, pleasantries, and restating the prompt. Keep full technical clarity and exact code/commands.\n",
+        ),
+        "full" => prompt.push_str(
+            "\n## Output Style: Caveman Full (Token-Saving)\nBe terse and high-signal (~50% fewer output tokens). Drop fluff, transitions, and hedges. Prefer short fragments and crisp bullet points while keeping code, paths, and commands exact.\n",
+        ),
+        "ultra" => prompt.push_str(
+            "\n## Output Style: Caveman Ultra (Maximum Token Saving)\nTelegraphic technical shorthand only. Minimum words, zero filler, bullets/fragments, exact code and commands only.\n",
+        ),
+        _ => {}
     }
 
     // Load project instructions (AGENTS.md / CLAUDE.md) if present

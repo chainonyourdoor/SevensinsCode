@@ -37,6 +37,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
@@ -117,8 +120,10 @@ fun ChatScreen(
     chatDensity: ChatDensity,
     codeFontSizeSp: Float,
     pendingAttachments: List<AttachmentItem>,
+    improvingPrompt: Boolean,
     voiceDraftText: String?,
     onConsumeVoiceDraft: () -> Unit,
+    onImprovePrompt: (draft: String, mode: String, onImproved: (String) -> Unit) -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenInspector: () -> Unit,
     onOpenRewind: () -> Unit,
@@ -149,8 +154,11 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     var showThinkingMenu by remember { mutableStateOf(false) }
     var showPermissionMenu by remember { mutableStateOf(false) }
+    var showCavemanMenu by remember { mutableStateOf(false) }
+    var showSubagentDeck by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     var showWebPreview by remember { mutableStateOf(false) }
     var findOpen by remember { mutableStateOf(false) }
@@ -174,7 +182,10 @@ fun ChatScreen(
         state.configOptions.firstOrNull { it.id == "mode" }
     }
     val permGroup = remember(state.configOptions) {
-        state.configOptions.firstOrNull { it.id == "permission_mode" }
+        state.configOptions.firstOrNull { it.id == "permission" || it.id == "permission_mode" }
+    }
+    val cavemanGroup = remember(state.configOptions) {
+        state.configOptions.firstOrNull { it.id == "caveman" }
     }
 
     val activeModelLabel = remember(modelGroup) {
@@ -187,8 +198,20 @@ fun ChatScreen(
             ?: thoughtGroup?.currentValue?.replaceFirstChar { it.uppercase() }
             ?: "Medium"
     }
-    val activeMode = modeGroup?.currentValue ?: "act"
+    val activeMode = modeGroup?.currentValue ?: "code"
+    val activeModeLabel = when (activeMode) {
+        "chat" -> "Chat"
+        "plan" -> "Plan"
+        else -> "Code"
+    }
     val activePerm = permGroup?.currentValue ?: "confirm_risky"
+    val activeCaveman = cavemanGroup?.currentValue ?: "off"
+    val sessionSubagents = remember(state.messages) {
+        state.messages.flatMap { it.tools }.filter { it.name == "spawn_subagent" || it.kind == "subagent" }
+    }
+    val runningSubagents = remember(sessionSubagents) {
+        sessionSubagents.count { it.status == "in_progress" || it.status == "running" }
+    }
 
     val displayedMessages = remember(state.messages, findOpen, findQuery) {
         if (!findOpen || findQuery.isBlank()) state.messages
@@ -269,7 +292,7 @@ fun ChatScreen(
                         )
                         Text(
                             text = (state.cwd.substringAfterLast('/').ifBlank { containerName.ifBlank { "linux" } }) +
-                                if (activeMode == "plan") " · Plan" else "",
+                                if (activeCaveman != "off") " · Caveman" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
@@ -277,6 +300,60 @@ fun ChatScreen(
                         )
                     }
                     Icon(Icons.Rounded.KeyboardArrowDown, null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+
+                // Mode Switcher pill: Code / Chat / Plan
+                Box {
+                    Surface(
+                        onClick = { showModeMenu = true },
+                        shape = RoundedCornerShape(50),
+                        color = when (activeMode) {
+                            "chat" -> scheme.tertiaryContainer.copy(alpha = 0.85f)
+                            "plan" -> scheme.secondaryContainer
+                            else -> scheme.surfaceContainerHigh
+                        }
+                    ) {
+                        Text(
+                            text = activeModeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = when (activeMode) {
+                                "chat" -> scheme.onTertiaryContainer
+                                "plan" -> scheme.onSecondaryContainer
+                                else -> scheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            maxLines = 1
+                        )
+                    }
+                    DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                        val opts = modeGroup?.options?.takeIf { it.isNotEmpty() } ?: listOf(
+                            com.sevensins.code.data.ConfigOptionItem("code", "Code", "Full file, patch, git & shell tools"),
+                            com.sevensins.code.data.ConfigOptionItem("chat", "Chat", "Fast conversation without tools"),
+                            com.sevensins.code.data.ConfigOptionItem("plan", "Plan", "Read-only exploration & planning")
+                        )
+                        opts.forEach { opt ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(opt.name, fontWeight = FontWeight.Medium)
+                                        if (opt.description.isNotBlank()) {
+                                            Text(opt.description, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                                        }
+                                    }
+                                },
+                                trailingIcon = {
+                                    if (opt.value == activeMode) {
+                                        Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                },
+                                onClick = {
+                                    showModeMenu = false
+                                    onSetConfigOption("mode", opt.value)
+                                }
+                            )
+                        }
+                    }
                 }
 
                 if (thoughtGroup != null) {
@@ -324,10 +401,10 @@ fun ChatScreen(
                 }
                 DropdownMenu(expanded = showHeaderMenu, onDismissRequest = { showHeaderMenu = false }) {
                     DropdownMenuItem(
-                        text = { Text(if (activeMode == "plan") "Switch to Act mode" else "Plan mode") },
-                        leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = if (activeMode == "plan") scheme.primary else scheme.onSurfaceVariant) },
-                        trailingIcon = { if (activeMode == "plan") Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHeaderMenu = false; onSetConfigOption("mode", if (activeMode == "plan") "act" else "plan") }
+                        text = { Text("Mode: $activeModeLabel") },
+                        leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = if (activeMode != "code") scheme.primary else scheme.onSurfaceVariant) },
+                        trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant) },
+                        onClick = { showHeaderMenu = false; showModeMenu = true }
                     )
                     if (thoughtGroup != null) {
                         DropdownMenuItem(
@@ -345,6 +422,17 @@ fun ChatScreen(
                             onClick = { showHeaderMenu = false; showPermissionMenu = true }
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("Caveman: ${activeCaveman.replaceFirstChar { it.uppercase() }}") },
+                        leadingIcon = { Icon(Icons.Rounded.Bolt, null, tint = if (activeCaveman != "off") scheme.primary else scheme.onSurfaceVariant) },
+                        trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant) },
+                        onClick = { showHeaderMenu = false; showCavemanMenu = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (sessionSubagents.isNotEmpty()) "Subagents (${sessionSubagents.size})" else "Subagent deck") },
+                        leadingIcon = { Icon(Icons.Rounded.Memory, null, tint = if (runningSubagents > 0) scheme.primary else scheme.onSurfaceVariant) },
+                        onClick = { showHeaderMenu = false; showSubagentDeck = true }
+                    )
                     DropdownMenuItem(
                         text = { Text("Find in chat") },
                         leadingIcon = { Icon(Icons.Rounded.Search, null) },
@@ -414,6 +502,31 @@ fun ChatScreen(
                                 onClick = { showPermissionMenu = false; onSetConfigOption(permGroup.id, opt.value) }
                             )
                         }
+                    }
+                }
+
+                DropdownMenu(expanded = showCavemanMenu, onDismissRequest = { showCavemanMenu = false }) {
+                    val opts = cavemanGroup?.options?.takeIf { it.isNotEmpty() } ?: listOf(
+                        com.sevensins.code.data.ConfigOptionItem("off", "Off", "Normal responses"),
+                        com.sevensins.code.data.ConfigOptionItem("lite", "Lite", "Concise, no filler"),
+                        com.sevensins.code.data.ConfigOptionItem("full", "Full", "Terse, ~50% fewer tokens"),
+                        com.sevensins.code.data.ConfigOptionItem("ultra", "Ultra", "Telegraphic shorthand")
+                    )
+                    opts.forEach { opt ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(opt.name, fontWeight = FontWeight.Medium)
+                                    if (opt.description.isNotBlank()) {
+                                        Text(opt.description, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                                    }
+                                }
+                            },
+                            trailingIcon = {
+                                if (opt.value == activeCaveman) Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = { showCavemanMenu = false; onSetConfigOption("caveman", opt.value) }
+                        )
                     }
                 }
             }
@@ -488,6 +601,44 @@ fun ChatScreen(
             if (state.busy) {
                 item(key = "live_turn_status") {
                     LiveTurnStatusRow(lastMessage = state.messages.lastOrNull())
+                }
+            }
+            val latestCompleted = state.messages.lastOrNull()
+            if (!state.busy && !findOpen && latestCompleted != null && latestCompleted.role == MessageRole.ASSISTANT && !latestCompleted.streaming && latestCompleted.text.isNotBlank()) {
+                item(key = "followup_chips_${latestCompleted.id}") {
+                    FollowUpChipsRow(
+                        lastMessage = latestCompleted,
+                        activeMode = activeMode,
+                        onPick = onSendPrompt
+                    )
+                }
+            }
+        }
+
+        if (sessionSubagents.isNotEmpty() && (runningSubagents > 0 || state.busy)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.Start
+            ) {
+                Surface(
+                    onClick = { showSubagentDeck = true },
+                    shape = RoundedCornerShape(50),
+                    color = scheme.secondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Memory, null, tint = scheme.onSecondaryContainer, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = if (runningSubagents > 0) "$runningSubagents subagent(s) running · Inspect" else "${sessionSubagents.size} subagent(s) · Inspect",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
         }
@@ -647,6 +798,27 @@ fun ChatScreen(
                     }
 
                     val canSend = input.isNotBlank() || pendingAttachments.isNotEmpty()
+                    if (input.trim().length >= 6 && !state.busy) {
+                        IconButton(
+                            onClick = {
+                                if (!improvingPrompt) {
+                                    onImprovePrompt(input, activeMode) { improved -> input = improved }
+                                }
+                            },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            if (improvingPrompt) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = scheme.primary)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "Improve prompt",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
                     when {
                         state.busy && !canSend -> {
                             FilledTonalIconButton(
@@ -718,6 +890,88 @@ fun ChatScreen(
 
     if (showWebPreview) {
         WebPreviewDialog(onDismiss = { showWebPreview = false })
+    }
+
+    if (showSubagentDeck) {
+        SubagentDeckSheet(
+            subagents = sessionSubagents,
+            onDismiss = { showSubagentDeck = false }
+        )
+    }
+}
+
+@Composable
+private fun FollowUpChipsRow(
+    lastMessage: ChatMessage,
+    activeMode: String,
+    onPick: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val suggestions = remember(lastMessage.id, activeMode, lastMessage.tools.size) {
+        val editedFiles = lastMessage.tools.any {
+            val n = it.name.lowercase()
+            n.contains("edit") || n.contains("write") || n.contains("patch")
+        }
+        val ranTests = lastMessage.tools.any {
+            val s = "${it.title} ${it.rawInput}".lowercase()
+            s.contains("test") || s.contains("cargo") || s.contains("pytest") || s.contains("gradle")
+        }
+        val hadFailedTool = lastMessage.tools.any { it.status == "failed" || it.status == "error" }
+        when {
+            activeMode == "plan" -> listOf(
+                "Implement this plan" to "/code",
+                "Refine edge cases" to "Check edge cases and refine the plan before implementing.",
+                "Summarize steps" to "Summarize the plan into 5 concise steps."
+            )
+            activeMode == "chat" -> listOf(
+                "Explain simpler" to "Explain that more simply and briefly.",
+                "Give example" to "Give a concrete example.",
+                "Switch to Code mode" to "/code"
+            )
+            hadFailedTool -> listOf(
+                "Fix the error" to "Analyze the failure above and fix the root cause.",
+                "Inspect logs" to "Inspect the full error output and relevant files."
+            )
+            editedFiles && !ranTests -> listOf(
+                "Run tests" to "Run tests and verify the changes compile cleanly.",
+                "Review diff" to "/review",
+                "Commit changes" to "Review git status and create a concise commit for these changes."
+            )
+            editedFiles -> listOf(
+                "Review diff" to "/review",
+                "Commit changes" to "Review git status and create a concise commit for these changes.",
+                "Next step" to "What is the next highest-priority step?"
+            )
+            else -> listOf(
+                "Continue" to "Continue with the next step.",
+                "Review changes" to "/review",
+                "Summarize" to "Summarize the key findings briefly."
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        suggestions.forEach { (label, prompt) ->
+            Surface(
+                onClick = { onPick(prompt) },
+                shape = RoundedCornerShape(50),
+                color = scheme.surfaceContainerHigh,
+                border = expressivePanelBorder()
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+        }
     }
 }
 

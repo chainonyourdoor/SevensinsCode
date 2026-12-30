@@ -570,3 +570,19 @@ pub(super) async fn get_env_doctor(State(state): State<AppState>) -> impl IntoRe
         "tools": checks
     }))
 }
+
+#[derive(Deserialize)]
+pub(super) struct ImprovePromptBody {
+    prompt: String,
+    mode: Option<String>,
+}
+
+pub(super) async fn improve_prompt_route(
+    State(state): State<AppState>,
+    Json(body): Json<ImprovePromptBody>,
+) -> impl IntoResponse {
+    match state.engine.improve_prompt(&body.prompt, body.mode.as_deref()).await {
+        Ok(improved) => Json(json!({ "ok": true, "improved": improved })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}

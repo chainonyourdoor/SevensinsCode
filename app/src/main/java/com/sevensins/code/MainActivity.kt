@@ -207,6 +207,7 @@ private fun SevensinsCodeApp(
     val pendingAttachments by vm.pendingAttachments.collectAsState()
     val savedAnswers by vm.savedAnswers.collectAsState()
     val usageStats by vm.usageStats.collectAsState()
+    val improvingPrompt by vm.improvingPrompt.collectAsState()
     val repoMap by vm.repoMap.collectAsState()
     val hooks by vm.hooks.collectAsState()
     val buildTestRunning by vm.buildTestRunning.collectAsState()
@@ -333,8 +334,10 @@ private fun SevensinsCodeApp(
                             chatDensity = prefs.chatDensity,
                             codeFontSizeSp = prefs.codeFontSizeSp,
                             pendingAttachments = pendingAttachments,
+                            improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
                             onConsumeVoiceDraft = onConsumeVoiceDraft,
+                            onImprovePrompt = vm::improvePrompt,
                             onOpenDrawer = {
                                 vm.refreshInspector()
                                 scope.launch { drawerState.open() }
