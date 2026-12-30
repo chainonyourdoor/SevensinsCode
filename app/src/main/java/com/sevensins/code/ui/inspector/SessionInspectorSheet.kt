@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.ContextBreakdownData
 import com.sevensins.code.data.ContextUsage
 import com.sevensins.code.data.EcosystemOverviewData
 import com.sevensins.code.data.EngineContextData
@@ -66,6 +67,7 @@ import com.sevensins.code.ui.theme.LocalStatusColors
 fun SessionInspectorSheet(
     initialTab: Int = 0,
     contextUsage: ContextUsage?,
+    contextBreakdown: ContextBreakdownData,
     sessionContext: EngineContextData,
     activeGoal: GoalSummaryData?,
     checkpoints: List<FileCheckpointData>,
@@ -165,6 +167,21 @@ fun SessionInspectorSheet(
                                         modifier = Modifier.fillMaxWidth().height(6.dp),
                                         color = if (ratio > 0.85f) statusColors.warning else scheme.primary
                                     )
+                                    if (contextBreakdown.slices.isNotEmpty()) {
+                                        val totalTok = contextBreakdown.slices.sumOf { it.tokens }.coerceAtLeast(1L)
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            contextBreakdown.slices.filter { it.tokens > 0L }.forEach { slice ->
+                                                val pct = ((slice.tokens * 100L) / totalTok).toInt()
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(slice.label, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                                    Text("${slice.tokens} tok ($pct%)", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurface)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    contextBreakdown.hints.forEach { hint ->
+                                        Text(hint, style = MaterialTheme.typography.bodySmall, color = statusColors.warning)
+                                    }
                                 }
                             }
                         }

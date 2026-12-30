@@ -141,6 +141,32 @@ data class HookItemData(
     val source: String = ""
 )
 
+data class ContextSliceData(
+    val label: String,
+    val tokens: Long
+)
+
+data class ContextBreakdownData(
+    val used: Long = 0L,
+    val limit: Long = 200_000L,
+    val slices: List<ContextSliceData> = emptyList(),
+    val hints: List<String> = emptyList()
+)
+
+data class EnvToolCheck(
+    val name: String,
+    val description: String,
+    val installed: Boolean,
+    val path: String = ""
+)
+
+data class EnvDoctorData(
+    val container: String = "",
+    val os: String = "",
+    val arch: String = "",
+    val tools: List<EnvToolCheck> = emptyList()
+)
+
 data class UserPrefs(
     val selectedContainer: String = "",
     val androidStorageMode: AndroidStorageMode = AndroidStorageMode.READ_ONLY,

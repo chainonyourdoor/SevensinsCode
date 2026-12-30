@@ -121,6 +121,7 @@ fun ChatScreen(
     onOpenInspector: () -> Unit,
     onOpenRewind: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenFilePath: (String) -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenBuildTest: () -> Unit,
     onOpenStats: () -> Unit,
@@ -461,6 +462,7 @@ fun ChatScreen(
                 ChatMessageEntry(
                     msg = msg,
                     codeFontSizeSp = codeFontSizeSp,
+                    onOpenFilePath = onOpenFilePath,
                     onSaveAnswer = onSaveAnswer,
                     onSpeakText = onSpeakText,
                     onQuote = { snippet ->
@@ -717,7 +719,7 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
     }
     val activeTool = lastMessage?.tools?.lastOrNull { it.status == "in_progress" || it.status == "running" }
     val statusText = when {
-        activeTool != null -> "Running ${activeTool.title.ifBlank { activeTool.name }}…"
+        activeTool != null -> AgentActivityFormatter.present(activeTool).activeTitle
         lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> "Responding…"
         lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> "Thinking…"
         else -> "Working…"
@@ -758,6 +760,7 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
 private fun ChatMessageEntry(
     msg: ChatMessage,
     codeFontSizeSp: Float,
+    onOpenFilePath: (String) -> Unit,
     onSaveAnswer: (String) -> Unit,
     onSpeakText: (String) -> Unit,
     onQuote: (String) -> Unit
@@ -795,7 +798,7 @@ private fun ChatMessageEntry(
                     PlanChecklistCard(msg.plan)
                 }
                 if (msg.tools.isNotEmpty()) {
-                    ToolExecutionTimeline(msg.tools)
+                    ToolExecutionTimeline(msg.tools, onOpenFile = onOpenFilePath)
                 }
                 if (msg.text.isNotBlank()) {
                     MarkdownTextBlock(msg.text, codeFontSizeSp = codeFontSizeSp)

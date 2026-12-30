@@ -8,6 +8,7 @@ import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.ConnectionManager
+import com.sevensins.code.data.ContextBreakdownData
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DaemonClient
 import com.sevensins.code.data.DeviceBridgeStatusData
@@ -17,6 +18,7 @@ import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
 import com.sevensins.code.data.EngineContextData
 import com.sevensins.code.data.EngineUiState
+import com.sevensins.code.data.EnvDoctorData
 import com.sevensins.code.data.FileCheckpointData
 import com.sevensins.code.data.FilePreviewData
 import com.sevensins.code.data.GitDiffData
@@ -158,6 +160,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _buildTestResult = MutableStateFlow<WorkspaceExecResult?>(null)
     val buildTestResult: StateFlow<WorkspaceExecResult?> = _buildTestResult.asStateFlow()
+
+    private val _contextBreakdown = MutableStateFlow(ContextBreakdownData())
+    val contextBreakdown: StateFlow<ContextBreakdownData> = _contextBreakdown.asStateFlow()
+
+    private val _envDoctor = MutableStateFlow(EnvDoctorData())
+    val envDoctor: StateFlow<EnvDoctorData> = _envDoctor.asStateFlow()
 
     private var terminalPollJob: Job? = null
 
@@ -332,6 +340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cwd = engineState.value.cwd.ifBlank { null }
             daemonClient.getRepoMap(cwd).onSuccess { _repoMap.value = it }
             daemonClient.getHooks(cwd).onSuccess { _hooks.value = it }
+            daemonClient.getEnvDoctor().onSuccess { _envDoctor.value = it }
         }
     }
 
@@ -527,6 +536,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             daemonClient.listCheckpoints(sid).onSuccess { _checkpoints.value = it }
             daemonClient.getGitStatus(cwd).onSuccess { _gitStatus.value = it }
             daemonClient.getEcosystemOverview().onSuccess { _ecosystem.value = it }
+            daemonClient.getContextBreakdown(sid).onSuccess { _contextBreakdown.value = it }
         }
     }
 
@@ -766,6 +776,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cwd = engineState.value.cwd.ifBlank { null }
             daemonClient.getRepoMap(cwd).onSuccess { _repoMap.value = it }
             daemonClient.getHooks(cwd).onSuccess { _hooks.value = it }
+            daemonClient.getEnvDoctor().onSuccess { _envDoctor.value = it }
         }
     }
 

@@ -206,6 +206,8 @@ private fun SevensinsCodeApp(
     val hooks by vm.hooks.collectAsState()
     val buildTestRunning by vm.buildTestRunning.collectAsState()
     val buildTestResult by vm.buildTestResult.collectAsState()
+    val contextBreakdown by vm.contextBreakdown.collectAsState()
+    val envDoctor by vm.envDoctor.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -335,6 +337,10 @@ private fun SevensinsCodeApp(
                                 showInspector = true
                             },
                             onOpenFiles = { vm.navigateTo(AppScreen.FILES) },
+                            onOpenFilePath = { path ->
+                                vm.navigateTo(AppScreen.FILES)
+                                vm.openFile(path)
+                            },
                             onOpenTerminal = { vm.navigateTo(AppScreen.TERMINAL) },
                             onOpenBuildTest = { vm.navigateTo(AppScreen.BUILD_TEST) },
                             onOpenStats = { vm.navigateTo(AppScreen.STATS) },
@@ -366,6 +372,7 @@ private fun SevensinsCodeApp(
                         SessionInspectorSheet(
                             initialTab = inspectorTab,
                             contextUsage = engineState.contextUsage,
+                            contextBreakdown = contextBreakdown,
                             sessionContext = sessionContext,
                             activeGoal = engineState.activeGoal,
                             checkpoints = checkpoints,
@@ -456,6 +463,7 @@ private fun SevensinsCodeApp(
                         requestLog = requestLog,
                         deviceBridge = deviceBridge,
                         droidspacesStatus = droidspacesStatus,
+                        envDoctor = envDoctor,
                         storageMode = prefs.androidStorageMode,
                         themeMode = prefs.themeMode,
                         dynamicColor = prefs.dynamicColor,

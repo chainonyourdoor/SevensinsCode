@@ -78,6 +78,7 @@ import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DeviceBridgeStatusData
 import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
+import com.sevensins.code.data.EnvDoctorData
 import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderTestResult
@@ -139,6 +140,7 @@ fun SettingsScreen(
     requestLog: List<RequestLogItemData>,
     deviceBridge: DeviceBridgeStatusData,
     droidspacesStatus: DroidspacesStatus,
+    envDoctor: EnvDoctorData,
     storageMode: AndroidStorageMode,
     themeMode: ThemeMode,
     dynamicColor: Boolean,
@@ -487,6 +489,35 @@ fun SettingsScreen(
                                     OutlinedButton(onClick = { onStopContainer(c.name) }, shape = CircleShape) { Text("Stop", color = scheme.error) }
                                 } else {
                                     OutlinedButton(onClick = { onStartContainer(c.name) }, shape = CircleShape) { Text("Start") }
+                                }
+                            }
+                        }
+                    }
+                    if (envDoctor.tools.isNotEmpty()) {
+                        ExpressiveSectionLabel("Linux Environment Doctor")
+                        ExpressiveCard {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "${envDoctor.os.ifBlank { "Linux" }} · ${envDoctor.arch}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 11.5.sp,
+                                    color = scheme.primary
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    envDoctor.tools.forEach { t ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (t.installed) statusColors.success.copy(alpha = 0.16f) else scheme.errorContainer
+                                        ) {
+                                            Text(
+                                                text = if (t.installed) "${t.name} ✓" else "${t.name} ✕",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 11.sp,
+                                                color = if (t.installed) statusColors.success else scheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

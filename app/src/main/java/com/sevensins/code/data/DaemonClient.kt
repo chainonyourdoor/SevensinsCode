@@ -921,6 +921,53 @@ class DaemonClient(
         }
     }
 
+    suspend fun getContextBreakdown(sessionId: String? = null): Result<ContextBreakdownData> {
+        val q = if (!sessionId.isNullOrBlank()) "?session_id=${enc(sessionId)}" else ""
+        return apiRequest("GET", "/api/engine/context-breakdown$q").map { o ->
+            val slicesArr = o.optJSONArray("slices")
+            val slices = buildList {
+                if (slicesArr != null) {
+                    for (i in 0 until slicesArr.length()) {
+                        val s = slicesArr.optJSONObject(i) ?: continue
+                        add(ContextSliceData(label = s.optString("label", ""), tokens = s.optLong("tokens", 0L)))
+                    }
+                }
+            }
+            ContextBreakdownData(
+                used = o.optLong("used", 0L),
+                limit = o.optLong("limit", 200_000L),
+                slices = slices,
+                hints = parseStringArray(o.optJSONArray("hints"))
+            )
+        }
+    }
+
+    suspend fun getEnvDoctor(): Result<EnvDoctorData> =
+        apiRequest("GET", "/api/engine/env-doctor").map { o ->
+            val arr = o.optJSONArray("tools")
+            val tools = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val t = arr.optJSONObject(i) ?: continue
+                        add(
+                            EnvToolCheck(
+                                name = t.optString("name", ""),
+                                description = t.optString("description", ""),
+                                installed = t.optBoolean("installed", false),
+                                path = t.optString("path", "")
+                            )
+                        )
+                    }
+                }
+            }
+            EnvDoctorData(
+                container = o.optString("container", ""),
+                os = o.optString("os", ""),
+                arch = o.optString("arch", ""),
+                tools = tools
+            )
+        }
+
     suspend fun execWorkspaceCommand(cwd: String?, command: String, timeoutSecs: Long = 180L): Result<WorkspaceExecResult> {
         val body = JSONObject().put("command", command).put("timeout_secs", timeoutSecs)
         if (!cwd.isNullOrBlank()) body.put("cwd", cwd)

@@ -54,6 +54,8 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -63,11 +65,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -136,6 +141,15 @@ fun ThinkingAccordionCard(
     if (thought.isBlank()) return
     val scheme = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(streaming) {
+        if (streaming) {
+            while (true) {
+                delay(1000)
+                elapsedSec++
+            }
+        }
+    }
     val wordCount = remember(thought) { thought.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -155,8 +169,14 @@ fun ThinkingAccordionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val label = when {
+                streaming && elapsedSec > 0 -> "Thinking… ${elapsedSec}s · $wordCount words"
+                streaming -> "Thinking… $wordCount words"
+                elapsedSec > 0 -> "Thought for ${elapsedSec}s · $wordCount words"
+                else -> "Thought · $wordCount words"
+            }
             Text(
-                text = if (streaming) "Thinking…" else "Thought · $wordCount words",
+                text = label,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (streaming) scheme.primary else scheme.onSurfaceVariant
             )
@@ -199,33 +219,99 @@ fun ThinkingAccordionCard(
 }
 
 /**
- * Inline agent activity transcript (no heavy cards): breathing icon while running,
- * muted monospace detail, count badge, and vertical guide rail on expand.
+ * Grouped agent activity feed: consecutive read-only explore calls automatically fold
+ * into one ExploreGroupRow ("Read 3 files, searched 2 times"), edits render as live code
+ * diff cards, and test commands track VerificationEvidence (PASS / FAIL / STALE).
  */
 @Composable
-fun ToolExecutionTimeline(tools: List<ToolCallState>) {
+fun ToolExecutionTimeline(
+    tools: List<ToolCallState>,
+    onOpenFile: ((String) -> Unit)? = null
+) {
     if (tools.isEmpty()) return
-    val shouldCollapseBatch = tools.size > 4 && tools.none { it.status == "in_progress" || it.status == "running" }
-    var batchExpanded by remember(tools.size) { mutableStateOf(!shouldCollapseBatch) }
+    val slots = remember(tools) { AgentActivityFormatter.groupTools(tools) }
+    val evidence = remember(tools) { AgentActivityFormatter.collectVerificationEvidence(tools) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        if (shouldCollapseBatch) {
-            val failedCount = tools.count { it.status == "failed" || it.status == "error" }
-            InlineActivityRow(
-                icon = Icons.Rounded.Build,
-                title = "${tools.size} steps" + if (failedCount > 0) " · $failedCount failed" else "",
-                detail = tools.lastOrNull()?.title,
-                detailMono = true,
-                count = tools.size,
-                running = false,
-                failed = failedCount > 0,
-                expanded = batchExpanded,
-                onToggle = { batchExpanded = !batchExpanded }
-            ) {
-                tools.forEach { ToolCallInlineItem(it) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        slots.forEach { slot ->
+            when (slot) {
+                is ToolTimelineSlot.ExploreGroup -> ExploreGroupInlineRow(slot, onOpenFile)
+                is ToolTimelineSlot.Single -> ToolCallInlineItem(slot.tool, onOpenFile)
             }
-        } else {
-            tools.forEach { ToolCallInlineItem(it) }
+        }
+        if (evidence.isNotEmpty()) {
+            VerificationEvidenceStrip(evidence)
+        }
+    }
+}
+
+@Composable
+private fun ExploreGroupInlineRow(
+    group: ToolTimelineSlot.ExploreGroup,
+    onOpenFile: ((String) -> Unit)?
+) {
+    var expanded by remember(group.key) { mutableStateOf(false) }
+    val activeTool = group.tools.lastOrNull { it.status == "in_progress" || it.status == "running" }
+    val isRunning = activeTool != null
+    val failedCount = group.tools.count { it.status == "failed" || it.status == "error" }
+    val summary = remember(group.tools) { AgentActivityFormatter.exploreSummary(group.tools) }
+    val focusTitle = if (activeTool != null) AgentActivityFormatter.present(activeTool).activeTitle else summary
+    val detail = buildList {
+        if (isRunning) add(summary)
+        if (failedCount > 0) add("$failedCount failed")
+    }.joinToString(" · ").ifBlank { null }
+
+    InlineActivityRow(
+        icon = if (isRunning) toolIconFor(activeTool!!.name, activeTool.kind) else Icons.Rounded.TravelExplore,
+        title = focusTitle,
+        detail = detail,
+        count = group.tools.size,
+        running = isRunning,
+        failed = failedCount == group.tools.size,
+        expanded = expanded,
+        onToggle = { expanded = !expanded }
+    ) {
+        group.tools.forEach { ToolCallInlineItem(it, onOpenFile) }
+    }
+}
+
+@Composable
+private fun VerificationEvidenceStrip(checks: List<VerificationSummary>) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        checks.forEach { check ->
+            val (badgeText, fg, bg) = when (check.status) {
+                VerifyCheckStatus.PASSED -> Triple("VERIFIED", statusColors.success, statusColors.success.copy(alpha = 0.14f))
+                VerifyCheckStatus.FAILED -> Triple("FAILED", scheme.error, scheme.errorContainer)
+                VerifyCheckStatus.STALE -> Triple("STALE", statusColors.warning, statusColors.warning.copy(alpha = 0.16f))
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = scheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Verified, null, tint = fg, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = check.command,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatusBadge(badgeText, fg, bg)
+                }
+            }
         }
     }
 }
@@ -356,17 +442,19 @@ private fun InlineActivityRow(
 }
 
 @Composable
-private fun ToolCallInlineItem(tool: ToolCallState) {
+private fun ToolCallInlineItem(
+    tool: ToolCallState,
+    onOpenFile: ((String) -> Unit)? = null
+) {
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
+    val pres = remember(tool) { AgentActivityFormatter.present(tool) }
     val diffStats = remember(tool.rawOutput) { computeDiffStats(tool.rawOutput) }
     val isDiff = diffStats.hasDiff
     val isRunning = tool.status == "in_progress" || tool.status == "running"
     val isFailed = tool.status == "failed" || tool.status == "error"
-    val isVerify = remember(tool.name, tool.title, tool.rawInput) {
-        val hay = "${tool.name} ${tool.title} ${tool.rawInput}".lowercase()
-        hay.contains("test") || hay.contains("build") || hay.contains("check") || hay.contains("cargo") || hay.contains("gradle")
-    }
+    val isVerify = pres.kind == ToolActivityKind.VERIFY
+    val isEdit = pres.kind == ToolActivityKind.EDIT
     var expanded by remember(tool.toolCallId) {
         mutableStateOf(isDiff || isFailed)
     }
@@ -375,9 +463,9 @@ private fun ToolCallInlineItem(tool: ToolCallState) {
 
     InlineActivityRow(
         icon = toolIconFor(tool.name, tool.kind),
-        title = tool.title.ifBlank { tool.name },
-        detail = if (tool.title != tool.name) tool.name else null,
-        detailMono = true,
+        title = if (isRunning) pres.activeTitle else pres.title,
+        detail = pres.detail,
+        detailMono = pres.kind == ToolActivityKind.COMMAND || pres.kind == ToolActivityKind.EDIT || pres.kind == ToolActivityKind.READ,
         running = isRunning,
         failed = isFailed,
         expanded = expanded,
@@ -391,6 +479,19 @@ private fun ToolCallInlineItem(tool: ToolCallState) {
                     color = if (isFailed) scheme.error else statusColors.success,
                     bg = if (isFailed) scheme.errorContainer else statusColors.success.copy(alpha = 0.16f)
                 )
+            } else if (isEdit && pres.filePath != null && onOpenFile != null && !isRunning) {
+                Surface(
+                    onClick = { onOpenFile(pres.filePath) },
+                    shape = RoundedCornerShape(50),
+                    color = scheme.primaryContainer
+                ) {
+                    Text(
+                        text = "Open",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
     ) {

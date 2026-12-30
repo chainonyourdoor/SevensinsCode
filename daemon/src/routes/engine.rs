@@ -428,3 +428,145 @@ pub(super) async fn get_device_bridge_status(State(state): State<AppState>) -> i
     let count = state.engine.device_bridge.connected_count();
     Json(json!({ "ok": true, "connected": count > 0, "connected_clients": count }))
 }
+
+pub(super) async fn get_context_breakdown(
+    State(state): State<AppState>,
+    Query(q): Query<SessionFilterQuery>,
+) -> impl IntoResponse {
+    let snap = state.engine.build_snapshot().await;
+    let sid = q
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| snap.session_id.clone());
+
+    let mut user_chars = 0usize;
+    let mut assistant_chars = 0usize;
+    let mut thought_chars = 0usize;
+    let mut tool_input_chars = 0usize;
+    let mut tool_output_chars = 0usize;
+    let mut largest_tools: Vec<(String, usize)> = Vec::new();
+
+    if let Some(ref session_id) = sid {
+        if let Ok(msgs) = state.engine.db.load_messages(session_id) {
+            for m in msgs {
+                match m.role.as_str() {
+                    "user" => user_chars += m.text.len(),
+                    _ => {
+                        assistant_chars += m.text.len();
+                        thought_chars += m.thought.len();
+                        for t in m.tools {
+                            tool_input_chars += t.raw_input.len();
+                            tool_output_chars += t.raw_output.len();
+                            if t.raw_output.len() >= 800 {
+                                largest_tools.push((t.title.if_empty_or(&t.name), t.raw_output.len() / 4));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    largest_tools.sort_by(|a, b| b.1.cmp(&a.1));
+    largest_tools.truncate(5);
+
+    let ctx_ctx = state.engine.get_session_context(sid.as_deref()).await.ok();
+    let pinned_chars = ctx_ctx
+        .as_ref()
+        .and_then(|v| v.get("pinned_instructions").and_then(|s| s.as_str()))
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let summary_chars = ctx_ctx
+        .as_ref()
+        .and_then(|v| v.get("summary").and_then(|s| s.as_str()))
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let system_base_tokens = 1400usize;
+    let instructions_tokens = (pinned_chars + summary_chars) / 4;
+    let user_tokens = user_chars / 4;
+    let assistant_tokens = (assistant_chars + thought_chars) / 4;
+    let tool_tokens = (tool_input_chars + tool_output_chars) / 4;
+    let total_est = system_base_tokens + instructions_tokens + user_tokens + assistant_tokens + tool_tokens;
+    let limit = snap.context_usage.as_ref().map(|c| c.size as usize).unwrap_or(200_000);
+
+    let mut hints: Vec<String> = Vec::new();
+    if limit > 0 && total_est * 100 >= limit * 80 {
+        hints.push("Context is above 80% — run /compact to reclaim space.".to_string());
+    }
+    if tool_tokens >= 1500 && total_est > 0 && tool_tokens * 100 >= total_est * 35 {
+        hints.push("Tool outputs use over 35% of context — /compact will trim old command outputs.".to_string());
+    }
+
+    Json(json!({
+        "ok": true,
+        "used": snap.context_usage.as_ref().map(|c| c.used).unwrap_or(total_est as u64),
+        "limit": limit,
+        "slices": [
+            { "label": "System & Tools", "tokens": system_base_tokens },
+            { "label": "Pinned & Summary", "tokens": instructions_tokens },
+            { "label": "User Messages", "tokens": user_tokens },
+            { "label": "Assistant & Thinking", "tokens": assistant_tokens },
+            { "label": "Tool Results", "tokens": tool_tokens }
+        ],
+        "largest_tools": largest_tools.into_iter().map(|(name, tokens)| json!({ "name": name, "tokens": tokens })).collect::<Vec<_>>(),
+        "hints": hints
+    }))
+}
+
+trait StrFallback {
+    fn if_empty_or(&self, fallback: &str) -> String;
+}
+
+impl StrFallback for String {
+    fn if_empty_or(&self, fallback: &str) -> String {
+        if self.trim().is_empty() { fallback.to_string() } else { self.clone() }
+    }
+}
+
+pub(super) async fn get_env_doctor(State(state): State<AppState>) -> impl IntoResponse {
+    let tools = [
+        ("git", "Version control"),
+        ("rg", "Fast code search (ripgrep)"),
+        ("fd", "Fast file finder"),
+        ("jq", "JSON processor"),
+        ("curl", "HTTP client"),
+        ("python3", "Python runtime"),
+        ("node", "Node.js runtime"),
+        ("npm", "Node package manager"),
+        ("cargo", "Rust toolchain"),
+        ("sqlite3", "SQLite CLI"),
+    ];
+    let mut checks = Vec::new();
+    for (bin, desc) in tools {
+        let out = std::process::Command::new("sh")
+            .args(["-lc", &format!("command -v {bin} 2>/dev/null || true")])
+            .output();
+        let path = out
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        checks.push(json!({
+            "name": bin,
+            "description": desc,
+            "installed": !path.is_empty(),
+            "path": path
+        }));
+    }
+    let os_pretty = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("PRETTY_NAME="))
+                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| "Linux".to_string());
+    Json(json!({
+        "ok": true,
+        "container": state.container_name,
+        "os": os_pretty,
+        "arch": std::env::consts::ARCH,
+        "tools": checks
+    }))
+}
