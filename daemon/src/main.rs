@@ -76,6 +76,7 @@ async fn main() {
         container_name,
         bind_addr: bind.clone(),
         instance_id,
+        tool_jobs: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
 
     let app = build_router(state, token);

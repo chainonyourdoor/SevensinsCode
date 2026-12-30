@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,15 +28,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
@@ -46,9 +51,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -82,6 +90,8 @@ import com.sevensins.code.data.DeviceBridgeStatusData
 import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
 import com.sevensins.code.data.EnvDoctorData
+import com.sevensins.code.data.EnvToolCheck
+import com.sevensins.code.data.EnvToolJobData
 import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderTestResult
@@ -96,6 +106,7 @@ import com.sevensins.code.ui.theme.BadgeTone
 import com.sevensins.code.ui.theme.ExpressiveCard
 import com.sevensins.code.ui.theme.ExpressiveNavRow
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.ExpressiveSwitchRow
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
@@ -123,7 +134,8 @@ enum class SettingsPage(
     APPEARANCE("Appearance", "Theme mode, Material You, palette, density & code size", "Look & Feel", Icons.Rounded.Palette, "theme dark light amoled dynamic color wallpaper palette density font"),
     PRIVACY("Privacy & Security", "Hide app preview in Android Recents (FLAG_SECURE)", "Device & Privacy", Icons.Rounded.Lock, "privacy security flag secure screenshot recents"),
     BACKUP("Backup & Export", "Export or restore local settings & saved answers JSON", "Device & Privacy", Icons.Rounded.Backup, "backup export import json transfer restore"),
-    CONTAINER("Droidspaces Linux", "Switch, start, stop containers & Android storage mount", "Linux Engine & Device", Icons.Rounded.Dns, "droidspaces container linux storage mount port root"),
+    CONTAINER("Container Setup", "Active container, storage mount, start & stop containers", "Linux Engine & Device", Icons.Rounded.Dns, "droidspaces container setup linux storage mount port root"),
+    LINUX_TOOLS("Linux Tools", "Install, update & manage Linux environment packages", "Linux Engine & Device", Icons.Rounded.Build, "linux tools packages apt npm doctor git rg fd jq python node cargo sqlite chromium playwright update install"),
     DEBUG("Device Bridge & Debug", "Reverse-RPC status, usage stats & LLM request log", "Linux Engine & Device", Icons.Rounded.BugReport, "debug request log device bridge rpc tokens latency stats")
 }
 
@@ -145,6 +157,8 @@ fun SettingsScreen(
     deviceBridge: DeviceBridgeStatusData,
     droidspacesStatus: DroidspacesStatus,
     envDoctor: EnvDoctorData,
+    envToolJobs: Map<String, EnvToolJobData>,
+    checkingToolUpdates: Boolean,
     configFile: ConfigFileData,
     storageMode: AndroidStorageMode,
     themeMode: ThemeMode,
@@ -153,12 +167,13 @@ fun SettingsScreen(
     chatDensity: ChatDensity,
     codeFontSizeSp: Float,
     hideScreenPreview: Boolean,
-    hapticsEnabled: Boolean,
     ttsAutoSpeak: Boolean,
     ttsSpeechRate: Float,
     autoApprove: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onCheckToolUpdates: () -> Unit,
+    onRunToolAction: (toolId: String, action: String) -> Unit,
     onOpenStats: () -> Unit,
     onLoadConfigFile: (String) -> Unit,
     onSaveConfigFile: (target: String, content: String) -> Unit,
@@ -189,7 +204,6 @@ fun SettingsScreen(
     onSetChatDensity: (ChatDensity) -> Unit,
     onSetCodeFontSize: (Float) -> Unit,
     onSetHideScreenPreview: (Boolean) -> Unit,
-    onSetHapticsEnabled: (Boolean) -> Unit,
     onSetTtsAutoSpeak: (Boolean) -> Unit,
     onSetTtsSpeechRate: (Float) -> Unit,
     onOpenContainerSetup: () -> Unit,
@@ -406,8 +420,7 @@ fun SettingsScreen(
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
-                        ExpressiveSwitchRow(0, 2, "Wallpaper dynamic color", "Use Material You colors from your Android wallpaper (Android 12+)", dynamicColor, onSetDynamicColor)
-                        ExpressiveSwitchRow(1, 2, "Haptic feedback", "Subtle tactile rumble on Termux keys, send, mode switches, and approvals", hapticsEnabled, onSetHapticsEnabled)
+                        ExpressiveSwitchRow(0, 1, "Wallpaper dynamic color", "Use Material You colors from your Android wallpaper (Android 12+)", dynamicColor, onSetDynamicColor)
                     }
                     if (!dynamicColor) {
                         ExpressiveSectionLabel("Color Palette")
@@ -504,35 +517,16 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    if (envDoctor.tools.isNotEmpty()) {
-                        ExpressiveSectionLabel("Linux Environment Doctor")
-                        ExpressiveCard {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    "${envDoctor.os.ifBlank { "Linux" }} · ${envDoctor.arch}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.5.sp,
-                                    color = scheme.primary
-                                )
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    envDoctor.tools.forEach { t ->
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (t.installed) statusColors.success.copy(alpha = 0.16f) else scheme.errorContainer
-                                        ) {
-                                            Text(
-                                                text = if (t.installed) "${t.name} ✓" else "${t.name} ✕",
-                                                fontFamily = JetBrainsMonoFamily,
-                                                fontSize = 11.sp,
-                                                color = if (t.installed) statusColors.success else scheme.onErrorContainer,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                }
+
+                SettingsPage.LINUX_TOOLS -> {
+                    LinuxToolsSettingsPage(
+                        envDoctor = envDoctor,
+                        jobs = envToolJobs,
+                        checkingUpdates = checkingToolUpdates,
+                        onCheckUpdates = onCheckToolUpdates,
+                        onRunAction = onRunToolAction
+                    )
                 }
 
                 SettingsPage.DEBUG -> {
@@ -561,6 +555,298 @@ fun SettingsScreen(
                 null -> Unit
             }
             Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+private sealed interface LinuxToolRow {
+    data class ToolItem(val tool: EnvToolCheck, val job: EnvToolJobData?) : LinuxToolRow
+    data class ProgressItem(val tool: EnvToolCheck, val job: EnvToolJobData) : LinuxToolRow
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LinuxToolsSettingsPage(
+    envDoctor: EnvDoctorData,
+    jobs: Map<String, EnvToolJobData>,
+    checkingUpdates: Boolean,
+    onCheckUpdates: () -> Unit,
+    onRunAction: (toolId: String, action: String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    val installedCount = envDoctor.tools.count { it.installed }
+    val updatesCount = envDoctor.tools.count { it.installed && it.hasUpdate }
+
+    ExpressiveCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "${envDoctor.os.ifBlank { "Linux Container" }} · ${envDoctor.arch.ifBlank { "aarch64" }}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface
+                )
+                Text(
+                    text = "$installedCount / ${envDoctor.tools.size} installed" +
+                        if (updatesCount > 0) " · $updatesCount update(s)" else "",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.5.sp,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(
+                onClick = onCheckUpdates,
+                enabled = !checkingUpdates,
+                shape = CircleShape
+            ) {
+                if (checkingUpdates) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Checking…")
+                } else {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Check updates")
+                }
+            }
+        }
+    }
+
+    if (envDoctor.tools.isEmpty()) {
+        ExpressiveCard {
+            Text(
+                text = "Tap Refresh above to inspect installed Linux tools in this container.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        return
+    }
+
+    val rows = remember(envDoctor.tools, jobs) {
+        buildList {
+            envDoctor.tools.forEach { tool ->
+                val job = jobs[tool.id]
+                add(LinuxToolRow.ToolItem(tool, job))
+                if (job != null && (job.status == "running" || job.status == "error")) {
+                    add(LinuxToolRow.ProgressItem(tool, job))
+                }
+            }
+        }
+    }
+
+    ExpressiveSectionLabel("Environment Packages")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        rows.forEachIndexed { idx, row ->
+            when (row) {
+                is LinuxToolRow.ToolItem -> {
+                    val tool = row.tool
+                    val isBusy = row.job?.status == "running"
+                    ExpressiveSegment(index = idx, count = rows.size) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = tool.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface
+                                )
+                                if (tool.recommended) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = scheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = "Recommended",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    text = tool.pkgManager,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.5.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+
+                            Text(
+                                text = tool.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+
+                            if (tool.installed && tool.installedVersion.isNotBlank()) {
+                                val verText = if (tool.hasUpdate && tool.candidateVersion.isNotBlank()) {
+                                    "v${tool.installedVersion} → v${tool.candidateVersion}"
+                                } else {
+                                    "v${tool.installedVersion}"
+                                }
+                                Text(
+                                    text = verText,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 11.sp,
+                                    color = if (tool.hasUpdate) scheme.primary else scheme.onSurfaceVariant
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!tool.installed) {
+                                    FilledTonalButton(
+                                        onClick = { onRunAction(tool.id, "install") },
+                                        enabled = !isBusy,
+                                        shape = CircleShape
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(if (isBusy) "Installing…" else "Install")
+                                    }
+                                } else {
+                                    if (tool.hasUpdate) {
+                                        Button(
+                                            onClick = { onRunAction(tool.id, "update") },
+                                            enabled = !isBusy,
+                                            shape = CircleShape
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(if (isBusy) "Updating…" else "Update")
+                                        }
+                                    } else {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = statusColors.success.copy(alpha = 0.16f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = statusColors.success,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = "Latest",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = statusColors.success
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Surface(
+                                        onClick = { if (!isBusy) onRunAction(tool.id, "uninstall") },
+                                        shape = CircleShape,
+                                        color = scheme.surfaceContainerHigh
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "Uninstall",
+                                                tint = scheme.error,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Uninstall",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = scheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is LinuxToolRow.ProgressItem -> {
+                    val job = row.job
+                    val isErr = job.status == "error"
+                    ExpressiveSegment(index = idx, count = rows.size) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isErr) scheme.errorContainer.copy(alpha = 0.45f) else scheme.surfaceContainerHigh)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isErr) {
+                                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = scheme.error, modifier = Modifier.size(16.dp))
+                                } else {
+                                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = scheme.primary)
+                                }
+                                Text(
+                                    text = "${job.action.replaceFirstChar { it.uppercase() }} ${row.tool.name} · ${job.phase}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isErr) scheme.error else scheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!isErr) {
+                                    Text(
+                                        text = "${(job.progress * 100).toInt()}%",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        color = scheme.primary
+                                    )
+                                }
+                            }
+                            if (!isErr) {
+                                if (job.progress <= 0.1f) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { job.progress },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            val tailLines = job.log.lines().filter { it.isNotBlank() }.takeLast(4).joinToString("\n")
+                            if (tailLines.isNotBlank()) {
+                                Text(
+                                    text = tailLines,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

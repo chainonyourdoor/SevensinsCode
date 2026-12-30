@@ -20,6 +20,7 @@ import com.sevensins.code.data.EcosystemOverviewData
 import com.sevensins.code.data.EngineContextData
 import com.sevensins.code.data.EngineUiState
 import com.sevensins.code.data.EnvDoctorData
+import com.sevensins.code.data.EnvToolJobData
 import com.sevensins.code.data.FileCheckpointData
 import com.sevensins.code.data.FilePreviewData
 import com.sevensins.code.data.GitCommitItem
@@ -185,6 +186,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _configFile = MutableStateFlow(ConfigFileData())
     val configFile: StateFlow<ConfigFileData> = _configFile.asStateFlow()
 
+    private val _envToolJobs = MutableStateFlow<Map<String, EnvToolJobData>>(emptyMap())
+    val envToolJobs: StateFlow<Map<String, EnvToolJobData>> = _envToolJobs.asStateFlow()
+
+    private val _checkingToolUpdates = MutableStateFlow(false)
+    val checkingToolUpdates: StateFlow<Boolean> = _checkingToolUpdates.asStateFlow()
+
+    private val _terminalInitialCommand = MutableStateFlow<String?>(null)
+    val terminalInitialCommand: StateFlow<String?> = _terminalInitialCommand.asStateFlow()
+
+    private var toolJobsPollJob: Job? = null
+
     private var terminalPollJob: Job? = null
 
     init {
@@ -218,7 +230,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         when (screen) {
             AppScreen.FILES -> loadDir(engineState.value.cwd.ifBlank { null })
-            AppScreen.TERMINAL -> openTerminalScreen()
+            AppScreen.TERMINAL -> Unit
             AppScreen.STATS -> refreshUsageStats()
             AppScreen.BUILD_TEST -> loadDir(engineState.value.cwd.ifBlank { null })
             AppScreen.SETTINGS -> refreshAllSettings()
@@ -278,12 +290,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHideScreenPreview(hide: Boolean) {
         val next = _prefs.value.copy(hideScreenPreview = hide)
-        prefsStore.savePrefs(next)
-        _prefs.value = next
-    }
-
-    fun setHapticsEnabled(enabled: Boolean) {
-        val next = _prefs.value.copy(hapticsEnabled = enabled)
         prefsStore.savePrefs(next)
         _prefs.value = next
     }
@@ -865,20 +871,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSshInTerminal(host: SshHostData) {
-        _activeScreen.value = AppScreen.TERMINAL
+    fun consumeTerminalInitialCommand() {
+        _terminalInitialCommand.value = null
+    }
+
+    fun refreshEnvTools(checkUpdates: Boolean = false) {
         viewModelScope.launch {
-            val idArg = if (host.identityFile.isNotBlank()) " -i '${host.identityFile}'" else ""
-            val remoteCmd = if (host.remotePath.isNotBlank()) " -t 'cd \"${host.remotePath}\" && exec \$SHELL -l'" else ""
-            val sshCmd = "ssh -p ${host.port}$idArg ${host.user}@${host.host}$remoteCmd\n"
-            daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
+            if (checkUpdates) _checkingToolUpdates.value = true
+            daemonClient.getEnvDoctor(checkUpdates)
                 .onSuccess {
-                    _terminalState.value = it
-                    daemonClient.connectTerminalWs { snap -> _terminalState.value = snap }
-                    daemonClient.sendTerminalInput(sshCmd).onSuccess { snap -> _terminalState.value = snap }
+                    _envDoctor.value = it
+                    if (checkUpdates) {
+                        val updCount = it.tools.count { t -> t.hasUpdate }
+                        showToast(if (updCount > 0) "$updCount update(s) available" else "All installed tools are up to date")
+                    }
                 }
-                .onFailure { showToast(it.message ?: "Terminal start failed") }
+                .onFailure {
+                    if (checkUpdates) showToast(it.message ?: "Update check failed")
+                }
+            if (checkUpdates) _checkingToolUpdates.value = false
         }
+    }
+
+    fun runEnvToolAction(toolId: String, action: String) {
+        viewModelScope.launch {
+            daemonClient.runEnvToolAction(toolId, action)
+                .onSuccess { job ->
+                    _envToolJobs.value = _envToolJobs.value + (toolId to job)
+                    startEnvToolJobPolling()
+                }
+                .onFailure { showToast(it.message ?: "Package action failed") }
+        }
+    }
+
+    private fun startEnvToolJobPolling() {
+        if (toolJobsPollJob?.isActive == true) return
+        toolJobsPollJob = viewModelScope.launch {
+            while (true) {
+                delay(450)
+                val jobs = daemonClient.getEnvToolJobs().getOrNull() ?: continue
+                val nextMap = jobs.associateBy { it.toolId }
+                val prevMap = _envToolJobs.value
+                _envToolJobs.value = nextMap
+
+                val justFinished = nextMap.values.any { j ->
+                    j.status != "running" && prevMap[j.toolId]?.status == "running"
+                }
+                if (justFinished) {
+                    daemonClient.getEnvDoctor(false).onSuccess { _envDoctor.value = it }
+                }
+                if (nextMap.values.none { it.status == "running" }) {
+                    break
+                }
+            }
+        }
+    }
+
+    fun openSshInTerminal(host: SshHostData) {
+        val idArg = if (host.identityFile.isNotBlank()) " -i '${host.identityFile}'" else ""
+        val remoteCmd = if (host.remotePath.isNotBlank()) " -t 'cd \"${host.remotePath}\" && exec \$SHELL -l'" else ""
+        _terminalInitialCommand.value = "ssh -p ${host.port}$idArg ${host.user}@${host.host}$remoteCmd\n"
+        _activeScreen.value = AppScreen.TERMINAL
     }
 
     fun refreshGitPanel() {

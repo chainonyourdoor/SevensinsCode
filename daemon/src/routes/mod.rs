@@ -18,8 +18,20 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
+
+#[derive(Clone, serde::Serialize)]
+pub struct ToolJobState {
+    pub tool_id: String,
+    pub action: String,
+    pub status: String, // "running" | "done" | "error"
+    pub phase: String,
+    pub progress: f32,
+    pub log: String,
+    pub error: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -31,6 +43,7 @@ pub struct AppState {
     pub container_name: String,
     pub bind_addr: String,
     pub instance_id: String,
+    pub tool_jobs: Arc<Mutex<HashMap<String, ToolJobState>>>,
 }
 
 pub fn build_router(state: AppState, token: AuthToken) -> Router {
@@ -66,6 +79,8 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/engine/usage", get(engine::get_usage_stats))
         .route("/api/engine/context-breakdown", get(engine::get_context_breakdown))
         .route("/api/engine/env-doctor", get(engine::get_env_doctor))
+        .route("/api/engine/env-tools/action", post(engine::run_env_tool_action))
+        .route("/api/engine/env-tools/jobs", get(engine::get_env_tool_jobs))
         .route("/api/engine/improve-prompt", post(engine::improve_prompt_route))
         .route("/api/engine/config-file", get(engine::get_config_file).put(engine::save_config_file))
         .route("/api/engine/repo-map", get(engine::get_repo_map))

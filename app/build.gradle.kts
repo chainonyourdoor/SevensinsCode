@@ -103,4 +103,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+
+    implementation("com.github.termux.termux-app:terminal-view:0.118.3")
+    implementation("com.github.termux.termux-app:terminal-emulator:0.118.3")
 }

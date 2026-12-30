@@ -198,7 +198,6 @@ private fun SevensinsCodeApp(
     val ecosystem by vm.ecosystem.collectAsState()
     val dirListing by vm.dirListing.collectAsState()
     val openedFile by vm.openedFile.collectAsState()
-    val terminalState by vm.terminalState.collectAsState()
     val telegramConfig by vm.telegramConfig.collectAsState()
     val searchConfig by vm.searchConfig.collectAsState()
     val automations by vm.automations.collectAsState()
@@ -215,6 +214,9 @@ private fun SevensinsCodeApp(
     val buildTestResult by vm.buildTestResult.collectAsState()
     val contextBreakdown by vm.contextBreakdown.collectAsState()
     val envDoctor by vm.envDoctor.collectAsState()
+    val envToolJobs by vm.envToolJobs.collectAsState()
+    val checkingToolUpdates by vm.checkingToolUpdates.collectAsState()
+    val terminalInitialCommand by vm.terminalInitialCommand.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -334,7 +336,6 @@ private fun SevensinsCodeApp(
                             containerName = droidspacesStatus.selectedContainer,
                             chatDensity = prefs.chatDensity,
                             codeFontSizeSp = prefs.codeFontSizeSp,
-                            hapticsEnabled = prefs.hapticsEnabled,
                             pendingAttachments = pendingAttachments,
                             improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
@@ -473,13 +474,11 @@ private fun SevensinsCodeApp(
 
                 AppScreen.TERMINAL -> {
                     TerminalScreen(
-                        snapshot = terminalState,
-                        hapticsEnabled = prefs.hapticsEnabled,
-                        onBack = { vm.navigateTo(AppScreen.CHAT) },
-                        onSendInput = vm::sendTerminalInput,
-                        onResize = vm::resizeTerminal,
-                        onRestart = vm::restartTerminal,
-                        onStop = vm::stopTerminal
+                        containerName = droidspacesStatus.selectedContainer,
+                        cwd = engineState.cwd,
+                        initialCommand = terminalInitialCommand,
+                        onConsumeInitialCommand = vm::consumeTerminalInitialCommand,
+                        onBack = { vm.navigateTo(AppScreen.CHAT) }
                     )
                 }
 
@@ -524,6 +523,8 @@ private fun SevensinsCodeApp(
                         deviceBridge = deviceBridge,
                         droidspacesStatus = droidspacesStatus,
                         envDoctor = envDoctor,
+                        envToolJobs = envToolJobs,
+                        checkingToolUpdates = checkingToolUpdates,
                         configFile = configFile,
                         storageMode = prefs.androidStorageMode,
                         themeMode = prefs.themeMode,
@@ -532,7 +533,6 @@ private fun SevensinsCodeApp(
                         chatDensity = prefs.chatDensity,
                         codeFontSizeSp = prefs.codeFontSizeSp,
                         hideScreenPreview = prefs.hideScreenPreview,
-                        hapticsEnabled = prefs.hapticsEnabled,
                         ttsAutoSpeak = prefs.ttsAutoSpeak,
                         ttsSpeechRate = prefs.ttsSpeechRate,
                         autoApprove = engineState.autoApprove,
@@ -542,6 +542,8 @@ private fun SevensinsCodeApp(
                             vm.refreshInspector()
                             vm.refreshCodeIntelligence()
                         },
+                        onCheckToolUpdates = { vm.refreshEnvTools(checkUpdates = true) },
+                        onRunToolAction = vm::runEnvToolAction,
                         onOpenStats = { vm.navigateTo(AppScreen.STATS) },
                         onLoadConfigFile = vm::loadConfigFile,
                         onSaveConfigFile = vm::saveConfigFile,
@@ -572,7 +574,6 @@ private fun SevensinsCodeApp(
                         onSetChatDensity = vm::setChatDensity,
                         onSetCodeFontSize = vm::setCodeFontSize,
                         onSetHideScreenPreview = vm::setHideScreenPreview,
-                        onSetHapticsEnabled = vm::setHapticsEnabled,
                         onSetTtsAutoSpeak = vm::setTtsAutoSpeak,
                         onSetTtsSpeechRate = vm::setTtsSpeechRate,
                         onOpenContainerSetup = { vm.navigateTo(AppScreen.SETUP) },

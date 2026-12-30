@@ -999,19 +999,28 @@ class DaemonClient(
         }
     }
 
-    suspend fun getEnvDoctor(): Result<EnvDoctorData> =
-        apiRequest("GET", "/api/engine/env-doctor").map { o ->
+    suspend fun getEnvDoctor(checkUpdates: Boolean = false): Result<EnvDoctorData> {
+        val q = if (checkUpdates) "?check_updates=true" else ""
+        return apiRequest("GET", "/api/engine/env-doctor$q").map { o ->
             val arr = o.optJSONArray("tools")
             val tools = buildList {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val t = arr.optJSONObject(i) ?: continue
+                        val name = t.optString("name", "")
                         add(
                             EnvToolCheck(
-                                name = t.optString("name", ""),
+                                id = t.optString("id", name),
+                                name = name,
                                 description = t.optString("description", ""),
+                                pkgManager = t.optString("pkg_manager", "apt"),
+                                packageName = t.optString("package_name", name),
+                                recommended = t.optBoolean("recommended", false),
                                 installed = t.optBoolean("installed", false),
-                                path = t.optString("path", "")
+                                path = t.optString("path", ""),
+                                installedVersion = t.optString("installed_version", ""),
+                                candidateVersion = t.optString("candidate_version", ""),
+                                hasUpdate = t.optBoolean("has_update", false)
                             )
                         )
                     }
@@ -1021,9 +1030,39 @@ class DaemonClient(
                 container = o.optString("container", ""),
                 os = o.optString("os", ""),
                 arch = o.optString("arch", ""),
+                checkedUpdates = o.optBoolean("checked_updates", checkUpdates),
                 tools = tools
             )
         }
+    }
+
+    suspend fun runEnvToolAction(toolId: String, action: String): Result<EnvToolJobData> =
+        apiRequest(
+            "POST",
+            "/api/engine/env-tools/action",
+            JSONObject().put("tool_id", toolId).put("action", action)
+        ).map { o -> parseToolJob(o.optJSONObject("job") ?: JSONObject()) }
+
+    suspend fun getEnvToolJobs(): Result<List<EnvToolJobData>> =
+        apiRequest("GET", "/api/engine/env-tools/jobs").map { o ->
+            val arr = o.optJSONArray("jobs") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val j = arr.optJSONObject(i) ?: continue
+                    add(parseToolJob(j))
+                }
+            }
+        }
+
+    private fun parseToolJob(o: JSONObject): EnvToolJobData = EnvToolJobData(
+        toolId = o.optString("tool_id", ""),
+        action = o.optString("action", ""),
+        status = o.optString("status", ""),
+        phase = o.optString("phase", ""),
+        progress = o.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
+        log = o.optString("log", ""),
+        error = o.optNullableString("error")
+    )
 
     suspend fun improvePrompt(prompt: String, mode: String): Result<String> =
         apiRequest(

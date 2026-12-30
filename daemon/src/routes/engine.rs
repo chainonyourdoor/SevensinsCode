@@ -525,52 +525,366 @@ impl StrFallback for String {
     }
 }
 
-pub(super) async fn get_env_doctor(State(state): State<AppState>) -> impl IntoResponse {
-    let tools = [
-        ("git", "Version control"),
-        ("rg", "Fast code search (ripgrep)"),
-        ("fd", "Fast file finder"),
-        ("jq", "JSON processor"),
-        ("curl", "HTTP client"),
-        ("python3", "Python runtime"),
-        ("node", "Node.js runtime"),
-        ("npm", "Node package manager"),
-        ("cargo", "Rust toolchain"),
-        ("sqlite3", "SQLite CLI"),
-        ("chromium", "Headless browser (DOM & screenshots)"),
-        ("playwright", "Playwright browser automation"),
-    ];
-    let mut checks = Vec::new();
-    for (bin, desc) in tools {
-        let out = std::process::Command::new("sh")
-            .args(["-lc", &format!("command -v {bin} 2>/dev/null || true")])
-            .output();
-        let path = out
+struct LinuxToolSpec {
+    id: &'static str,
+    bin: &'static str,
+    alt_bin: Option<&'static str>,
+    display_name: &'static str,
+    description: &'static str,
+    pkg_manager: &'static str, // "apt" | "npm"
+    package_name: &'static str,
+    alt_package: Option<&'static str>,
+    recommended: bool,
+}
+
+const LINUX_TOOLS_CATALOG: &[LinuxToolSpec] = &[
+    LinuxToolSpec { id: "git", bin: "git", alt_bin: None, display_name: "git", description: "Version control & repo sync", pkg_manager: "apt", package_name: "git", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "rg", bin: "rg", alt_bin: None, display_name: "ripgrep (rg)", description: "Ultra-fast codebase text search", pkg_manager: "apt", package_name: "ripgrep", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "fd", bin: "fd", alt_bin: Some("fdfind"), display_name: "fd", description: "Fast project file finder", pkg_manager: "apt", package_name: "fd-find", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "jq", bin: "jq", alt_bin: None, display_name: "jq", description: "JSON processor for scripts & APIs", pkg_manager: "apt", package_name: "jq", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "curl", bin: "curl", alt_bin: None, display_name: "curl", description: "HTTP client & downloads", pkg_manager: "apt", package_name: "curl", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "python3", bin: "python3", alt_bin: None, display_name: "python3", description: "Python runtime & scripting", pkg_manager: "apt", package_name: "python3", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "sqlite3", bin: "sqlite3", alt_bin: None, display_name: "sqlite3", description: "SQLite CLI for DB inspection", pkg_manager: "apt", package_name: "sqlite3", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "node", bin: "node", alt_bin: None, display_name: "Node.js", description: "JavaScript runtime & npm tooling", pkg_manager: "apt", package_name: "nodejs", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "npm", bin: "npm", alt_bin: None, display_name: "npm", description: "Node package manager", pkg_manager: "apt", package_name: "npm", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "cargo", bin: "cargo", alt_bin: None, display_name: "cargo", description: "Rust toolchain & package manager", pkg_manager: "apt", package_name: "cargo", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "build-essential", bin: "gcc", alt_bin: Some("make"), display_name: "build-essential", description: "GCC, make & native C/C++ headers", pkg_manager: "apt", package_name: "build-essential", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "openssh", bin: "ssh", alt_bin: None, display_name: "OpenSSH Client", description: "Remote SSH workspace connections", pkg_manager: "apt", package_name: "openssh-client", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "gh", bin: "gh", alt_bin: None, display_name: "GitHub CLI (gh)", description: "PRs, issues & GitHub workflow CLI", pkg_manager: "apt", package_name: "gh", alt_package: None, recommended: false },
+    LinuxToolSpec { id: "tmux", bin: "tmux", alt_bin: None, display_name: "tmux", description: "Persistent terminal multiplexer", pkg_manager: "apt", package_name: "tmux", alt_package: None, recommended: false },
+    LinuxToolSpec { id: "chromium", bin: "chromium", alt_bin: Some("chromium-browser"), display_name: "Chromium", description: "Headless browser DOM & screenshots", pkg_manager: "apt", package_name: "chromium", alt_package: Some("chromium-browser"), recommended: false },
+    LinuxToolSpec { id: "playwright", bin: "playwright", alt_bin: None, display_name: "Playwright", description: "Headless browser JS automation", pkg_manager: "npm", package_name: "playwright", alt_package: None, recommended: false },
+];
+
+#[derive(Deserialize, Default)]
+pub(super) struct EnvDoctorQuery {
+    #[serde(default)]
+    check_updates: bool,
+}
+
+fn find_bin_path(bin: &str, alt: Option<&str>) -> String {
+    let probe = |b: &str| -> String {
+        std::process::Command::new("sh")
+            .args(["-lc", &format!("PATH=\"/root/.cargo/bin:/usr/local/bin:$PATH\" command -v {b} 2>/dev/null || true")])
+            .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        checks.push(json!({
-            "name": bin,
-            "description": desc,
-            "installed": !path.is_empty(),
-            "path": path
-        }));
+            .unwrap_or_default()
+    };
+    let p = probe(bin);
+    if !p.is_empty() {
+        return p;
     }
-    let os_pretty = std::fs::read_to_string("/etc/os-release")
+    if let Some(a) = alt {
+        return probe(a);
+    }
+    String::new()
+}
+
+fn apt_policy_versions(pkg: &str, alt_pkg: Option<&str>) -> (String, String, bool) {
+    let query = |name: &str| -> (String, String) {
+        let out = std::process::Command::new("apt-cache")
+            .args(["policy", name])
+            .output()
+            .ok();
+        let Some(o) = out else { return (String::new(), String::new()); };
+        let txt = String::from_utf8_lossy(&o.stdout);
+        let mut installed = String::new();
+        let mut candidate = String::new();
+        for line in txt.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Installed:") {
+                let v = rest.trim();
+                if v != "(none)" {
+                    installed = v.to_string();
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("Candidate:") {
+                let v = rest.trim();
+                if v != "(none)" {
+                    candidate = v.to_string();
+                }
+            }
+        }
+        (installed, candidate)
+    };
+
+    let (mut inst, mut cand) = query(pkg);
+    if inst.is_empty() && cand.is_empty() {
+        if let Some(alt) = alt_pkg {
+            let (i2, c2) = query(alt);
+            inst = i2;
+            cand = c2;
+        }
+    }
+    let has_update = !inst.is_empty() && !cand.is_empty() && inst != cand;
+    (inst, cand, has_update)
+}
+
+fn short_version_from_bin(bin_path: &str) -> String {
+    if bin_path.is_empty() {
+        return String::new();
+    }
+    let out = std::process::Command::new("sh")
+        .args(["-lc", &format!("{bin_path} --version 2>/dev/null | head -n 1 || true")])
+        .output()
         .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("PRETTY_NAME="))
-                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    out.split_whitespace()
+        .find(|tok| tok.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) || tok.starts_with('v'))
+        .unwrap_or("")
+        .trim_matches(|c: char| c == ',' || c == ';' || c == ')')
+        .to_string()
+}
+
+pub(super) async fn get_env_doctor(
+    State(state): State<AppState>,
+    Query(q): Query<EnvDoctorQuery>,
+) -> impl IntoResponse {
+    let check_updates = q.check_updates;
+    let container_name = state.container_name.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        if check_updates {
+            let _ = std::process::Command::new("sh")
+                .args(["-lc", "DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/dev/null || true"])
+                .output();
+        }
+        let mut checks = Vec::with_capacity(LINUX_TOOLS_CATALOG.len());
+        for spec in LINUX_TOOLS_CATALOG {
+            let path = find_bin_path(spec.bin, spec.alt_bin);
+            let mut installed = !path.is_empty();
+            let (mut inst_ver, mut cand_ver, mut has_update) = if spec.pkg_manager == "apt" {
+                apt_policy_versions(spec.package_name, spec.alt_package)
+            } else {
+                (String::new(), String::new(), false)
+            };
+            if !installed && !inst_ver.is_empty() {
+                installed = true;
+            }
+            if installed && inst_ver.is_empty() {
+                inst_ver = short_version_from_bin(&path);
+            }
+            if spec.pkg_manager == "npm" && installed && check_updates {
+                if let Ok(o) = std::process::Command::new("sh")
+                    .args(["-lc", &format!("npm view {} version 2>/dev/null || true", spec.package_name)])
+                    .output()
+                {
+                    let latest = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if !latest.is_empty() {
+                        cand_ver = latest.clone();
+                        let cur_clean = inst_ver.trim_start_matches('v');
+                        if !cur_clean.is_empty() && cur_clean != latest {
+                            has_update = true;
+                        }
+                    }
+                }
+            }
+            // Trim Debian epoch/suffix noise for clean UI display when showing short versions
+            let clean_ver = |v: &str| -> String {
+                let s = v.split(':').last().unwrap_or(v);
+                s.split('+').next().unwrap_or(s).split('-').next().unwrap_or(s).to_string()
+            };
+            checks.push(json!({
+                "id": spec.id,
+                "name": spec.display_name,
+                "description": spec.description,
+                "pkg_manager": spec.pkg_manager,
+                "package_name": spec.package_name,
+                "recommended": spec.recommended,
+                "installed": installed,
+                "path": path,
+                "installed_version": if inst_ver.is_empty() { String::new() } else { clean_ver(&inst_ver) },
+                "candidate_version": if cand_ver.is_empty() { String::new() } else { clean_ver(&cand_ver) },
+                "has_update": has_update
+            }));
+        }
+        let os_pretty = std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("PRETTY_NAME="))
+                    .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+            })
+            .unwrap_or_else(|| "Linux".to_string());
+        json!({
+            "ok": true,
+            "container": container_name,
+            "os": os_pretty,
+            "arch": std::env::consts::ARCH,
+            "checked_updates": check_updates,
+            "tools": checks
         })
-        .unwrap_or_else(|| "Linux".to_string());
-    Json(json!({
-        "ok": true,
-        "container": state.container_name,
-        "os": os_pretty,
-        "arch": std::env::consts::ARCH,
-        "tools": checks
-    }))
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "tools": [] }));
+
+    Json(payload)
+}
+
+#[derive(Deserialize)]
+pub(super) struct EnvToolActionBody {
+    tool_id: String,
+    action: String, // "install" | "update" | "uninstall"
+}
+
+pub(super) async fn run_env_tool_action(
+    State(state): State<AppState>,
+    Json(body): Json<EnvToolActionBody>,
+) -> impl IntoResponse {
+    let Some(spec) = LINUX_TOOLS_CATALOG.iter().find(|s| s.id == body.tool_id) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("Unknown tool '{}'", body.tool_id) }))).into_response();
+    };
+    let action = match body.action.as_str() {
+        "install" | "update" | "uninstall" => body.action.clone(),
+        _ => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid action" }))).into_response(),
+    };
+
+    let init_job = super::ToolJobState {
+        tool_id: spec.id.to_string(),
+        action: action.clone(),
+        status: "running".to_string(),
+        phase: match action.as_str() {
+            "uninstall" => "Removing package…".to_string(),
+            "update" => "Fetching package update…".to_string(),
+            _ => "Preparing install…".to_string(),
+        },
+        progress: 0.08,
+        log: String::new(),
+        error: None,
+    };
+    {
+        let mut guard = state.tool_jobs.lock().unwrap();
+        if let Some(existing) = guard.get(spec.id) {
+            if existing.status == "running" {
+                return Json(json!({ "ok": true, "job": existing })).into_response();
+            }
+        }
+        guard.insert(spec.id.to_string(), init_job.clone());
+    }
+
+    let jobs_arc = std::sync::Arc::clone(&state.tool_jobs);
+    let tool_id = spec.id.to_string();
+    let pkg_mgr = spec.pkg_manager.to_string();
+    let pkg_name = spec.package_name.to_string();
+    let alt_pkg = spec.alt_package.map(String::from);
+
+    tokio::spawn(async move {
+        let cmd_str = match (pkg_mgr.as_str(), action.as_str()) {
+            ("apt", "uninstall") => {
+                if let Some(alt) = &alt_pkg {
+                    format!("DEBIAN_FRONTEND=noninteractive apt-get remove -y {pkg_name} {alt} 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get remove -y {pkg_name} 2>&1")
+                } else {
+                    format!("DEBIAN_FRONTEND=noninteractive apt-get remove -y {pkg_name} 2>&1")
+                }
+            }
+            ("apt", "update") => {
+                format!("DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade {pkg_name} 2>&1")
+            }
+            ("apt", _) => {
+                if let Some(alt) = &alt_pkg {
+                    format!("DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 && (DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name} 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y {alt} 2>&1)")
+                } else {
+                    format!("DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name} 2>&1")
+                }
+            }
+            ("npm", "uninstall") => format!("npm uninstall -g {pkg_name} 2>&1"),
+            ("npm", "update") => format!("npm install -g {pkg_name}@latest 2>&1"),
+            ("npm", _) => format!("npm install -g {pkg_name} 2>&1"),
+            _ => format!("echo 'Unsupported manager' && exit 1"),
+        };
+
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = match tokio::process::Command::new("sh")
+            .args(["-lc", &cmd_str])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                if let Ok(mut g) = jobs_arc.lock() {
+                    if let Some(j) = g.get_mut(&tool_id) {
+                        j.status = "error".to_string();
+                        j.phase = "Failed to spawn command".to_string();
+                        j.error = Some(e.to_string());
+                    }
+                }
+                return;
+            }
+        };
+
+        if let Some(stdout) = child.stdout.take() {
+            let mut reader = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let low = line.to_ascii_lowercase();
+                if let Ok(mut g) = jobs_arc.lock() {
+                    if let Some(j) = g.get_mut(&tool_id) {
+                        if !j.log.is_empty() {
+                            j.log.push('\n');
+                        }
+                        j.log.push_str(&line);
+                        if j.log.len() > 6000 {
+                            let mut cut = j.log.len() - 4000;
+                            while cut < j.log.len() && !j.log.is_char_boundary(cut) {
+                                cut += 1;
+                            }
+                            j.log.drain(..cut);
+                        }
+                        if low.contains("hit:") || low.contains("get:") || low.contains("fetching") {
+                            j.phase = "Downloading packages…".to_string();
+                            j.progress = j.progress.max(0.35);
+                        } else if low.contains("unpacking") || low.contains("extracting") || low.contains("removing") {
+                            j.phase = if action == "uninstall" { "Removing files…".to_string() } else { "Unpacking…".to_string() };
+                            j.progress = j.progress.max(0.65);
+                        } else if low.contains("setting up") || low.contains("processing triggers") || low.contains("added ") {
+                            j.phase = "Configuring…".to_string();
+                            j.progress = j.progress.max(0.88);
+                        }
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await;
+        if let Ok(mut g) = jobs_arc.lock() {
+            if let Some(j) = g.get_mut(&tool_id) {
+                match status {
+                    Ok(s) if s.success() => {
+                        j.status = "done".to_string();
+                        j.phase = match action.as_str() {
+                            "uninstall" => "Uninstalled".to_string(),
+                            "update" => "Updated".to_string(),
+                            _ => "Installed".to_string(),
+                        };
+                        j.progress = 1.0;
+                    }
+                    Ok(s) => {
+                        j.status = "error".to_string();
+                        j.phase = format!("Exited with code {}", s.code().unwrap_or(-1));
+                        j.error = Some(j.phase.clone());
+                    }
+                    Err(e) => {
+                        j.status = "error".to_string();
+                        j.phase = "Execution error".to_string();
+                        j.error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+    });
+
+    Json(json!({ "ok": true, "job": init_job })).into_response()
+}
+
+pub(super) async fn get_env_tool_jobs(State(state): State<AppState>) -> impl IntoResponse {
+    let jobs: Vec<super::ToolJobState> = state
+        .tool_jobs
+        .lock()
+        .unwrap()
+        .values()
+        .cloned()
+        .collect();
+    Json(json!({ "ok": true, "jobs": jobs }))
 }
 
 #[derive(Deserialize)]

@@ -154,16 +154,34 @@ data class ContextBreakdownData(
 )
 
 data class EnvToolCheck(
+    val id: String = "",
     val name: String,
     val description: String,
+    val pkgManager: String = "apt",
+    val packageName: String = "",
+    val recommended: Boolean = false,
     val installed: Boolean,
-    val path: String = ""
+    val path: String = "",
+    val installedVersion: String = "",
+    val candidateVersion: String = "",
+    val hasUpdate: Boolean = false
+)
+
+data class EnvToolJobData(
+    val toolId: String,
+    val action: String,
+    val status: String, // "running" | "done" | "error"
+    val phase: String = "",
+    val progress: Float = 0f,
+    val log: String = "",
+    val error: String? = null
 )
 
 data class EnvDoctorData(
     val container: String = "",
     val os: String = "",
     val arch: String = "",
+    val checkedUpdates: Boolean = false,
     val tools: List<EnvToolCheck> = emptyList()
 )
 
@@ -201,7 +219,6 @@ data class UserPrefs(
     val chatDensity: ChatDensity = ChatDensity.COMFORTABLE,
     val codeFontSizeSp: Float = 12f,
     val hideScreenPreview: Boolean = false,
-    val hapticsEnabled: Boolean = true,
     val ttsAutoSpeak: Boolean = false,
     val ttsSpeechRate: Float = 1.0f,
     val pinnedSessionIds: Set<String> = emptySet(),
