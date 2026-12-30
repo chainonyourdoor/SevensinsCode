@@ -99,6 +99,14 @@ impl NativeEngine {
         self.active_session_id.lock().await.clone()
     }
 
+    async fn ensure_active_session(&self, cwd: Option<String>) -> Result<String, String> {
+        let existing = self.active_session_id.lock().await.clone();
+        match existing {
+            Some(s) => Ok(s),
+            None => self.new_session(cwd).await,
+        }
+    }
+
     pub async fn build_snapshot(&self) -> HubStateSnapshot {
         let prefs = load_daemon_prefs(&self.paths);
         let store = load_providers(&self.paths);
@@ -378,10 +386,12 @@ impl NativeEngine {
     }
 
     pub async fn delete_session(&self, id: &str) -> Result<(), String> {
-        if let Some(gc) = self.goal_cancels.lock().await.remove(id) {
+        let gc = self.goal_cancels.lock().await.remove(id);
+        if let Some(gc) = gc {
             let _ = gc.send(true);
         }
-        if let Some(run) = self.runs.lock().await.remove(id) {
+        let run = self.runs.lock().await.remove(id);
+        if let Some(run) = run {
             run.cancel();
         }
         if !self.db.delete_session(id)? {
@@ -398,10 +408,7 @@ impl NativeEngine {
     }
 
     pub async fn set_config_option(&self, config_id: &str, value: &str) -> Result<(), String> {
-        let sid = match self.active_session_id.lock().await.clone() {
-            Some(s) => s,
-            None => self.new_session(None).await?,
-        };
+        let sid = self.ensure_active_session(None).await?;
         let mut rec = self
             .db
             .get_session(&sid)?
@@ -462,7 +469,8 @@ impl NativeEngine {
     pub async fn cancel_turn(&self) -> Result<(), String> {
         let sid = self.active_session_id.lock().await.clone();
         if let Some(id) = sid {
-            if let Some(gc) = self.goal_cancels.lock().await.remove(&id) {
+            let gc = self.goal_cancels.lock().await.remove(&id);
+            if let Some(gc) = gc {
                 let _ = gc.send(true);
                 if let Ok(Some(mut g)) = self.db.latest_goal_for_session(&id) {
                     if g.status == "running" || g.status == "waiting_quota" {
@@ -470,7 +478,8 @@ impl NativeEngine {
                     }
                 }
             }
-            if let Some(run) = self.runs.lock().await.get(&id).cloned() {
+            let run = self.runs.lock().await.get(&id).cloned();
+            if let Some(run) = run {
                 run.cancel();
             }
             self.broadcast_state().await;
@@ -558,10 +567,7 @@ impl NativeEngine {
         attachments: Vec<AttachmentRef>,
         steer_mode: String,
     ) -> Result<QueuedPromptItem, String> {
-        let sid = match self.active_session_id.lock().await.clone() {
-            Some(s) => s,
-            None => self.new_session(None).await?,
-        };
+        let sid = self.ensure_active_session(None).await?;
         let item = QueuedPromptItem {
             id: format!("q-{}", &uuid::Uuid::new_v4().to_string()[..10]),
             session_id: sid.clone(),
@@ -583,10 +589,7 @@ impl NativeEngine {
         text: String,
         attachments: Vec<AttachmentRef>,
     ) -> Result<(), String> {
-        let sid = match self.active_session_id.lock().await.clone() {
-            Some(s) => s,
-            None => self.new_session(None).await?,
-        };
+        let sid = self.ensure_active_session(None).await?;
 
         let trimmed = text.trim();
         // `/btw <question>` runs immediately in parallel even while the session is busy!
@@ -599,7 +602,8 @@ impl NativeEngine {
         }
 
         // If session is already busy, steer it mid-run without killing the active turn!
-        if let Some(active_run) = self.runs.lock().await.get(&sid).cloned() {
+        let existing_run = self.runs.lock().await.get(&sid).cloned();
+        if let Some(active_run) = existing_run {
             let user_msg = ChatMessage {
                 id: format!("u-{}", uuid::Uuid::new_v4()),
                 role: "USER".to_string(),
@@ -1250,10 +1254,13 @@ impl NativeEngine {
     pub async fn get_goal(&self, session_id: Option<&str>) -> Result<Option<GoalSummary>, String> {
         let sid = match session_id {
             Some(s) if !s.trim().is_empty() => s.to_string(),
-            _ => match self.active_session_id.lock().await.clone() {
-                Some(s) => s,
-                None => return Ok(None),
-            },
+            _ => {
+                let active = self.active_session_id.lock().await.clone();
+                match active {
+                    Some(s) => s,
+                    None => return Ok(None),
+                }
+            }
         };
         Ok(self
             .db
@@ -1271,10 +1278,7 @@ impl NativeEngine {
         }
         let sid = match session_id {
             Some(s) if !s.trim().is_empty() => s.to_string(),
-            _ => match self.active_session_id.lock().await.clone() {
-                Some(s) => s,
-                None => self.new_session(None).await?,
-            },
+            _ => self.ensure_active_session(None).await?,
         };
         if self.goal_cancels.lock().await.contains_key(&sid) {
             return Err("A goal is already running in this session. Stop it first.".to_string());
@@ -1314,10 +1318,12 @@ impl NativeEngine {
                 .clone()
                 .ok_or_else(|| "No active session".to_string())?,
         };
-        if let Some(gc) = self.goal_cancels.lock().await.remove(&sid) {
+        let gc = self.goal_cancels.lock().await.remove(&sid);
+        if let Some(gc) = gc {
             let _ = gc.send(true);
         }
-        if let Some(run) = self.runs.lock().await.get(&sid).cloned() {
+        let run = self.runs.lock().await.get(&sid).cloned();
+        if let Some(run) = run {
             run.cancel();
         }
         if let Some(mut g) = self.db.latest_goal_for_session(&sid)? {
@@ -1651,10 +1657,7 @@ impl NativeEngine {
         text: String,
         cwd_override: Option<String>,
     ) -> Result<String, String> {
-        let sid = match self.active_session_id.lock().await.clone() {
-            Some(s) => s,
-            None => self.new_session(cwd_override).await?,
-        };
+        let sid = self.ensure_active_session(cwd_override).await?;
         if self.runs.lock().await.contains_key(&sid) {
             return Err("Session is currently busy with another run.".to_string());
         }
@@ -1755,7 +1758,8 @@ impl NativeEngine {
         };
         self.db.upsert_message(sid, base_seq, &u)?;
         self.db.upsert_message(sid, base_seq + 1, &a)?;
-        if let Some(run) = self.runs.lock().await.get(sid).cloned() {
+        let run = self.runs.lock().await.get(sid).cloned();
+        if let Some(run) = run {
             let mut live = run.live_messages.lock().await;
             live.push(u);
             live.push(a);
@@ -2170,6 +2174,46 @@ mod tests {
         assert!(out.contains("verified_ok"));
         let (ok2, _) = run_goal_shell_check(&ws, "exit 2", rx).await.unwrap();
         assert!(!ok2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn send_prompt_and_config_do_not_deadlock_when_no_active_session() {
+        let dir = std::env::temp_dir().join(format!("sevensins_deadlock_{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let paths = DaemonPaths {
+            data_dir: dir.join("data"),
+            home_dir: dir.clone(),
+            bin_dir: dir.join("bin"),
+            token_file: dir.join("data").join("token"),
+        };
+        paths.ensure_dirs().unwrap();
+        let (tx, _) = broadcast::channel(32);
+        let engine = NativeEngine::new(paths, Client::new(), tx).unwrap();
+
+        // With active_session_id == None, send_prompt and set_config_option must NOT deadlock
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            engine.send_prompt("/doctor".into(), Vec::new()),
+        )
+        .await
+        .expect("send_prompt deadlocked when active_session_id was None")
+        .unwrap();
+
+        // Delete active session -> active_session_id becomes None again, then test set_config_option
+        let sid = engine.active_session_id().await.unwrap();
+        engine.delete_session(&sid).await.unwrap();
+        assert!(engine.active_session_id().await.is_none());
+
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            engine.set_config_option("mode", "chat"),
+        )
+        .await
+        .expect("set_config_option deadlocked when active_session_id was None")
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(dir);
     }
