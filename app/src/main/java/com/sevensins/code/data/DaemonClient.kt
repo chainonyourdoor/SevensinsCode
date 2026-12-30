@@ -1078,6 +1078,97 @@ class DaemonClient(
         }
     }
 
+    suspend fun getGitLog(root: String? = null): Result<List<GitCommitItem>> {
+        val q = if (!root.isNullOrBlank()) "?root=${enc(root)}" else ""
+        return apiRequest("GET", "/api/git/log$q").map { o ->
+            val arr = o.optJSONArray("commits") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    add(
+                        GitCommitItem(
+                            hash = c.optString("hash", ""),
+                            author = c.optString("author", ""),
+                            relativeTime = c.optString("relative_time", ""),
+                            subject = c.optString("subject", "")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun gitCommit(root: String?, message: String, stageAll: Boolean = true): Result<String> {
+        val body = JSONObject().put("message", message).put("stage_all", stageAll)
+        if (!root.isNullOrBlank()) body.put("root", root)
+        return apiRequest("POST", "/api/git/commit", body).map { it.optString("output", "Committed") }
+    }
+
+    suspend fun gitPush(root: String?, remote: String = "", branch: String = ""): Result<String> {
+        val body = JSONObject()
+        if (!root.isNullOrBlank()) body.put("root", root)
+        if (remote.isNotBlank()) body.put("remote", remote)
+        if (branch.isNotBlank()) body.put("branch", branch)
+        return apiRequest("POST", "/api/git/push", body).map { it.optString("output", "Pushed") }
+    }
+
+    suspend fun gitPull(root: String?): Result<String> {
+        val body = JSONObject()
+        if (!root.isNullOrBlank()) body.put("root", root)
+        return apiRequest("POST", "/api/git/pull", body).map { it.optString("output", "Pulled") }
+    }
+
+    suspend fun listSshHosts(): Result<List<SshHostData>> =
+        apiRequest("GET", "/api/workspace/ssh").map { parseSshHosts(it.optJSONArray("hosts")) }
+
+    suspend fun upsertSshHost(
+        id: String?,
+        name: String,
+        host: String,
+        port: Int,
+        user: String,
+        remotePath: String,
+        identityFile: String
+    ): Result<List<SshHostData>> {
+        val body = JSONObject()
+            .put("name", name)
+            .put("host", host)
+            .put("port", port)
+            .put("user", user)
+            .put("remote_path", remotePath)
+            .put("identity_file", identityFile)
+        if (!id.isNullOrBlank()) body.put("id", id)
+        return apiRequest("POST", "/api/workspace/ssh", body).map { parseSshHosts(it.optJSONArray("hosts")) }
+    }
+
+    suspend fun deleteSshHost(id: String): Result<List<SshHostData>> =
+        apiRequest("DELETE", "/api/workspace/ssh/${enc(id)}").map { parseSshHosts(it.optJSONArray("hosts")) }
+
+    suspend fun testSshHost(id: String): Result<Pair<Boolean, String>> =
+        apiRequest("POST", "/api/workspace/ssh/${enc(id)}/test").map { o ->
+            o.optBoolean("ok", false) to o.optString("message", "")
+        }
+
+    private fun parseSshHosts(arr: JSONArray?): List<SshHostData> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    SshHostData(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        host = o.optString("host", ""),
+                        port = o.optInt("port", 22),
+                        user = o.optString("user", ""),
+                        remotePath = o.optString("remote_path", ""),
+                        identityFile = o.optString("identity_file", "")
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun getEcosystemOverview(): Result<EcosystemOverviewData> =
         apiRequest("GET", "/api/ecosystem/overview").map(::parseEcosystem)
 
@@ -1117,6 +1208,9 @@ class DaemonClient(
 
     suspend fun sendTerminalInput(data: String): Result<TerminalSnapshotData> =
         apiRequest("POST", "/api/terminal/input", JSONObject().put("data", data)).map(::parseTerminal)
+
+    suspend fun resizeTerminal(cols: Int, rows: Int): Result<Unit> =
+        apiRequest("POST", "/api/terminal/resize", JSONObject().put("cols", cols).put("rows", rows)).map { Unit }
 
     suspend fun stopTerminal(): Result<Unit> = apiRequest("POST", "/api/terminal/stop").map { Unit }
 

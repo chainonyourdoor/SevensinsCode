@@ -138,7 +138,7 @@ object AgentActivityFormatter {
                     kind = ToolActivityKind.SEARCH
                 )
             }
-            name == "shell" || name == "bash" || name == "run_command" || name == "exec" || name == "android_shell" -> {
+            name == "shell" || name == "shell_exec" || name == "bash" || name == "run_command" || name == "exec" || name == "android_shell" -> {
                 val cmd = arg("command", "cmd") ?: tool.title
                 val isVerify = verifyCmdRegex.containsMatchIn(cmd)
                 val shortCmd = cmd.lineSequence().firstOrNull()?.take(48)?.ifBlank { "command" } ?: "command"

@@ -296,3 +296,260 @@ pub(super) async fn exec_workspace_command_route(
         Err(_) => (StatusCode::REQUEST_TIMEOUT, Json(json!({ "error": format!("Command timed out after {timeout_secs}s") }))).into_response(),
     }
 }
+
+fn resolve_git_root(state: &AppState, root: Option<&str>) -> PathBuf {
+    root.map(str::trim)
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).is_dir())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.paths.default_workspace())
+}
+
+pub(super) async fn git_log_route(
+    State(state): State<AppState>,
+    Query(q): Query<GitQuery>,
+) -> impl IntoResponse {
+    let base = resolve_git_root(&state, q.root.as_deref());
+    let out = tokio::process::Command::new("git")
+        .args(["-C", &base.to_string_lossy(), "log", "-n", "20", "--pretty=format:%h|%an|%ar|%s"])
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => {
+            let commits: Vec<serde_json::Value> = String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let mut parts = line.splitn(4, '|');
+                    let hash = parts.next()?.trim().to_string();
+                    let author = parts.next().unwrap_or("").trim().to_string();
+                    let rel = parts.next().unwrap_or("").trim().to_string();
+                    let subject = parts.next().unwrap_or("").trim().to_string();
+                    Some(json!({ "hash": hash, "author": author, "relative_time": rel, "subject": subject }))
+                })
+                .collect();
+            Json(json!({ "ok": true, "commits": commits })).into_response()
+        }
+        Ok(o) => Json(json!({ "ok": false, "commits": [], "error": String::from_utf8_lossy(&o.stderr).trim() })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct GitCommitBody {
+    root: Option<String>,
+    message: String,
+    #[serde(default = "default_true_ws")]
+    stage_all: bool,
+}
+
+fn default_true_ws() -> bool { true }
+
+pub(super) async fn git_commit_route(
+    State(state): State<AppState>,
+    Json(body): Json<GitCommitBody>,
+) -> impl IntoResponse {
+    let msg = body.message.trim();
+    if msg.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Commit message is required" }))).into_response();
+    }
+    let base = resolve_git_root(&state, body.root.as_deref());
+    let base_s = base.to_string_lossy().to_string();
+    if body.stage_all {
+        let _ = tokio::process::Command::new("git").args(["-C", &base_s, "add", "-A"]).output().await;
+    }
+    match tokio::process::Command::new("git")
+        .args(["-C", &base_s, "commit", "--no-gpg-sign", "-m", msg])
+        .output()
+        .await
+    {
+        Ok(o) if o.status.success() => Json(json!({
+            "ok": true,
+            "output": String::from_utf8_lossy(&o.stdout).trim()
+        })).into_response(),
+        Ok(o) => {
+            let err = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stderr).trim(),
+                String::from_utf8_lossy(&o.stdout).trim()
+            );
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": err.trim() }))).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct GitSyncBody {
+    root: Option<String>,
+    remote: Option<String>,
+    branch: Option<String>,
+}
+
+pub(super) async fn git_push_route(
+    State(state): State<AppState>,
+    Json(body): Json<GitSyncBody>,
+) -> impl IntoResponse {
+    let base = resolve_git_root(&state, body.root.as_deref());
+    let base_s = base.to_string_lossy().to_string();
+    let mut args = vec!["-C".to_string(), base_s, "push".to_string()];
+    if let Some(r) = body.remote.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(r.to_string());
+        if let Some(b) = body.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(b.to_string());
+        }
+    }
+    match tokio::process::Command::new("git").args(&args).output().await {
+        Ok(o) if o.status.success() => Json(json!({
+            "ok": true,
+            "output": format!("{}\n{}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim()).trim()
+        })).into_response(),
+        Ok(o) => (StatusCode::BAD_REQUEST, Json(json!({ "error": String::from_utf8_lossy(&o.stderr).trim() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub(super) async fn git_pull_route(
+    State(state): State<AppState>,
+    Json(body): Json<GitSyncBody>,
+) -> impl IntoResponse {
+    let base = resolve_git_root(&state, body.root.as_deref());
+    let base_s = base.to_string_lossy().to_string();
+    match tokio::process::Command::new("git").args(["-C", &base_s, "pull", "--ff-only"]).output().await {
+        Ok(o) if o.status.success() => Json(json!({
+            "ok": true,
+            "output": String::from_utf8_lossy(&o.stdout).trim()
+        })).into_response(),
+        Ok(o) => (StatusCode::BAD_REQUEST, Json(json!({ "error": String::from_utf8_lossy(&o.stderr).trim() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+struct SshHostRecord {
+    id: String,
+    name: String,
+    host: String,
+    #[serde(default = "default_ssh_port")]
+    port: u16,
+    user: String,
+    #[serde(default)]
+    remote_path: String,
+    #[serde(default)]
+    identity_file: String,
+}
+
+fn default_ssh_port() -> u16 { 22 }
+
+fn ssh_hosts_path(state: &AppState) -> PathBuf {
+    state.paths.data_dir.join("ssh_hosts.json")
+}
+
+fn load_ssh_hosts(state: &AppState) -> Vec<SshHostRecord> {
+    std::fs::read_to_string(ssh_hosts_path(state))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<SshHostRecord>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_ssh_hosts(state: &AppState, hosts: &[SshHostRecord]) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(hosts).map_err(|e| e.to_string())?;
+    atomic_write(&ssh_hosts_path(state), raw.as_bytes(), 0o600).map_err(|e| e.to_string())
+}
+
+pub(super) async fn list_ssh_hosts_route(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "ok": true, "hosts": load_ssh_hosts(&state) }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UpsertSshHostBody {
+    id: Option<String>,
+    name: String,
+    host: String,
+    #[serde(default = "default_ssh_port")]
+    port: u16,
+    user: String,
+    #[serde(default)]
+    remote_path: String,
+    #[serde(default)]
+    identity_file: String,
+}
+
+pub(super) async fn upsert_ssh_host_route(
+    State(state): State<AppState>,
+    Json(body): Json<UpsertSshHostBody>,
+) -> impl IntoResponse {
+    if body.name.trim().is_empty() || body.host.trim().is_empty() || body.user.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "name, host, and user are required" }))).into_response();
+    }
+    let mut hosts = load_ssh_hosts(&state);
+    let id = body
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("ssh-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+    let rec = SshHostRecord {
+        id: id.clone(),
+        name: body.name.trim().to_string(),
+        host: body.host.trim().to_string(),
+        port: if body.port == 0 { 22 } else { body.port },
+        user: body.user.trim().to_string(),
+        remote_path: body.remote_path.trim().to_string(),
+        identity_file: body.identity_file.trim().to_string(),
+    };
+    if let Some(slot) = hosts.iter_mut().find(|h| h.id == id) {
+        *slot = rec;
+    } else {
+        hosts.push(rec);
+    }
+    match save_ssh_hosts(&state, &hosts) {
+        Ok(()) => Json(json!({ "ok": true, "hosts": hosts })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+pub(super) async fn delete_ssh_host_route(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let mut hosts = load_ssh_hosts(&state);
+    hosts.retain(|h| h.id != id);
+    match save_ssh_hosts(&state, &hosts) {
+        Ok(()) => Json(json!({ "ok": true, "hosts": hosts })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+pub(super) async fn test_ssh_host_route(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let hosts = load_ssh_hosts(&state);
+    let Some(h) = hosts.into_iter().find(|x| x.id == id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "SSH host not found" }))).into_response();
+    };
+    let mut cmd = tokio::process::Command::new("ssh");
+    cmd.args([
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=6",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-p", &h.port.to_string(),
+    ]);
+    if !h.identity_file.is_empty() {
+        cmd.args(["-i", &h.identity_file]);
+    }
+    cmd.arg(format!("{}@{}", h.user, h.host));
+    cmd.arg("uname -a");
+    match tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => Json(json!({
+            "ok": true,
+            "message": String::from_utf8_lossy(&o.stdout).trim()
+        })).into_response(),
+        Ok(Ok(o)) => Json(json!({
+            "ok": false,
+            "message": String::from_utf8_lossy(&o.stderr).trim()
+        })).into_response(),
+        Ok(Err(e)) => Json(json!({ "ok": false, "message": e.to_string() })).into_response(),
+        Err(_) => Json(json!({ "ok": false, "message": "SSH connection timed out" })).into_response(),
+    }
+}

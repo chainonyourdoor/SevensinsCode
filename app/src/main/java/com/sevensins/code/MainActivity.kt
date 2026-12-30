@@ -40,6 +40,7 @@ import com.sevensins.code.ui.buildtest.BuildTestScreen
 import com.sevensins.code.ui.chat.ChatScreen
 import com.sevensins.code.ui.drawer.SessionDrawerContent
 import com.sevensins.code.ui.files.FilesEditorScreen
+import com.sevensins.code.ui.git.GitHubSheet
 import com.sevensins.code.ui.inspector.SessionInspectorSheet
 import com.sevensins.code.ui.settings.SettingsPage
 import com.sevensins.code.ui.settings.SettingsScreen
@@ -47,6 +48,7 @@ import com.sevensins.code.ui.setup.ContainerSetupScreen
 import com.sevensins.code.ui.stats.StatsScreen
 import com.sevensins.code.ui.terminal.TerminalScreen
 import com.sevensins.code.ui.theme.SevensinsCodeTheme
+import com.sevensins.code.ui.workspace.WorkspaceSwitcherSheet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -188,7 +190,10 @@ private fun SevensinsCodeApp(
     val sessionContext by vm.sessionContext.collectAsState()
     val checkpoints by vm.checkpoints.collectAsState()
     val gitStatus by vm.gitStatus.collectAsState()
+    val gitCommits by vm.gitCommits.collectAsState()
     val selectedGitDiff by vm.selectedGitDiff.collectAsState()
+    val sshHosts by vm.sshHosts.collectAsState()
+    val workspaceProjects by vm.workspaceProjects.collectAsState()
     val ecosystem by vm.ecosystem.collectAsState()
     val dirListing by vm.dirListing.collectAsState()
     val openedFile by vm.openedFile.collectAsState()
@@ -214,6 +219,8 @@ private fun SevensinsCodeApp(
     val scope = rememberCoroutineScope()
     var showInspector by remember { mutableStateOf(false) }
     var inspectorTab by remember { mutableIntStateOf(0) }
+    var showWorkspaces by remember { mutableStateOf(false) }
+    var showGitSheet by remember { mutableStateOf(false) }
     var initialSettingsPage by remember { mutableStateOf<SettingsPage?>(null) }
 
     LaunchedEffect(toastMessage) {
@@ -286,6 +293,16 @@ private fun SevensinsCodeApp(
                                     scope.launch { drawerState.close() }
                                     vm.navigateTo(AppScreen.FILES)
                                 },
+                                onOpenWorkspaces = {
+                                    scope.launch { drawerState.close() }
+                                    vm.refreshWorkspaceProjects()
+                                    showWorkspaces = true
+                                },
+                                onOpenGit = {
+                                    scope.launch { drawerState.close() }
+                                    vm.refreshGitPanel()
+                                    showGitSheet = true
+                                },
                                 onOpenChanges = {
                                     scope.launch { drawerState.close() }
                                     vm.refreshInspector()
@@ -296,10 +313,6 @@ private fun SevensinsCodeApp(
                                     scope.launch { drawerState.close() }
                                     initialSettingsPage = SettingsPage.AUTOMATIONS
                                     vm.navigateTo(AppScreen.SETTINGS)
-                                },
-                                onCloneGitRepo = { url, dir ->
-                                    scope.launch { drawerState.close() }
-                                    vm.cloneGitRepo(url, dir)
                                 },
                                 onOpenSettings = {
                                     scope.launch { drawerState.close() }
@@ -340,6 +353,14 @@ private fun SevensinsCodeApp(
                             onOpenFilePath = { path ->
                                 vm.navigateTo(AppScreen.FILES)
                                 vm.openFile(path)
+                            },
+                            onOpenWorkspaces = {
+                                vm.refreshWorkspaceProjects()
+                                showWorkspaces = true
+                            },
+                            onOpenGit = {
+                                vm.refreshGitPanel()
+                                showGitSheet = true
                             },
                             onOpenTerminal = { vm.navigateTo(AppScreen.TERMINAL) },
                             onOpenBuildTest = { vm.navigateTo(AppScreen.BUILD_TEST) },
@@ -396,6 +417,38 @@ private fun SevensinsCodeApp(
                             onReloadMcp = vm::reloadMcpTools
                         )
                     }
+
+                    if (showWorkspaces) {
+                        WorkspaceSwitcherSheet(
+                            currentCwd = engineState.cwd,
+                            workspaceProjects = workspaceProjects,
+                            sshHosts = sshHosts,
+                            onDismiss = { showWorkspaces = false },
+                            onRefresh = vm::refreshWorkspaceProjects,
+                            onSwitchWorkspace = vm::switchToWorkspace,
+                            onCreateWorkspace = vm::createAndOpenWorkspace,
+                            onUpsertSshHost = vm::upsertSshHost,
+                            onDeleteSshHost = vm::deleteSshHost,
+                            onTestSshHost = vm::testSshHost,
+                            onOpenSshTerminal = vm::openSshInTerminal
+                        )
+                    }
+
+                    if (showGitSheet) {
+                        GitHubSheet(
+                            gitStatus = gitStatus,
+                            gitCommits = gitCommits,
+                            selectedDiff = selectedGitDiff,
+                            onDismiss = { showGitSheet = false },
+                            onRefresh = vm::refreshGitPanel,
+                            onLoadDiff = vm::loadGitDiff,
+                            onClearDiff = vm::clearGitDiff,
+                            onCommitAll = vm::gitCommitAll,
+                            onPush = vm::gitPush,
+                            onPull = vm::gitPull,
+                            onCloneRepo = vm::cloneGitRepo
+                        )
+                    }
                 }
 
                 AppScreen.FILES -> {
@@ -418,6 +471,7 @@ private fun SevensinsCodeApp(
                         snapshot = terminalState,
                         onBack = { vm.navigateTo(AppScreen.CHAT) },
                         onSendInput = vm::sendTerminalInput,
+                        onResize = vm::resizeTerminal,
                         onRestart = vm::restartTerminal,
                         onStop = vm::stopTerminal
                     )

@@ -21,6 +21,7 @@ import com.sevensins.code.data.EngineUiState
 import com.sevensins.code.data.EnvDoctorData
 import com.sevensins.code.data.FileCheckpointData
 import com.sevensins.code.data.FilePreviewData
+import com.sevensins.code.data.GitCommitItem
 import com.sevensins.code.data.GitDiffData
 import com.sevensins.code.data.GitStatusData
 import com.sevensins.code.data.HookItemData
@@ -31,6 +32,7 @@ import com.sevensins.code.data.RepoMapData
 import com.sevensins.code.data.RequestLogItemData
 import com.sevensins.code.data.SavedAnswerItem
 import com.sevensins.code.data.SearchConfigData
+import com.sevensins.code.data.SshHostData
 import com.sevensins.code.data.StructuredMemoryData
 import com.sevensins.code.data.TelegramConfigData
 import com.sevensins.code.data.TerminalSnapshotData
@@ -166,6 +168,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _envDoctor = MutableStateFlow(EnvDoctorData())
     val envDoctor: StateFlow<EnvDoctorData> = _envDoctor.asStateFlow()
+
+    private val _gitCommits = MutableStateFlow<List<GitCommitItem>>(emptyList())
+    val gitCommits: StateFlow<List<GitCommitItem>> = _gitCommits.asStateFlow()
+
+    private val _sshHosts = MutableStateFlow<List<SshHostData>>(emptyList())
+    val sshHosts: StateFlow<List<SshHostData>> = _sshHosts.asStateFlow()
+
+    private val _workspaceProjects = MutableStateFlow(DirListingData())
+    val workspaceProjects: StateFlow<DirListingData> = _workspaceProjects.asStateFlow()
 
     private var terminalPollJob: Job? = null
 
@@ -756,6 +767,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             daemonClient.stopTerminal()
             daemonClient.getTerminalState().onSuccess { _terminalState.value = it }
+        }
+    }
+
+    fun resizeTerminal(cols: Int, rows: Int) {
+        viewModelScope.launch {
+            daemonClient.resizeTerminal(cols.coerceIn(40, 220), rows.coerceIn(12, 80))
+        }
+    }
+
+    fun refreshWorkspaceProjects() {
+        viewModelScope.launch {
+            daemonClient.listDir("/root/workspace", false).onSuccess { _workspaceProjects.value = it }
+            daemonClient.listSshHosts().onSuccess { _sshHosts.value = it }
+        }
+    }
+
+    fun switchToWorkspace(path: String) {
+        viewModelScope.launch {
+            daemonClient.createSession(path)
+                .onSuccess { showToast("Opened workspace ${path.substringAfterLast('/')}") }
+                .onFailure { showToast(it.message ?: "Could not open workspace") }
+        }
+    }
+
+    fun createAndOpenWorkspace(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            daemonClient.createDir("/root/workspace", clean)
+                .onSuccess { createdPath ->
+                    val target = createdPath.ifBlank { "/root/workspace/$clean" }
+                    daemonClient.createSession(target)
+                    refreshWorkspaceProjects()
+                    showToast("Created workspace $clean")
+                }
+                .onFailure { showToast(it.message ?: "Could not create workspace") }
+        }
+    }
+
+    fun upsertSshHost(name: String, host: String, port: Int, user: String, remotePath: String, identityFile: String) {
+        viewModelScope.launch {
+            daemonClient.upsertSshHost(null, name, host, port, user, remotePath, identityFile)
+                .onSuccess {
+                    _sshHosts.value = it
+                    showToast("Saved SSH host $name")
+                }
+                .onFailure { showToast(it.message ?: "SSH host save failed") }
+        }
+    }
+
+    fun deleteSshHost(id: String) {
+        viewModelScope.launch {
+            daemonClient.deleteSshHost(id)
+                .onSuccess { _sshHosts.value = it }
+                .onFailure { showToast(it.message ?: "Delete failed") }
+        }
+    }
+
+    fun testSshHost(id: String) {
+        viewModelScope.launch {
+            daemonClient.testSshHost(id)
+                .onSuccess { (ok, msg) -> showToast(if (ok) "SSH OK: ${msg.take(80)}" else "SSH failed: ${msg.take(100)}") }
+                .onFailure { showToast(it.message ?: "SSH test failed") }
+        }
+    }
+
+    fun openSshInTerminal(host: SshHostData) {
+        _activeScreen.value = AppScreen.TERMINAL
+        viewModelScope.launch {
+            val idArg = if (host.identityFile.isNotBlank()) " -i '${host.identityFile}'" else ""
+            val remoteCmd = if (host.remotePath.isNotBlank()) " -t 'cd \"${host.remotePath}\" && exec \$SHELL -l'" else ""
+            val sshCmd = "ssh -p ${host.port}$idArg ${host.user}@${host.host}$remoteCmd\n"
+            daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
+                .onSuccess {
+                    _terminalState.value = it
+                    daemonClient.sendTerminalInput(sshCmd).onSuccess { snap -> _terminalState.value = snap }
+                    startTerminalPolling()
+                }
+                .onFailure { showToast(it.message ?: "Terminal start failed") }
+        }
+    }
+
+    fun refreshGitPanel() {
+        viewModelScope.launch {
+            val cwd = engineState.value.cwd.ifBlank { null }
+            daemonClient.getGitStatus(cwd).onSuccess { _gitStatus.value = it }
+            daemonClient.getGitLog(cwd).onSuccess { _gitCommits.value = it }
+        }
+    }
+
+    fun gitCommitAll(message: String) {
+        if (message.isBlank()) return
+        viewModelScope.launch {
+            val root = _gitStatus.value.root.ifBlank { engineState.value.cwd.ifBlank { null } }
+            daemonClient.gitCommit(root, message.trim(), true)
+                .onSuccess {
+                    showToast("Committed changes")
+                    refreshGitPanel()
+                }
+                .onFailure { showToast(it.message ?: "Commit failed") }
+        }
+    }
+
+    fun gitPush() {
+        viewModelScope.launch {
+            val root = _gitStatus.value.root.ifBlank { engineState.value.cwd.ifBlank { null } }
+            daemonClient.gitPush(root)
+                .onSuccess { showToast("Pushed to remote"); refreshGitPanel() }
+                .onFailure { showToast(it.message ?: "Push failed") }
+        }
+    }
+
+    fun gitPull() {
+        viewModelScope.launch {
+            val root = _gitStatus.value.root.ifBlank { engineState.value.cwd.ifBlank { null } }
+            daemonClient.gitPull(root)
+                .onSuccess { showToast("Pulled latest"); refreshGitPanel() }
+                .onFailure { showToast(it.message ?: "Pull failed") }
         }
     }
 

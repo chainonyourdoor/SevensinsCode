@@ -33,7 +33,8 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Dns
@@ -105,9 +106,10 @@ fun SessionDrawerContent(
     onOpenBuildTest: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenWorkspaces: () -> Unit,
+    onOpenGit: () -> Unit,
     onOpenChanges: () -> Unit,
     onOpenAutomations: () -> Unit,
-    onCloneGitRepo: (url: String, dirName: String) -> Unit,
     onOpenSettings: () -> Unit,
     onSwitchContainer: () -> Unit
 ) {
@@ -119,9 +121,6 @@ fun SessionDrawerContent(
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var renameValue by remember { mutableStateOf("") }
-    var showCloneDialog by remember { mutableStateOf(false) }
-    var cloneUrl by remember { mutableStateOf("") }
-    var cloneDir by remember { mutableStateOf("") }
 
     val filtered = remember(sessions, search, viewTab, archivedIds) {
         if (search.isNotBlank()) {
@@ -353,17 +352,12 @@ fun SessionDrawerContent(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     SidebarToolTile("Usage stats", Icons.Rounded.QueryStats, Modifier.weight(1f), onClick = onOpenStats)
-                                    SidebarToolTile("Git clone", Icons.Rounded.CloudDownload, Modifier.weight(1f)) {
-                                        showCloneDialog = true
-                                    }
+                                    SidebarToolTile("Git & GitHub", Icons.Rounded.Code, Modifier.weight(1f), onClick = onOpenGit)
                                 }
-                                SidebarToolTile(
-                                    title = "Workspace files",
-                                    icon = Icons.Rounded.FolderOpen,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    subtitle = cwd.ifBlank { "/root/workspace" },
-                                    onClick = onOpenFiles
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SidebarToolTile("Workspaces", Icons.Rounded.Computer, Modifier.weight(1f), onClick = onOpenWorkspaces)
+                                    SidebarToolTile("Files", Icons.Rounded.FolderOpen, Modifier.weight(1f), onClick = onOpenFiles)
+                                }
                             }
                         }
                     }
@@ -412,29 +406,6 @@ fun SessionDrawerContent(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
-        )
-    }
-
-    if (showCloneDialog) {
-        AlertDialog(
-            onDismissRequest = { showCloneDialog = false },
-            title = { Text("Clone Git repository") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = cloneUrl, onValueChange = { cloneUrl = it }, label = { Text("Repository URL (https://...)") }, singleLine = true)
-                    OutlinedTextField(value = cloneDir, onValueChange = { cloneDir = it }, label = { Text("Folder name (optional)") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (cloneUrl.isNotBlank()) {
-                        onCloneGitRepo(cloneUrl.trim(), cloneDir.trim())
-                        cloneUrl = ""; cloneDir = ""
-                    }
-                    showCloneDialog = false
-                }) { Text("Clone") }
-            },
-            dismissButton = { TextButton(onClick = { showCloneDialog = false }) { Text("Cancel") } }
         )
     }
 }

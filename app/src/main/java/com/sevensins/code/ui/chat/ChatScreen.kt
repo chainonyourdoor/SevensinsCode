@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Flag
@@ -122,6 +124,8 @@ fun ChatScreen(
     onOpenRewind: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenFilePath: (String) -> Unit,
+    onOpenWorkspaces: () -> Unit,
+    onOpenGit: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenBuildTest: () -> Unit,
     onOpenStats: () -> Unit,
@@ -352,6 +356,16 @@ fun ChatScreen(
                         onClick = { showHeaderMenu = false; onOpenInspector() }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    DropdownMenuItem(
+                        text = { Text("Workspaces & SSH") },
+                        leadingIcon = { Icon(Icons.Rounded.Computer, null) },
+                        onClick = { showHeaderMenu = false; onOpenWorkspaces() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Git & GitHub") },
+                        leadingIcon = { Icon(Icons.Rounded.Code, null) },
+                        onClick = { showHeaderMenu = false; onOpenGit() }
+                    )
                     DropdownMenuItem(
                         text = { Text("Terminal") },
                         leadingIcon = { Icon(Icons.Rounded.Terminal, null) },

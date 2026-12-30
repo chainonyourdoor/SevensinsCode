@@ -167,6 +167,23 @@ data class EnvDoctorData(
     val tools: List<EnvToolCheck> = emptyList()
 )
 
+data class GitCommitItem(
+    val hash: String,
+    val author: String = "",
+    val relativeTime: String = "",
+    val subject: String = ""
+)
+
+data class SshHostData(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int = 22,
+    val user: String,
+    val remotePath: String = "",
+    val identityFile: String = ""
+)
+
 data class UserPrefs(
     val selectedContainer: String = "",
     val androidStorageMode: AndroidStorageMode = AndroidStorageMode.READ_ONLY,
