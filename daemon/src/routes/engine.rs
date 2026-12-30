@@ -563,78 +563,113 @@ pub(super) struct EnvDoctorQuery {
 }
 
 fn find_bin_path(bin: &str, alt: Option<&str>) -> String {
-    let probe = |b: &str| -> String {
-        std::process::Command::new("sh")
-            .args(["-lc", &format!("PATH=\"/root/.cargo/bin:/usr/local/bin:$PATH\" command -v {b} 2>/dev/null || true")])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default()
+    let mut dirs: Vec<PathBuf> = vec![
+        PathBuf::from("/root/.cargo/bin"),
+        PathBuf::from("/usr/local/sbin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/sbin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/sbin"),
+        PathBuf::from("/bin"),
+    ];
+    if let Ok(path_env) = std::env::var("PATH") {
+        for seg in path_env.split(':') {
+            if !seg.is_empty() {
+                let p = PathBuf::from(seg);
+                if !dirs.contains(&p) {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    let probe = |name: &str| -> Option<String> {
+        for dir in &dirs {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+        None
     };
-    let p = probe(bin);
-    if !p.is_empty() {
+    if let Some(p) = probe(bin) {
         return p;
     }
     if let Some(a) = alt {
-        return probe(a);
+        if let Some(p) = probe(a) {
+            return p;
+        }
     }
     String::new()
 }
 
-fn apt_policy_versions(pkg: &str, alt_pkg: Option<&str>) -> (String, String, bool) {
-    let query = |name: &str| -> (String, String) {
-        let out = std::process::Command::new("apt-cache")
-            .args(["policy", name])
-            .output()
-            .ok();
-        let Some(o) = out else { return (String::new(), String::new()); };
-        let txt = String::from_utf8_lossy(&o.stdout);
-        let mut installed = String::new();
-        let mut candidate = String::new();
-        for line in txt.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("Installed:") {
-                let v = rest.trim();
-                if v != "(none)" {
-                    installed = v.to_string();
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("Candidate:") {
-                let v = rest.trim();
-                if v != "(none)" {
-                    candidate = v.to_string();
-                }
-            }
-        }
-        (installed, candidate)
-    };
-
-    let (mut inst, mut cand) = query(pkg);
-    if inst.is_empty() && cand.is_empty() {
-        if let Some(alt) = alt_pkg {
-            let (i2, c2) = query(alt);
-            inst = i2;
-            cand = c2;
+fn batch_dpkg_installed_versions(pkgs: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    if pkgs.is_empty() {
+        return map;
+    }
+    let out = std::process::Command::new("dpkg-query")
+        .arg("-W")
+        .arg("-f=${Package}\t${Status}\t${Version}\n")
+        .args(pkgs)
+        .output()
+        .ok();
+    let Some(o) = out else { return map; };
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        let mut parts = line.split('\t');
+        let pkg = parts.next().unwrap_or("").trim();
+        let status = parts.next().unwrap_or("").trim();
+        let ver = parts.next().unwrap_or("").trim();
+        if !pkg.is_empty() && status.contains("installed") && !ver.is_empty() {
+            map.insert(pkg.to_string(), ver.to_string());
         }
     }
-    let has_update = !inst.is_empty() && !cand.is_empty() && inst != cand;
-    (inst, cand, has_update)
+    map
 }
 
-fn short_version_from_bin(bin_path: &str) -> String {
-    if bin_path.is_empty() {
-        return String::new();
+fn batch_apt_policy_versions(pkgs: &[&str]) -> std::collections::HashMap<String, (String, String)> {
+    let mut map = std::collections::HashMap::new();
+    if pkgs.is_empty() {
+        return map;
     }
-    let out = std::process::Command::new("sh")
-        .args(["-lc", &format!("{bin_path} --version 2>/dev/null | head -n 1 || true")])
+    let out = std::process::Command::new("apt-cache")
+        .arg("policy")
+        .args(pkgs)
         .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    out.split_whitespace()
-        .find(|tok| tok.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) || tok.starts_with('v'))
-        .unwrap_or("")
-        .trim_matches(|c: char| c == ',' || c == ';' || c == ')')
-        .to_string()
+        .ok();
+    let Some(o) = out else { return map; };
+    let mut current_pkg = String::new();
+    let mut cur_inst = String::new();
+    let mut cur_cand = String::new();
+
+    let flush = |m: &mut std::collections::HashMap<String, (String, String)>, pkg: &str, inst: &str, cand: &str| {
+        if !pkg.is_empty() {
+            m.insert(pkg.to_string(), (inst.to_string(), cand.to_string()));
+        }
+    };
+
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        if !line.starts_with(' ') && line.ends_with(':') {
+            flush(&mut map, &current_pkg, &cur_inst, &cur_cand);
+            current_pkg = line.trim_end_matches(':').trim().to_string();
+            cur_inst.clear();
+            cur_cand.clear();
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Installed:") {
+            let v = rest.trim();
+            if v != "(none)" {
+                cur_inst = v.to_string();
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("Candidate:") {
+            let v = rest.trim();
+            if v != "(none)" {
+                cur_cand = v.to_string();
+            }
+        }
+    }
+    flush(&mut map, &current_pkg, &cur_inst, &cur_cand);
+    map
 }
 
 pub(super) async fn get_env_doctor(
@@ -644,46 +679,67 @@ pub(super) async fn get_env_doctor(
     let check_updates = q.check_updates;
     let container_name = state.container_name.clone();
     let payload = tokio::task::spawn_blocking(move || {
-        if check_updates {
-            let _ = std::process::Command::new("sh")
-                .args(["-lc", "DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/dev/null || true"])
-                .output();
+        let mut all_apt_pkgs: Vec<&str> = Vec::new();
+        for spec in LINUX_TOOLS_CATALOG {
+            if spec.pkg_manager == "apt" {
+                all_apt_pkgs.push(spec.package_name);
+                if let Some(alt) = spec.alt_package {
+                    all_apt_pkgs.push(alt);
+                }
+            }
         }
+
+        let (dpkg_map, policy_map) = if check_updates {
+            let _ = std::process::Command::new("sh")
+                .args(["-lc", "timeout 20 env DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/dev/null || true"])
+                .output();
+            (
+                batch_dpkg_installed_versions(&all_apt_pkgs),
+                batch_apt_policy_versions(&all_apt_pkgs),
+            )
+        } else {
+            (
+                batch_dpkg_installed_versions(&all_apt_pkgs),
+                std::collections::HashMap::new(),
+            )
+        };
+
+        let clean_ver = |v: &str| -> String {
+            let s = v.split(':').last().unwrap_or(v);
+            s.split('+').next().unwrap_or(s).split('-').next().unwrap_or(s).to_string()
+        };
+
         let mut checks = Vec::with_capacity(LINUX_TOOLS_CATALOG.len());
         for spec in LINUX_TOOLS_CATALOG {
             let path = find_bin_path(spec.bin, spec.alt_bin);
             let mut installed = !path.is_empty();
-            let (mut inst_ver, mut cand_ver, mut has_update) = if spec.pkg_manager == "apt" {
-                apt_policy_versions(spec.package_name, spec.alt_package)
-            } else {
-                (String::new(), String::new(), false)
-            };
-            if !installed && !inst_ver.is_empty() {
-                installed = true;
-            }
-            if installed && inst_ver.is_empty() {
-                inst_ver = short_version_from_bin(&path);
-            }
-            if spec.pkg_manager == "npm" && installed && check_updates {
+            let mut inst_ver = String::new();
+            let mut cand_ver = String::new();
+            let mut has_update = false;
+
+            if spec.pkg_manager == "apt" {
+                if let Some((i, c)) = policy_map.get(spec.package_name).or_else(|| spec.alt_package.and_then(|a| policy_map.get(a))) {
+                    inst_ver = i.clone();
+                    cand_ver = c.clone();
+                    has_update = !inst_ver.is_empty() && !cand_ver.is_empty() && inst_ver != cand_ver;
+                } else if let Some(v) = dpkg_map.get(spec.package_name).or_else(|| spec.alt_package.and_then(|a| dpkg_map.get(a))) {
+                    inst_ver = v.clone();
+                }
+                if !installed && !inst_ver.is_empty() {
+                    installed = true;
+                }
+            } else if spec.pkg_manager == "npm" && installed && check_updates {
                 if let Ok(o) = std::process::Command::new("sh")
-                    .args(["-lc", &format!("npm view {} version 2>/dev/null || true", spec.package_name)])
+                    .args(["-lc", &format!("timeout 8 npm view {} version 2>/dev/null || true", spec.package_name)])
                     .output()
                 {
                     let latest = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     if !latest.is_empty() {
-                        cand_ver = latest.clone();
-                        let cur_clean = inst_ver.trim_start_matches('v');
-                        if !cur_clean.is_empty() && cur_clean != latest {
-                            has_update = true;
-                        }
+                        cand_ver = latest;
                     }
                 }
             }
-            // Trim Debian epoch/suffix noise for clean UI display when showing short versions
-            let clean_ver = |v: &str| -> String {
-                let s = v.split(':').last().unwrap_or(v);
-                s.split('+').next().unwrap_or(s).split('-').next().unwrap_or(s).to_string()
-            };
+
             checks.push(json!({
                 "id": spec.id,
                 "name": spec.display_name,

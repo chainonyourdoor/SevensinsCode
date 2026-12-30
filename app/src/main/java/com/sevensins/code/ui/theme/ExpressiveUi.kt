@@ -2,7 +2,6 @@ package com.sevensins.code.ui.theme
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,8 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-val SettingsOuterCorner = 24.dp
-val SettingsInnerCorner = 6.dp
+// MD3 Expressive List tokens: 20dp outer (large-increased), 4dp inner (extra-small), 2dp gap
+val SettingsOuterCorner = 20.dp
+val SettingsInnerCorner = 4.dp
 val SettingsSegmentGap = 2.dp
 
 enum class BadgeTone { PRIMARY, SECONDARY, TERTIARY }
@@ -88,6 +89,7 @@ fun ExpressiveIconBadge(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveSegment(
     index: Int,
@@ -98,21 +100,23 @@ fun ExpressiveSegment(
     content: @Composable () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val round = pressed || selected
     val top by animateDpAsState(
         targetValue = if (round || index == 0) SettingsOuterCorner else SettingsInnerCorner,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        animationSpec = motion.fastSpatialSpec(),
         label = "segTop"
     )
     val bottom by animateDpAsState(
         targetValue = if (round || index == count - 1) SettingsOuterCorner else SettingsInnerCorner,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        animationSpec = motion.fastSpatialSpec(),
         label = "segBottom"
     )
     val fill by animateColorAsState(
         targetValue = if (selected) scheme.secondaryContainer else scheme.surfaceContainer,
+        animationSpec = motion.defaultEffectsSpec(),
         label = "segFill"
     )
     val shape = RoundedCornerShape(

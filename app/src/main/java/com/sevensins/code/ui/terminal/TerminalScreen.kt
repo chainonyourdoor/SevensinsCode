@@ -1,8 +1,6 @@
 package com.sevensins.code.ui.terminal
 
 import android.app.Activity
-import android.content.ClipboardManager
-import android.content.Context
 import android.graphics.Typeface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -21,13 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.TextDecrease
-import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,7 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +69,6 @@ fun TerminalScreen(
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
 
-    var sessionEpoch by remember { mutableIntStateOf(0) }
     var fontSizePx by remember { mutableIntStateOf(30) }
     var ctrlLatched by remember { mutableStateOf(false) }
     var altLatched by remember { mutableStateOf(false) }
@@ -123,8 +114,7 @@ fun TerminalScreen(
         writeToTerminal(seq)
     }
 
-    // Run optional initial command (e.g. cd into workspace or SSH connect) after shell prompt attaches
-    LaunchedEffect(sessionEpoch, activeSession, initialCommand) {
+    LaunchedEffect(activeSession, initialCommand) {
         val sess = activeSession ?: return@LaunchedEffect
         val cmd = initialCommand?.takeIf { it.isNotBlank() }
         if (cmd != null) {
@@ -138,7 +128,7 @@ fun TerminalScreen(
         }
     }
 
-    DisposableEffect(sessionEpoch) {
+    DisposableEffect(containerName) {
         onDispose {
             activeSession?.finishIfRunning()
             activeSession = null
@@ -155,21 +145,23 @@ fun TerminalScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Top Toolbar
+        // Minimal clean top bar (back + title/cwd only)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = {
                     hideIme()
                     onBack()
-                },
-                modifier = Modifier.size(38.dp)
+                }
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
-            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(start = 4.dp, end = 12.dp)) {
                 Text("Terminal", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
                 Text(
                     text = (if (running) containerName.ifBlank { "root" } else "stopped") +
@@ -181,56 +173,6 @@ fun TerminalScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
-                onClick = {
-                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = cb.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-                    if (!text.isNullOrEmpty()) {
-                        val emu = activeBackend?.terminal?.mEmulator
-                        if (emu != null) emu.paste(text) else writeToTerminal(text)
-                    }
-                },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            }
-            IconButton(
-                onClick = { activeBackend?.showSoftInput() },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Rounded.Keyboard, contentDescription = "Keyboard", tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            }
-            IconButton(
-                onClick = { fontSizePx = (fontSizePx - 2).coerceAtLeast(18) },
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(Icons.Rounded.TextDecrease, contentDescription = "Smaller font", tint = scheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-            }
-            IconButton(
-                onClick = { fontSizePx = (fontSizePx + 2).coerceAtMost(64) },
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(Icons.Rounded.TextIncrease, contentDescription = "Larger font", tint = scheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-            }
-            IconButton(
-                onClick = {
-                    activeSession?.finishIfRunning()
-                    running = true
-                    sessionEpoch++
-                },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Restart shell", tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            }
-            IconButton(
-                onClick = {
-                    activeSession?.finishIfRunning()
-                    running = false
-                },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Rounded.Stop, contentDescription = "Stop shell", tint = scheme.error, modifier = Modifier.size(18.dp))
-            }
         }
 
         // Native Termux TerminalView hosted directly inside Compose
@@ -238,83 +180,81 @@ fun TerminalScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            shape = RoundedCornerShape(16.dp),
+                .padding(horizontal = 12.dp),
+            shape = RoundedCornerShape(20.dp),
             color = Color(0xFF0E1117)
         ) {
             if (activity != null) {
-                key(sessionEpoch, containerName) {
-                    AndroidView(
-                        factory = { ctx ->
-                            TerminalView(ctx, null).apply {
-                                setTextSize(fontSizePx)
-                                setTypeface(Typeface.MONOSPACE)
-                                keepScreenOn = true
-                                isFocusableInTouchMode = true
-                                setBackgroundColor(termBg)
+                AndroidView(
+                    factory = { ctx ->
+                        TerminalView(ctx, null).apply {
+                            setTextSize(fontSizePx)
+                            setTypeface(Typeface.MONOSPACE)
+                            keepScreenOn = true
+                            isFocusableInTouchMode = true
+                            setBackgroundColor(termBg)
 
-                                val backend = NativeTerminalBackend(
-                                    terminal = this,
-                                    activity = activity,
-                                    initialFontSizePx = fontSizePx,
-                                    readCtrl = {
-                                        val was = ctrlLatched
-                                        if (was) ctrlLatched = false
-                                        was
-                                    },
-                                    readAlt = {
-                                        val was = altLatched
-                                        if (was) altLatched = false
-                                        was
-                                    },
-                                    onSessionFinished = { running = false },
-                                    onFontSizeChanged = { nextPx -> fontSizePx = nextPx }
-                                )
-                                val session = ContainerTerminalSession.create(backend, containerName)
-                                attachSession(session)
-                                setTerminalViewClient(backend)
-                                activeSession = session
-                                activeBackend = backend
-                                running = true
+                            val backend = NativeTerminalBackend(
+                                terminal = this,
+                                activity = activity,
+                                initialFontSizePx = fontSizePx,
+                                readCtrl = {
+                                    val was = ctrlLatched
+                                    if (was) ctrlLatched = false
+                                    was
+                                },
+                                readAlt = {
+                                    val was = altLatched
+                                    if (was) altLatched = false
+                                    was
+                                },
+                                onSessionFinished = { running = false },
+                                onFontSizeChanged = { nextPx -> fontSizePx = nextPx }
+                            )
+                            val session = ContainerTerminalSession.create(backend, containerName)
+                            attachSession(session)
+                            setTerminalViewClient(backend)
+                            activeSession = session
+                            activeBackend = backend
+                            running = true
 
-                                post {
-                                    requestFocus()
-                                    listOfNotNull(
-                                        mEmulator?.mColors?.mCurrentColors,
-                                        TerminalColors.COLOR_SCHEME.mDefaultColors
-                                    ).forEach { arr ->
-                                        ansiPalette.copyInto(arr, endIndex = 16)
-                                        arr[TextStyle.COLOR_INDEX_FOREGROUND] = termFg
-                                        arr[TextStyle.COLOR_INDEX_BACKGROUND] = termBg
-                                        arr[TextStyle.COLOR_INDEX_CURSOR] = termFg
-                                    }
-                                    invalidate()
-                                    backend.showSoftInput()
+                            post {
+                                requestFocus()
+                                listOfNotNull(
+                                    mEmulator?.mColors?.mCurrentColors,
+                                    TerminalColors.COLOR_SCHEME.mDefaultColors
+                                ).forEach { arr ->
+                                    ansiPalette.copyInto(arr, endIndex = 16)
+                                    arr[TextStyle.COLOR_INDEX_FOREGROUND] = termFg
+                                    arr[TextStyle.COLOR_INDEX_BACKGROUND] = termBg
+                                    arr[TextStyle.COLOR_INDEX_CURSOR] = termFg
                                 }
+                                invalidate()
+                                backend.showSoftInput()
                             }
-                        },
-                        update = { tv ->
-                            tv.setTypeface(Typeface.MONOSPACE)
-                            tv.setTextSize(fontSizePx)
-                            activeBackend?.currentFontSizePx = fontSizePx.toFloat()
-                            tv.onScreenUpdated()
-                        },
-                        modifier = Modifier.fillMaxSize().padding(4.dp)
-                    )
-                }
+                        }
+                    },
+                    update = { tv ->
+                        tv.setTypeface(Typeface.MONOSPACE)
+                        tv.setTextSize(fontSizePx)
+                        activeBackend?.currentFontSizePx = fontSizePx.toFloat()
+                        tv.onScreenUpdated()
+                    },
+                    modifier = Modifier.fillMaxSize().padding(6.dp)
+                )
             }
         }
 
-        // Termux 2x7 Extra Keys grid with chip backgrounds
+        // Termux 2x7 Extra Keys grid with MD3 Expressive chip backgrounds
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ExtraKeyChip("ESC", Modifier.weight(1f)) {
                     ctrlLatched = false; altLatched = false
@@ -339,7 +279,7 @@ fun TerminalScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ExtraKeyChip(
                     label = "TAB",
@@ -378,7 +318,7 @@ private fun ExtraKeyChip(
     val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(if (active) 18.dp else 12.dp),
         color = if (active) scheme.primaryContainer else scheme.surfaceContainerHigh,
         border = BorderStroke(
             width = if (active) 1.dp else 0.75.dp,

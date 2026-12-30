@@ -1,5 +1,6 @@
 package com.sevensins.code.ui.files
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -71,6 +72,10 @@ fun FilesEditorScreen(
     val scheme = MaterialTheme.colorScheme
     var createDialogMode by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
+
+    BackHandler(enabled = openedFile != null) {
+        onCloseFile()
+    }
 
     Column(
         modifier = Modifier

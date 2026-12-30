@@ -6,7 +6,9 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -20,12 +22,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.sevensins.code.R
 import com.sevensins.code.data.ThemeMode
@@ -179,28 +179,19 @@ private fun ColorScheme.amoledSurfaces(): ColorScheme = copy(
     outlineVariant = Color(0xFF2C2C31)
 )
 
+// Official MD3 Expressive corner scale (4 / 8 / 12 / 16 / 28dp)
 private val ExpressiveShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
-private val ExpressiveTypography = Typography(
-    headlineMedium = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.SemiBold, fontSize = 26.sp, lineHeight = 34.sp, letterSpacing = (-0.25).sp),
-    headlineSmall = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.25).sp),
-    titleLarge = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = (-0.2).sp),
-    titleMedium = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = 0.1.sp),
-    titleSmall = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
-    bodyLarge = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Normal, fontSize = 15.5.sp, lineHeight = 23.sp, letterSpacing = 0.25.sp),
-    bodyMedium = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.2.sp),
-    bodySmall = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.35.sp),
-    labelLarge = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-    labelMedium = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.4.sp),
-    labelSmall = TextStyle(fontFamily = AppTextFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = 0.4.sp)
-)
+// Passing fontFamily enables proper emphasized weights across all 15 MD3 Expressive styles
+private val ExpressiveTypography = Typography(fontFamily = AppTextFamily)
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SevensinsCodeTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -234,8 +225,9 @@ fun SevensinsCodeTheme(
     CompositionLocalProvider(
         LocalStatusColors provides if (dark) StatusDark else StatusLight
     ) {
-        MaterialTheme(
+        MaterialExpressiveTheme(
             colorScheme = colorScheme,
+            motionScheme = MotionScheme.expressive(),
             typography = ExpressiveTypography,
             shapes = ExpressiveShapes,
             content = content

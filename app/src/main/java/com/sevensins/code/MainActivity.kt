@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -235,6 +236,14 @@ private fun SevensinsCodeApp(
         }
     }
 
+    // Layered system back / swipe-back navigation (never exit app from sub-screens or open drawer)
+    BackHandler(enabled = activeScreen != AppScreen.CHAT && (activeScreen != AppScreen.SETUP || droidspacesStatus.daemonReady)) {
+        vm.navigateTo(AppScreen.CHAT)
+    }
+    BackHandler(enabled = activeScreen == AppScreen.CHAT && drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -391,7 +400,8 @@ private fun SevensinsCodeApp(
                             onForkSession = vm::forkSession,
                             onStopGoal = vm::stopGoal,
                             onResumeGoal = vm::resumeGoal,
-                            onNewSession = { vm.createNewSession() }
+                            onNewSession = { vm.createNewSession() },
+                            onReconnect = vm::reconnectNow
                         )
                     }
 
@@ -542,6 +552,7 @@ private fun SevensinsCodeApp(
                             vm.refreshInspector()
                             vm.refreshCodeIntelligence()
                         },
+                        onLoadTools = { vm.refreshEnvTools(checkUpdates = false) },
                         onCheckToolUpdates = { vm.refreshEnvTools(checkUpdates = true) },
                         onRunToolAction = vm::runEnvToolAction,
                         onOpenStats = { vm.navigateTo(AppScreen.STATS) },

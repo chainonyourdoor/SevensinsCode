@@ -1,6 +1,7 @@
 package com.sevensins.code.ui.settings
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -51,7 +53,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -172,6 +176,7 @@ fun SettingsScreen(
     autoApprove: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onLoadTools: () -> Unit,
     onCheckToolUpdates: () -> Unit,
     onRunToolAction: (toolId: String, action: String) -> Unit,
     onOpenStats: () -> Unit,
@@ -218,6 +223,10 @@ fun SettingsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var importDraft by remember { mutableStateOf("") }
 
+    BackHandler(enabled = currentPage != null) {
+        currentPage = null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -227,7 +236,10 @@ fun SettingsScreen(
             .imePadding()
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { if (currentPage != null) currentPage = null else onBack() }) {
@@ -524,6 +536,7 @@ fun SettingsScreen(
                         envDoctor = envDoctor,
                         jobs = envToolJobs,
                         checkingUpdates = checkingToolUpdates,
+                        onLoadTools = onLoadTools,
                         onCheckUpdates = onCheckToolUpdates,
                         onRunAction = onRunToolAction
                     )
@@ -564,12 +577,13 @@ private sealed interface LinuxToolRow {
     data class ProgressItem(val tool: EnvToolCheck, val job: EnvToolJobData) : LinuxToolRow
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LinuxToolsSettingsPage(
     envDoctor: EnvDoctorData,
     jobs: Map<String, EnvToolJobData>,
     checkingUpdates: Boolean,
+    onLoadTools: () -> Unit,
     onCheckUpdates: () -> Unit,
     onRunAction: (toolId: String, action: String) -> Unit
 ) {
@@ -577,6 +591,12 @@ private fun LinuxToolsSettingsPage(
     val statusColors = LocalStatusColors.current
     val installedCount = envDoctor.tools.count { it.installed }
     val updatesCount = envDoctor.tools.count { it.installed && it.hasUpdate }
+
+    LaunchedEffect(Unit) {
+        if (envDoctor.tools.isEmpty()) {
+            onLoadTools()
+        }
+    }
 
     ExpressiveCard {
         Row(
@@ -602,7 +622,7 @@ private fun LinuxToolsSettingsPage(
             FilledTonalButton(
                 onClick = onCheckUpdates,
                 enabled = !checkingUpdates,
-                shape = CircleShape
+                shapes = ButtonDefaults.shapes()
             ) {
                 if (checkingUpdates) {
                     CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
@@ -715,7 +735,7 @@ private fun LinuxToolsSettingsPage(
                                     FilledTonalButton(
                                         onClick = { onRunAction(tool.id, "install") },
                                         enabled = !isBusy,
-                                        shape = CircleShape
+                                        shapes = ButtonDefaults.shapes()
                                     ) {
                                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
@@ -726,7 +746,7 @@ private fun LinuxToolsSettingsPage(
                                         Button(
                                             onClick = { onRunAction(tool.id, "update") },
                                             enabled = !isBusy,
-                                            shape = CircleShape
+                                            shapes = ButtonDefaults.shapes()
                                         ) {
                                             Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(5.dp))

@@ -213,6 +213,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppResumed() {
         daemonClient.ensureConnected()
+        viewModelScope.launch {
+            daemonClient.refreshState()
+        }
+    }
+
+    fun reconnectNow() {
+        daemonClient.ensureConnected()
+        viewModelScope.launch {
+            val ok = daemonClient.refreshState().isSuccess
+            if (!ok) {
+                val resynced = connectionManager.resyncTokenAndReconnect()
+                if (resynced) {
+                    daemonClient.refreshState()
+                } else {
+                    showToast("Reconnecting to Linux container…")
+                }
+            }
+        }
     }
 
     fun clearToast() {
@@ -474,6 +492,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val atts = _pendingAttachments.value
         if (trimmed.isEmpty() && atts.isEmpty()) return
         viewModelScope.launch {
+            if (!engineState.value.connected) {
+                daemonClient.ensureConnected()
+            }
             val isBusy = engineState.value.busy
             val res = if (isBusy && !trimmed.startsWith("/")) {
                 daemonClient.enqueuePrompt(trimmed, "steer", atts)
@@ -486,6 +507,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _pendingAttachments.value = emptyList()
                 if (isBusy && !trimmed.startsWith("/")) {
                     showToast("Queued as mid-run steering note")
+                } else {
+                    // Sync immediately over HTTP so the user message & live spinner never stall if WS lagged
+                    daemonClient.refreshState()
                 }
             }
         }

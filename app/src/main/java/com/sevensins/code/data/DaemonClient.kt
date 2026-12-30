@@ -37,7 +37,7 @@ class DaemonClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(12, TimeUnit.SECONDS)
         .build()
 
     private val _state = MutableStateFlow(EngineUiState())
@@ -134,6 +134,13 @@ class DaemonClient(
     fun ensureConnected() {
         if (desiredConnected && !_state.value.connected && !_state.value.connecting && baseUrl.isNotEmpty() && authToken.isNotEmpty()) {
             openWebSocket()
+        }
+    }
+
+    suspend fun refreshState(): Result<Unit> {
+        if (baseUrl.isEmpty() || authToken.isEmpty()) return Result.failure(IllegalStateException("Not connected"))
+        return apiRequest("GET", "/api/state").map { obj ->
+            applySnapshot(obj)
         }
     }
 

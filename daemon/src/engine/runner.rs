@@ -167,8 +167,12 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     let mut turn_error: Option<String> = None;
     let mut stop_hook_nudged = false;
 
-    // Lazy-connect configured native MCP servers once per daemon/reload
-    params.mcp.ensure_loaded(Some(&cwd_path)).await;
+    // Lazy-connect configured native MCP servers once per daemon/reload (bounded timeout so broken MCP can never freeze chat)
+    let _ = tokio::time::timeout(
+        Duration::from_secs(8),
+        params.mcp.ensure_loaded(Some(&cwd_path)),
+    )
+    .await;
 
     for iter in 0..MAX_AGENT_ITERATIONS {
         if *params.cancel_rx.borrow() {

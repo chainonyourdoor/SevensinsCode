@@ -1,6 +1,7 @@
 package com.sevensins.code.ui.chat
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -149,7 +150,8 @@ fun ChatScreen(
     onForkSession: () -> Unit,
     onStopGoal: () -> Unit,
     onResumeGoal: () -> Unit,
-    onNewSession: () -> Unit
+    onNewSession: () -> Unit,
+    onReconnect: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     var input by remember { mutableStateOf("") }
@@ -165,6 +167,11 @@ fun ChatScreen(
     var findOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    BackHandler(enabled = findOpen) {
+        findOpen = false
+        findQuery = ""
+    }
 
     LaunchedEffect(voiceDraftText) {
         if (!voiceDraftText.isNullOrBlank()) {
@@ -257,11 +264,11 @@ fun ChatScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // MainHeader: Menu | Model Picker + Thinking Pill | Files | Overflow Menu
+        // MainHeader: Menu | Model Picker + Mode + Thinking Pill | Files | Overflow Menu
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = 56.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -533,6 +540,48 @@ fun ChatScreen(
             }
         }
 
+        AnimatedVisibility(visible = !state.connected) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = if (state.connecting) scheme.secondaryContainer else scheme.errorContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.connecting) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = scheme.onSecondaryContainer)
+                    }
+                    Text(
+                        text = if (state.connecting) "Reconnecting to Linux core…" else (state.lastError ?: "Disconnected from Linux core"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (state.connecting) scheme.onSecondaryContainer else scheme.onErrorContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!state.connecting) {
+                        Surface(
+                            onClick = onReconnect,
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerLowest
+                        ) {
+                            Text(
+                                text = "Reconnect",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = findOpen) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -717,8 +766,8 @@ fun ChatScreen(
             }
         }
 
-        // Floating Pill MessageComposer (Material 3 Expressive)
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        // Floating Pill MessageComposer (Material 3 Expressive, 16dp compact horizontal margin)
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = scheme.surfaceContainerHigh,
@@ -873,6 +922,7 @@ fun ChatScreen(
     if (showModelSheet) {
         ModalBottomSheet(
             onDismissRequest = { showModelSheet = false },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = scheme.surfaceContainerLow
         ) {
             ModelPickerBottomSheet(

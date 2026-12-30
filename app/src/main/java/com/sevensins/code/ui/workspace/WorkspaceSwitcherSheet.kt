@@ -91,6 +91,7 @@ fun WorkspaceSwitcherSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = scheme.surfaceContainerLow
     ) {
         Column(
