@@ -22,13 +22,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -92,7 +92,7 @@ fun FilesEditorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onCloseFile, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Close file", tint = CodeColors.TextPrimary)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close file", tint = CodeColors.TextPrimary)
                 }
                 Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Text(
@@ -168,7 +168,7 @@ fun FilesEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = CodeColors.TextPrimary)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = CodeColors.TextPrimary)
             }
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text("Workspace Files", color = CodeColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -187,7 +187,7 @@ fun FilesEditorScreen(
                 }
             }
             IconButton(onClick = { createDialogMode = "file"; newName = "" }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.NoteAdd, contentDescription = "New file", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = "New file", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = { createDialogMode = "dir"; newName = "" }, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))

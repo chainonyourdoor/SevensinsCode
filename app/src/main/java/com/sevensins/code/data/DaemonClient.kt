@@ -263,7 +263,7 @@ class DaemonClient(
                     onAuthRejected()
                     return@withContext Result.failure(IllegalStateException("Unauthorized (401)"))
                 }
-                val text = resp.body?.string().orEmpty()
+                val text = resp.body.string()
                 val obj = try {
                     if (text.trim().startsWith("{")) JSONObject(text)
                     else JSONObject().put("raw", text)

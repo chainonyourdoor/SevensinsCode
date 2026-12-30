@@ -6,7 +6,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -45,12 +44,16 @@ class DroidspacesController(private val context: Context) {
         private const val DAEMON_SHA_ASSET = "daemon/sevensinscoded.sha256"
         private const val DAEMON_PORT_START = 8900
         private const val DAEMON_PORT_END = 8999
-        private const val ANDROID_BIND_MOUNT = "/storage/emulated/0:/mnt/android"
+        private const val ANDROID_STORAGE_SRC = "/storage/emulated/0"
+        private const val ANDROID_STORAGE_DEST = "/mnt/android"
         private const val SERVICE_NAME = "sevensinscode.service"
         private const val BIN_PATH = "/usr/local/bin/sevensinscoded"
         private const val ENV_PATH = "/etc/sevensinscode/env"
         private const val TOKEN_PATH = "/etc/sevensinscode/token"
         private const val DATA_DIR = "/var/lib/sevensinscode"
+
+        private val ANSI_REGEX = Regex("\\u001B\\[[0-9;]*[A-Za-z]")
+        private val PORT_PAIR_REGEX = Regex("^(\\d+)(?::(\\d+))?(?:/(?:tcp|udp))?$", RegexOption.IGNORE_CASE)
 
         private val CANDIDATE_BINARIES = listOf(
             "/data/local/Droidspaces/bin/droidspaces",
@@ -70,6 +73,8 @@ class DroidspacesController(private val context: Context) {
         .build()
 
     private data class ShellResult(val exitCode: Int, val stdout: String, val stderr: String)
+
+    private fun stripAnsi(s: String): String = ANSI_REGEX.replace(s, "").trim()
 
     private fun runSu(script: String, timeoutSec: Long = 20): ShellResult {
         return try {
@@ -111,8 +116,7 @@ class DroidspacesController(private val context: Context) {
                 "command -v droidspaces 2>/dev/null || true",
             8
         )
-        val found = r.stdout.lines().firstOrNull { it.trim().startsWith("/") }?.trim()
-        return found?.takeIf { it.isNotEmpty() }
+        return r.stdout.lines().firstOrNull { it.trim().startsWith("/") }?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun findContainersRoot(): String {
@@ -142,7 +146,7 @@ class DroidspacesController(private val context: Context) {
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext DaemonHealthInfo(false)
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body.string()
                 val obj = JSONObject(body)
                 val service = obj.optString("service", "")
                 val ok = obj.optBoolean("ok", false) && service == "sevensinscoded"
@@ -158,6 +162,55 @@ class DroidspacesController(private val context: Context) {
         } catch (_: Exception) {
             DaemonHealthInfo(false)
         }
+    }
+
+    private fun extractDelimited(text: String, startMarker: String, endMarker: String): String {
+        val s = text.indexOf(startMarker)
+        if (s < 0) return ""
+        val after = s + startMarker.length
+        val e = text.indexOf(endMarker, after)
+        return if (e < 0) text.substring(after).trim() else text.substring(after, e).trim()
+    }
+
+    private fun parseKeyValueConfig(raw: String): LinkedHashMap<String, String> {
+        val map = LinkedHashMap<String, String>()
+        raw.lines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+            val idx = trimmed.indexOf('=')
+            if (idx > 0) {
+                val k = trimmed.substring(0, idx).trim()
+                val v = trimmed.substring(idx + 1).trim().trim('"', '\'')
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun parseDaemonPort(portForwards: String): Int? {
+        for (rawTok in portForwards.split(",", ";", " ")) {
+            val tok = rawTok.trim().trim('"', '\'')
+            if (tok.isEmpty()) continue
+            val m = PORT_PAIR_REGEX.matchEntire(tok) ?: continue
+            val hostPort = m.groupValues[1].toIntOrNull() ?: continue
+            if (hostPort in DAEMON_PORT_START..DAEMON_PORT_END) {
+                return hostPort
+            }
+        }
+        return null
+    }
+
+    private fun parseStorageMode(cfg: Map<String, String>, legacyAndroidStorage: Boolean): AndroidStorageMode {
+        val binds = (cfg["bind_mounts"] ?: "").trim().trim('"', '\'')
+        for (rawSpec in binds.split(",")) {
+            val spec = rawSpec.trim().trim('"', '\'')
+            val parts = spec.split(":")
+            if (parts.size >= 2 && parts[1] == ANDROID_STORAGE_DEST) {
+                val opt = parts.getOrNull(2)?.lowercase()?.trim('"', '\'') ?: "rw"
+                return if (opt == "ro") AndroidStorageMode.READ_ONLY else AndroidStorageMode.READ_WRITE
+            }
+        }
+        return if (legacyAndroidStorage) AndroidStorageMode.READ_WRITE else AndroidStorageMode.OFF
     }
 
     suspend fun scan(): DroidspacesScanResult = withContext(Dispatchers.IO) {
@@ -179,241 +232,264 @@ class DroidspacesController(private val context: Context) {
                 error = "Droidspaces binary not found in /data/local/Droidspaces/bin/droidspaces."
             )
         }
-
-        val scanRes = runSu("${q(bin)} scan 2>/dev/null || true", 15)
-        val parsed = parseScanJson(scanRes.stdout)
         val rootDir = findContainersRoot()
-        val enriched = mutableListOf<DroidspacesContainer>()
 
-        if (parsed.isNotEmpty()) {
-            for (c in parsed) {
-                val cfg = readContainerConfig(rootDir, c.name)
-                enriched.add(
-                    c.copy(
-                        daemonPort = cfg.daemonPort,
-                        storageMode = cfg.storageMode,
-                        portForwards = cfg.portForwards
-                    )
-                )
-            }
-        } else {
-            val lsRes = runSu("ls -1 ${q(rootDir)} 2>/dev/null || true", 8)
-            val names = lsRes.stdout.lines().map { it.trim() }.filter { validContainerName(it) }
-            for (name in names) {
-                val cfg = readContainerConfig(rootDir, name)
-                val running = isContainerRunning(bin, name)
-                enriched.add(
-                    DroidspacesContainer(
-                        name = name,
-                        running = running,
-                        daemonPort = cfg.daemonPort,
-                        storageMode = cfg.storageMode,
-                        portForwards = cfg.portForwards
-                    )
-                )
+        val scanScript = buildString {
+            append("echo '__DS_SHOW_START__'\n")
+            append("${q(bin)} --json show 2>/dev/null || true\n")
+            append("echo '__DS_SHOW_END__'\n")
+            append("if [ -d ${q(rootDir)} ]; then\n")
+            append("  for d in ${q(rootDir)}/*; do\n")
+            append("    [ -d \"\$d\" ] || continue\n")
+            append("    name=\$(basename \"\$d\")\n")
+            append("    echo \"__DS_CFG_START:\${name}__\"\n")
+            append("    cat \"\$d/container.config\" 2>/dev/null || true\n")
+            append("    echo '__DS_CFG_END__'\n")
+            append("  done\n")
+            append("fi\n")
+        }
+        val out = runSu(scanScript, 18).stdout
+
+        val runningMap = mutableMapOf<String, JSONObject>()
+        val showBlock = extractDelimited(out, "__DS_SHOW_START__", "__DS_SHOW_END__")
+        runCatching {
+            val idx = showBlock.indexOf('{')
+            if (idx >= 0) {
+                val root = JSONObject(showBlock.substring(idx))
+                val arr = root.optJSONArray("running")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "").trim()
+                        if (validContainerName(name)) runningMap[name] = obj
+                    }
+                }
             }
         }
+
+        val configMap = mutableMapOf<String, Map<String, String>>()
+        val cfgRegex = Regex("__DS_CFG_START:([^\\n]+)__\\n([\\s\\S]*?)__DS_CFG_END__")
+        cfgRegex.findAll(out).forEach { m ->
+            val name = m.groupValues[1].trim()
+            if (validContainerName(name)) {
+                configMap[name] = parseKeyValueConfig(m.groupValues[2])
+            }
+        }
+
+        val liveInfoMap = mutableMapOf<String, JSONObject>()
+        val runningNames = runningMap.keys.filter { validContainerName(it) }.sorted()
+        if (runningNames.isNotEmpty()) {
+            val infoScript = buildString {
+                runningNames.forEach { n ->
+                    append("echo \"__DS_INFO_START:$n\"\n")
+                    append("${q(bin)} --name=${q(n)} --json info 2>/dev/null || true\n")
+                    append("echo '__DS_INFO_END__'\n")
+                }
+            }
+            val infoOut = runSu(infoScript, 15).stdout
+            val infoRegex = Regex("__DS_INFO_START:([^\\n]+)\\n([\\s\\S]*?)__DS_INFO_END__")
+            infoRegex.findAll(infoOut).forEach { m ->
+                val n = m.groupValues[1].trim()
+                val body = m.groupValues[2]
+                val idx = body.indexOf('{')
+                if (idx >= 0) {
+                    runCatching { liveInfoMap[n] = JSONObject(body.substring(idx)) }
+                }
+            }
+        }
+
+        val allNames = (configMap.keys + runningMap.keys).filter { validContainerName(it) }.sorted()
+        val containers = allNames.map { name ->
+            val cfg = configMap[name].orEmpty()
+            val runObj = runningMap[name]
+            val info = liveInfoMap[name]
+            val os = info?.optString("os", "")?.ifBlank { null }
+                ?: runObj?.optString("os", "")?.ifBlank { null }
+                ?: "Linux"
+            val netMode = (info?.optString("networking_mode", "")?.ifBlank { null }
+                ?: cfg["net_mode"]
+                ?: "nat").lowercase()
+            val natIp = info?.optString("nat_ip", "")?.ifBlank { null }
+                ?: cfg["static_nat_ip"]
+                ?: ""
+            val portForwards = info?.optString("port_forwards", "")?.ifBlank { null }
+                ?: cfg["port_forwards"]
+                ?: ""
+            val cfgLegacyStorage = (cfg["enable_android_storage"] ?: "").lowercase() in setOf("1", "true", "yes", "on")
+            val androidStorage = if (info != null && info.has("android_storage")) {
+                info.optInt("android_storage", if (cfgLegacyStorage) 1 else 0) == 1
+            } else {
+                cfgLegacyStorage
+            }
+            val ramUsedKb = info?.optLong("ram_used_kb", -1L)?.takeIf { it >= 0 }
+                ?: runObj?.optLong("ram_used_kb", -1L)?.takeIf { it >= 0 }
+            val uptime = info?.optString("uptime", "")?.ifBlank { null }
+                ?: runObj?.optString("uptime", "")
+                ?: ""
+            val pid = info?.optInt("pid", 0)?.takeIf { it > 0 }
+                ?: runObj?.optInt("pid", 0)?.takeIf { it > 0 }
+
+            DroidspacesContainer(
+                name = name,
+                running = runObj != null,
+                daemonPort = parseDaemonPort(portForwards),
+                storageMode = parseStorageMode(cfg, androidStorage),
+                portForwards = portForwards,
+                hostname = cfg["hostname"] ?: runObj?.optString("hostname", name) ?: name,
+                os = os,
+                pid = pid,
+                netMode = netMode,
+                natIp = natIp,
+                ramUsedKb = ramUsedKb,
+                uptime = uptime
+            )
+        }.sortedWith(compareByDescending<DroidspacesContainer> { it.running }.thenBy { it.name.lowercase() })
 
         DroidspacesScanResult(
             rootAvailable = true,
             binaryInstalled = true,
-            containers = enriched.sortedWith(
-                compareByDescending<DroidspacesContainer> { it.running }.thenBy { it.name.lowercase() }
-            )
+            containers = containers
         )
     }
 
-    private fun parseScanJson(raw: String): List<DroidspacesContainer> {
-        val text = raw.trim()
-        if (text.isEmpty()) return emptyList()
-        val startIdx = text.indexOfFirst { it == '[' || it == '{' }
-        if (startIdx < 0) return emptyList()
-        val jsonText = text.substring(startIdx)
-        return try {
-            val arr: JSONArray = if (jsonText.startsWith("[")) {
-                JSONArray(jsonText)
-            } else {
-                val obj = JSONObject(jsonText)
-                obj.optJSONArray("containers") ?: return emptyList()
-            }
-            val out = mutableListOf<DroidspacesContainer>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("name", "").trim()
-                if (!validContainerName(name)) continue
-                val statusStr = o.optString("status", "").lowercase()
-                val running = o.optBoolean("running", false) ||
-                    statusStr == "running" ||
-                    statusStr == "active" ||
-                    o.optInt("pid", 0) > 0
-                out.add(
-                    DroidspacesContainer(
-                        name = name,
-                        running = running,
-                        hostname = o.optString("hostname", ""),
-                        os = o.optString("os", o.optString("distro", "")),
-                        pid = o.optInt("pid", 0).takeIf { it > 0 },
-                        netMode = o.optString("net_mode", o.optString("network_mode", "")),
-                        natIp = o.optString("nat_ip", o.optString("ip", "")),
-                        ramUsedKb = o.optLong("ram_used_kb", -1L).takeIf { it >= 0 },
-                        uptime = o.optString("uptime", "")
-                    )
-                )
-            }
-            out
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
+    private fun allocatePort(targetName: String, containers: List<DroidspacesContainer>): Int {
+        val target = containers.find { it.name == targetName }
+        val usedByOthers = containers
+            .filter { it.name != targetName }
+            .mapNotNull { it.daemonPort }
+            .toSet()
 
-    private data class ParsedContainerConfig(
-        val daemonPort: Int?,
-        val storageMode: AndroidStorageMode,
-        val portForwards: String,
-        val rawMap: LinkedHashMap<String, String>
-    )
-
-    private fun readContainerConfig(rootDir: String, name: String): ParsedContainerConfig {
-        val cfgPath = "$rootDir/$name/container.config"
-        val res = runSu("cat ${q(cfgPath)} 2>/dev/null || true", 8)
-        val map = LinkedHashMap<String, String>()
-        res.stdout.lines().forEach { line ->
-            val trimmed = line.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
-            val idx = trimmed.indexOf('=')
-            if (idx > 0) {
-                val k = trimmed.substring(0, idx).trim()
-                val v = trimmed.substring(idx + 1).trim().trim('"')
-                map[k] = v
-            }
-        }
-        val portForwards = map["port_forwards"] ?: map["PORT_FORWARDS"] ?: ""
-        val daemonPort = parseDaemonPort(portForwards)
-        val binds = map["bind_mounts"] ?: map["BIND_MOUNTS"] ?: ""
-        val storageMode = when {
-            binds.contains("$ANDROID_BIND_MOUNT:rw") ||
-                (binds.contains(ANDROID_BIND_MOUNT) && !binds.contains("$ANDROID_BIND_MOUNT:ro")) ->
-                AndroidStorageMode.READ_WRITE
-            binds.contains("$ANDROID_BIND_MOUNT:ro") -> AndroidStorageMode.READ_ONLY
-            else -> AndroidStorageMode.OFF
-        }
-        return ParsedContainerConfig(daemonPort, storageMode, portForwards, map)
-    }
-
-    private fun parseDaemonPort(portForwards: String): Int? {
-        for (token in portForwards.split(",", ";", " ").map { it.trim() }.filter { it.isNotEmpty() }) {
-            val clean = token.substringBefore("/")
-            val parts = clean.split(":")
-            val hostPort = parts.firstOrNull()?.toIntOrNull() ?: continue
-            if (hostPort in DAEMON_PORT_START..DAEMON_PORT_END) {
-                return hostPort
-            }
-        }
-        return null
-    }
-
-    private fun allocatePortForContainer(rootDir: String, targetName: String): Int {
-        val used = mutableSetOf<Int>()
-        val ls = runSu("ls -1 ${q(rootDir)} 2>/dev/null || true", 8)
-        for (name in ls.stdout.lines().map { it.trim() }.filter { validContainerName(it) }) {
-            val cfg = readContainerConfig(rootDir, name)
-            if (name == targetName && cfg.daemonPort != null) {
-                return cfg.daemonPort
-            }
-            if (cfg.daemonPort != null) used.add(cfg.daemonPort)
+        val existing = target?.daemonPort
+        if (existing != null && existing in DAEMON_PORT_START..DAEMON_PORT_END && existing !in usedByOthers) {
+            return existing
         }
         for (port in DAEMON_PORT_START..DAEMON_PORT_END) {
-            if (port !in used) return port
+            if (port !in usedByOthers) return port
         }
         return DAEMON_PORT_START
     }
 
-    private fun isContainerRunning(bin: String, name: String): Boolean {
-        val r = runSu("${q(bin)} --name=${q(name)} status 2>/dev/null || true", 8)
-        val out = r.stdout.lowercase()
-        return r.exitCode == 0 && (out.contains("running") || out.contains("active"))
-    }
-
-    private fun updateContainerConfigIfNeeded(
+    /**
+     * Atomically updates container.config using UNQUOTED Droidspaces key=value syntax
+     * and auto-repairs any previously quoted port_forwards / bind_mounts entries.
+     */
+    private fun ensureContainerConfig(
         rootDir: String,
         name: String,
         port: Int,
         storageMode: AndroidStorageMode
-    ): Boolean {
+    ): Result<Boolean> {
         val cfgPath = "$rootDir/$name/container.config"
-        val exists = runSu("[ -f ${q(cfgPath)} ] && echo yes || echo no", 6).stdout.trim() == "yes"
-        if (!exists) return false
+        val raw = runSu("cat ${q(cfgPath)} 2>/dev/null || true", 8).stdout
+        if (raw.isBlank()) return Result.success(false)
 
-        val res = runSu("cat ${q(cfgPath)}", 8)
-        if (res.exitCode != 0) return false
-
+        val lines = raw.lines().toMutableList()
+        val map = parseKeyValueConfig(raw)
         var changed = false
-        val desiredPortEntry = "$port:$port"
-        val lines = res.stdout.lines().toMutableList()
-        var foundPorts = false
-        var foundBinds = false
 
-        for (i in lines.indices) {
-            val raw = lines[i]
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("#") || !trimmed.contains("=")) continue
-            val key = trimmed.substringBefore("=").trim()
-            val value = trimmed.substringAfter("=").trim().trim('"')
+        // Detect whether raw file currently has broken quotes on port_forwards / bind_mounts
+        val rawPortsLine = lines.firstOrNull { it.trim().startsWith("port_forwards=") }.orEmpty()
+        val rawBindsLine = lines.firstOrNull { it.trim().startsWith("bind_mounts=") }.orEmpty()
+        val hadQuotedPorts = rawPortsLine.contains('"') || rawPortsLine.contains('\'')
+        val hadQuotedBinds = rawBindsLine.contains('"') || rawBindsLine.contains('\'')
 
-            if (key.equals("port_forwards", ignoreCase = true)) {
-                foundPorts = true
-                val entries = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-                val already = entries.any { it.substringBefore("/") == desiredPortEntry }
-                if (!already) {
-                    entries.removeAll { tok ->
-                        val hp = tok.substringBefore("/").substringBefore(":").toIntOrNull()
-                        hp != null && hp in DAEMON_PORT_START..DAEMON_PORT_END
-                    }
-                    entries.add(desiredPortEntry)
-                    lines[i] = "$key=\"${entries.joinToString(",")}\""
-                    changed = true
+        val netMode = (map["net_mode"] ?: "nat").lowercase()
+        if (netMode != "host") {
+            val existingPorts = (map["port_forwards"] ?: "").trim()
+            val portList = existingPorts
+                .split(',')
+                .map { it.trim().trim('"', '\'') }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            val desiredSpec = "$port:$port"
+            val hasDesired = portList.any {
+                it == desiredSpec || it == "$port" || it.startsWith("$port:$port/")
+            }
+            if (!hasDesired || hadQuotedPorts) {
+                portList.removeAll { spec ->
+                    val m = PORT_PAIR_REGEX.matchEntire(spec)
+                    val hp = m?.groupValues?.get(1)?.toIntOrNull()
+                    val cp = m?.groupValues?.get(2)?.toIntOrNull() ?: hp
+                    hp != null && hp == cp && hp in DAEMON_PORT_START..DAEMON_PORT_END
                 }
-            } else if (key.equals("bind_mounts", ignoreCase = true)) {
-                foundBinds = true
-                val entries = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-                val cleaned = entries.filterNot { it.startsWith(ANDROID_BIND_MOUNT) }.toMutableList()
-                when (storageMode) {
-                    AndroidStorageMode.READ_ONLY -> cleaned.add("$ANDROID_BIND_MOUNT:ro")
-                    AndroidStorageMode.READ_WRITE -> cleaned.add("$ANDROID_BIND_MOUNT:rw")
-                    AndroidStorageMode.OFF -> Unit
-                }
-                val newVal = cleaned.joinToString(",")
-                if (newVal != value) {
-                    lines[i] = "$key=\"$newVal\""
-                    changed = true
-                }
+                portList.add(desiredSpec)
+                val newVal = portList.joinToString(",")
+                val idx = lines.indexOfFirst { it.trim().startsWith("port_forwards=") }
+                if (idx >= 0) lines[idx] = "port_forwards=$newVal"
+                else lines.add("port_forwards=$newVal")
+                changed = true
             }
         }
 
-        if (!foundPorts) {
-            lines.add("port_forwards=\"$desiredPortEntry\"")
+        val legacyStorageVal = (map["enable_android_storage"] ?: "").lowercase()
+        if (legacyStorageVal in setOf("1", "true", "yes", "on")) {
+            for (i in lines.indices) {
+                if (lines[i].trim().startsWith("enable_android_storage=")) {
+                    lines[i] = "enable_android_storage=0"
+                }
+            }
             changed = true
         }
-        if (!foundBinds && storageMode != AndroidStorageMode.OFF) {
-            val suffix = if (storageMode == AndroidStorageMode.READ_WRITE) "rw" else "ro"
-            lines.add("bind_mounts=\"$ANDROID_BIND_MOUNT:$suffix\"")
+
+        val existingBinds = (map["bind_mounts"] ?: "").trim()
+        val bindList = existingBinds
+            .split(',')
+            .map { it.trim().trim('"', '\'') }
+            .filter { it.isNotEmpty() }
+            .filterNot { spec ->
+                val parts = spec.split(':')
+                parts.size >= 2 && parts[1] == ANDROID_STORAGE_DEST
+            }
+            .toMutableList()
+
+        when (storageMode) {
+            AndroidStorageMode.OFF -> Unit
+            AndroidStorageMode.READ_ONLY -> bindList.add("$ANDROID_STORAGE_SRC:$ANDROID_STORAGE_DEST:ro")
+            AndroidStorageMode.READ_WRITE -> bindList.add("$ANDROID_STORAGE_SRC:$ANDROID_STORAGE_DEST:rw")
+        }
+
+        val newBindsVal = bindList.joinToString(",")
+        if (newBindsVal != existingBinds || hadQuotedBinds) {
+            val idx = lines.indexOfFirst { it.trim().startsWith("bind_mounts=") }
+            if (newBindsVal.isEmpty()) {
+                if (idx >= 0) lines.removeAt(idx)
+            } else if (idx >= 0) {
+                lines[idx] = "bind_mounts=$newBindsVal"
+            } else {
+                lines.add("bind_mounts=$newBindsVal")
+            }
             changed = true
         }
 
         if (changed) {
-            val content = lines.joinToString("\n") + "\n"
-            val writeRes = runSu("cat << 'SEVENSINSCODE_CFG_EOF' > ${q(cfgPath)}\n$content\nSEVENSINSCODE_CFG_EOF", 10)
-            return writeRes.exitCode == 0
+            val tmpLocal = File(context.cacheDir, "container.config.tmp")
+            val remoteTmp = "$rootDir/$name/.container.config.tmp.${System.currentTimeMillis()}"
+            try {
+                tmpLocal.writeText(lines.joinToString("\n").trimEnd() + "\n")
+                tmpLocal.setReadable(true, false)
+                val writeOut = runSu(
+                    "cp ${q(tmpLocal.absolutePath)} ${q(remoteTmp)} && test -s ${q(remoteTmp)} && chmod 644 ${q(remoteTmp)} && mv -f ${q(remoteTmp)} ${q(cfgPath)}",
+                    10
+                )
+                if (writeOut.exitCode != 0) {
+                    runSu("rm -f ${q(remoteTmp)}", 5)
+                    val msg = stripAnsi((writeOut.stderr + "\n" + writeOut.stdout).trim())
+                    return Result.failure(RuntimeException("Failed writing container.config: $msg"))
+                }
+            } finally {
+                tmpLocal.delete()
+            }
         }
-        return false
+        return Result.success(changed)
     }
 
     suspend fun startContainer(name: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!validContainerName(name)) return@withContext Result.failure(IllegalArgumentException("Invalid container name"))
         val bin = findDroidspacesBin() ?: return@withContext Result.failure(IllegalStateException("Droidspaces binary not found"))
-        val r = runSu("${q(bin)} --name=${q(name)} start", 45)
+        val cfgPath = "${findContainersRoot()}/$name/container.config"
+        val r = runSu("${q(bin)} --conf=${q(cfgPath)} start", 45)
         if (r.exitCode == 0) Result.success(Unit)
-        else Result.failure(IllegalStateException(r.stderr.ifBlank { r.stdout.ifBlank { "Failed to start container $name" } }))
+        else Result.failure(IllegalStateException(stripAnsi(r.stderr.ifBlank { r.stdout.ifBlank { "Failed to start container $name" } })))
     }
 
     suspend fun stopContainer(name: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -421,7 +497,7 @@ class DroidspacesController(private val context: Context) {
         val bin = findDroidspacesBin() ?: return@withContext Result.failure(IllegalStateException("Droidspaces binary not found"))
         val r = runSu("${q(bin)} --name=${q(name)} stop", 30)
         if (r.exitCode == 0) Result.success(Unit)
-        else Result.failure(IllegalStateException(r.stderr.ifBlank { r.stdout.ifBlank { "Failed to stop container $name" } }))
+        else Result.failure(IllegalStateException(stripAnsi(r.stderr.ifBlank { r.stdout.ifBlank { "Failed to stop container $name" } })))
     }
 
     suspend fun readContainerToken(name: String): Result<String> = withContext(Dispatchers.IO) {
@@ -441,35 +517,77 @@ class DroidspacesController(private val context: Context) {
         if (!validContainerName(containerName)) {
             return@withContext ProvisionDaemonResult(false, error = "Invalid container name: $containerName")
         }
+        val scanRes = scan()
+        if (!scanRes.rootAvailable || !scanRes.binaryInstalled) {
+            return@withContext ProvisionDaemonResult(false, error = scanRes.error ?: "Droidspaces unavailable")
+        }
         val bin = findDroidspacesBin()
             ?: return@withContext ProvisionDaemonResult(false, error = "Droidspaces binary not found")
         val rootDir = findContainersRoot()
-        val port = allocatePortForContainer(rootDir, containerName)
+        val target = scanRes.containers.find { it.name == containerName }
+            ?: return@withContext ProvisionDaemonResult(false, error = "Container '$containerName' not found in Droidspaces")
+
+        val port = allocatePort(containerName, scanRes.containers)
+        val bindHost = if (target.netMode == "host") "127.0.0.1" else "0.0.0.0"
 
         onProgress("Configuring port $port & storage for $containerName…")
-        val configChanged = updateContainerConfigIfNeeded(rootDir, containerName, port, storageMode)
-        var running = isContainerRunning(bin, containerName)
-        if (running && configChanged) {
-            onProgress("Restarting $containerName to apply port/storage config…")
-            runSu("${q(bin)} --name=${q(containerName)} restart", 45)
-            delay(1500)
-            running = isContainerRunning(bin, containerName)
+        val cfgResult = ensureContainerConfig(rootDir, containerName, port, storageMode)
+        if (cfgResult.isFailure) {
+            return@withContext ProvisionDaemonResult(false, error = cfgResult.exceptionOrNull()?.message ?: "Config update failed")
         }
-        if (!running) {
-            onProgress("Starting Linux container $containerName…")
-            val startRes = runSu("${q(bin)} --name=${q(containerName)} start", 45)
+        val configChanged = cfgResult.getOrDefault(false)
+        val cfgPath = "$rootDir/$containerName/container.config"
+
+        if (configChanged && target.running) {
+            onProgress("Restarting $containerName to apply port ($port) & storage…")
+            runSu("${q(bin)} --name=${q(containerName)} stop", 25)
+            delay(900)
+            val startRes = runSu("${q(bin)} --conf=${q(cfgPath)} start", 45)
             if (startRes.exitCode != 0) {
                 return@withContext ProvisionDaemonResult(
                     false,
-                    error = startRes.stderr.ifBlank { startRes.stdout.ifBlank { "Could not start container $containerName" } }
+                    error = stripAnsi((startRes.stderr + "\n" + startRes.stdout).trim()).ifBlank { "Container restart failed" }
                 )
             }
-            delay(1500)
+        } else if (!target.running) {
+            onProgress("Starting Linux container $containerName…")
+            val startRes = runSu("${q(bin)} --conf=${q(cfgPath)} start", 45)
+            if (startRes.exitCode != 0) {
+                return@withContext ProvisionDaemonResult(
+                    false,
+                    error = stripAnsi((startRes.stderr + "\n" + startRes.stdout).trim()).ifBlank { "Could not start container $containerName" }
+                )
+            }
+        }
+
+        // Wait for container exec readiness
+        onProgress("Waiting for $containerName Linux runtime…")
+        val readyScript = """
+            READY=0
+            i=0
+            while [ "${'$'}i" -lt 12 ]; do
+              if [ "${'$'}i" -lt 7 ]; then
+                if ${q(bin)} --name=${q(containerName)} run -- sh -c 'test -S /run/systemd/private' >/dev/null 2>&1; then
+                  READY=1; break
+                fi
+              else
+                if ${q(bin)} --name=${q(containerName)} run -- true >/dev/null 2>&1; then
+                  READY=1; break
+                fi
+              fi
+              sleep 1
+              i=${'$'}((i + 1))
+            done
+            echo "READY=${'$'}READY"
+        """.trimIndent()
+        val readyRes = runSu(readyScript, 25)
+        if (!readyRes.stdout.contains("READY=1")) {
+            return@withContext ProvisionDaemonResult(false, error = "Container $containerName did not become ready in time")
         }
 
         val bundledSha = bundledDaemonSha()
         val remoteSha = runSu(
-            "${q(bin)} --name=${q(containerName)} run -- sh -c 'cat $DATA_DIR/.daemon_sha 2>/dev/null || true'",
+            "${q(bin)} --name=${q(containerName)} run -- sh -c 'sha256sum $BIN_PATH 2>/dev/null | cut -d\" \" -f1 || true'",
             10
         ).stdout.trim()
         val hasBinaryInside = runSu(
@@ -490,24 +608,19 @@ class DroidspacesController(private val context: Context) {
                 val tmpFile = File(context.cacheDir, "sevensinscoded.bin")
                 try {
                     context.assets.open(DAEMON_ASSET).use { input ->
-                        FileOutputStream(tmpFile).use { output -> input.copyTo(output) }
+                        FileOutputStream(tmpFile).use { output -> input.copyTo(output, 65536) }
                     }
-                    val stagePath = "/data/local/tmp/sevensinscoded.stage"
-                    val copyStage = runSu("cp ${q(tmpFile.absolutePath)} ${q(stagePath)} && chmod 755 ${q(stagePath)}", 15)
-                    if (copyStage.exitCode != 0) {
-                        return@withContext ProvisionDaemonResult(false, error = "Stage copy failed: ${copyStage.stderr}")
-                    }
+                    tmpFile.setReadable(true, false)
                     val pushRes = runSu(
-                        "cat ${q(stagePath)} | ${q(bin)} --name=${q(containerName)} run -- sh -c " +
+                        "cat ${q(tmpFile.absolutePath)} | ${q(bin)} --name=${q(containerName)} --stdin run -- sh -c " +
                             "'mkdir -p /usr/local/bin $DATA_DIR /etc/sevensinscode && " +
-                            "cat > ${BIN_PATH}.new && chmod 755 ${BIN_PATH}.new && mv -f ${BIN_PATH}.new $BIN_PATH && " +
-                            "printf %s ${q(bundledSha)} > $DATA_DIR/.daemon_sha' && rm -f ${q(stagePath)}",
+                            "cat > ${BIN_PATH}.tmp && test -s ${BIN_PATH}.tmp && chmod 755 ${BIN_PATH}.tmp && mv -f ${BIN_PATH}.tmp $BIN_PATH'",
                         40
                     )
                     if (pushRes.exitCode != 0) {
                         return@withContext ProvisionDaemonResult(
                             false,
-                            error = "Daemon deploy failed: ${pushRes.stderr.ifBlank { pushRes.stdout }}"
+                            error = "Daemon deploy failed: ${stripAnsi(pushRes.stderr.ifBlank { pushRes.stdout })}"
                         )
                     }
                 } finally {
@@ -518,9 +631,10 @@ class DroidspacesController(private val context: Context) {
 
         onProgress("Starting sevensinscoded on port $port…")
         val envContent = buildString {
-            append("SEVENSINSCODE_BIND=0.0.0.0:$port\n")
+            append("SEVENSINSCODE_BIND=$bindHost:$port\n")
             append("SEVENSINSCODE_CONTAINER_NAME=$containerName\n")
             append("SEVENSINSCODE_HOME=/root\n")
+            append("HOME=/root\n")
             append("SEVENSINSCODE_DATA_DIR=$DATA_DIR\n")
             append("SEVENSINSCODE_TOKEN_FILE=$TOKEN_PATH\n")
             append("PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
@@ -548,7 +662,7 @@ class DroidspacesController(private val context: Context) {
 $envContent
 ENV_EOF
             chmod 600 $ENV_PATH
-            if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+            if command -v systemctl >/dev/null 2>&1 && [ -S /run/systemd/private ]; then
               cat << 'UNIT_EOF' > /etc/systemd/system/$SERVICE_NAME
 $unitContent
 UNIT_EOF
@@ -570,7 +684,7 @@ UNIT_EOF
         if (bootRes.exitCode != 0) {
             return@withContext ProvisionDaemonResult(
                 false,
-                error = "Failed starting sevensinscoded: ${bootRes.stderr.ifBlank { bootRes.stdout }}"
+                error = "Failed starting sevensinscoded: ${stripAnsi(bootRes.stderr.ifBlank { bootRes.stdout })}"
             )
         }
 
@@ -591,7 +705,7 @@ UNIT_EOF
             ).stdout.trim()
             return@withContext ProvisionDaemonResult(
                 false,
-                error = "sevensinscoded did not respond on $baseUrl. ${logTail.take(240)}"
+                error = "sevensinscoded did not respond on $baseUrl. ${stripAnsi(logTail).take(240)}"
             )
         }
 

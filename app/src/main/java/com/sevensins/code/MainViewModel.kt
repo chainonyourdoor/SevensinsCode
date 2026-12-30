@@ -47,7 +47,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsStore = PrefsStore(application)
     private val controller = DroidspacesController(application)
 
-    private lateinit var connectionManager: ConnectionManager
     private val daemonClient: DaemonClient = DaemonClient(
         appContext = application,
         scope = viewModelScope,
@@ -62,9 +61,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
 
-    init {
-        connectionManager = ConnectionManager(prefsStore, controller, daemonClient)
-    }
+    private val connectionManager: ConnectionManager =
+        ConnectionManager(prefsStore, controller, daemonClient)
 
     val droidspacesStatus: StateFlow<DroidspacesStatus> = connectionManager.status
     val engineState: StateFlow<EngineUiState> = daemonClient.state

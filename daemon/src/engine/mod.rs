@@ -63,6 +63,7 @@ impl NativeEngine {
         http: Client,
         events: broadcast::Sender<Value>,
     ) -> Result<Arc<Self>, String> {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let db = Arc::new(EngineDb::open(&paths.engine_db_file())?);
         let mcp = Arc::new(McpHub::new(paths.clone(), http.clone()));
@@ -1877,6 +1878,7 @@ mod tests {
         paths.ensure_dirs().unwrap();
         let ws = paths.default_workspace();
         let (events, _) = broadcast::channel(32);
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let engine = NativeEngine::new(paths.clone(), Client::new(), events).unwrap();
 
@@ -1975,6 +1977,7 @@ mod tests {
         paths.ensure_dirs().unwrap();
         let ws = paths.default_workspace();
         let (events, _) = broadcast::channel(32);
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let engine = NativeEngine::new(paths.clone(), Client::new(), events).unwrap();
 

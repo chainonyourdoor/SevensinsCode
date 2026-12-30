@@ -94,6 +94,7 @@ struct SearchHit {
 }
 
 fn build_public_http() -> Client {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .user_agent("Sevensins/0.2 (+https://github.com/sevensins)")

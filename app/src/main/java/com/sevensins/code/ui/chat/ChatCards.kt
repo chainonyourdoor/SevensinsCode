@@ -1,5 +1,6 @@
 package com.sevensins.code.ui.chat
 
+import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -52,15 +53,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -211,7 +214,8 @@ private fun ToolCallCard(tool: ToolCallState) {
     var expanded by remember(tool.toolCallId) {
         mutableStateOf(isDiff || tool.status == "in_progress" || tool.status == "failed")
     }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
 
     val icon = toolIconFor(tool.name, tool.kind)
     val isRunning = tool.status == "in_progress" || tool.status == "running"
@@ -337,7 +341,7 @@ private fun ToolCallCard(tool: ToolCallState) {
                                 fontSize = 9.5.sp
                             )
                             IconButton(
-                                onClick = { clipboard.setText(AnnotatedString(tool.rawOutput)) },
+                                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("output", tool.rawOutput))) } },
                                 modifier = Modifier.size(22.dp)
                             ) {
                                 Icon(
@@ -627,7 +631,8 @@ fun FloatingGoalPill(
 @Composable
 fun MarkdownTextBlock(text: String) {
     val segments = remember(text) { splitMarkdownCodeBlocks(text) }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         segments.forEach { seg ->
@@ -665,7 +670,7 @@ fun MarkdownTextBlock(text: String) {
                                 fontSize = 10.5.sp
                             )
                             IconButton(
-                                onClick = { clipboard.setText(AnnotatedString(seg.content)) },
+                                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", seg.content))) } },
                                 modifier = Modifier.size(22.dp)
                             ) {
                                 Icon(

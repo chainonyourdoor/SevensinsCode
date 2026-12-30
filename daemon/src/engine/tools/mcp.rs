@@ -548,6 +548,7 @@ for line in sys.stdin:
         )
         .unwrap();
 
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let hub = McpHub::new(paths, Client::new());
         hub.reload(None).await;
