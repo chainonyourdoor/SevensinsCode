@@ -137,13 +137,6 @@ class DaemonClient(
         }
     }
 
-    suspend fun refreshState(): Result<Unit> {
-        if (baseUrl.isEmpty() || authToken.isEmpty()) return Result.failure(IllegalStateException("Not connected"))
-        return apiRequest("GET", "/api/state").map { obj ->
-            applySnapshot(obj)
-        }
-    }
-
     private fun openWebSocket() {
         ws?.cancel()
         _state.update { it.copy(connecting = true, daemonUrl = baseUrl, lastError = null) }
