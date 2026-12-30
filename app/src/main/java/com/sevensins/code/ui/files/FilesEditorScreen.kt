@@ -1,6 +1,5 @@
 package com.sevensins.code.ui.files
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -20,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -34,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -46,14 +46,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.DirListingData
 import com.sevensins.code.data.FilePreviewData
-import com.sevensins.code.ui.theme.CodeColors
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 
 @Composable
@@ -69,13 +68,14 @@ fun FilesEditorScreen(
     onCreateDir: (parent: String, name: String) -> Unit,
     onDeleteEntry: (String) -> Unit
 ) {
-    var createDialogMode by remember { mutableStateOf<String?>(null) } // "file" | "dir"
+    val scheme = MaterialTheme.colorScheme
+    var createDialogMode by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CodeColors.Bg)
+            .background(scheme.surface)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -87,52 +87,47 @@ fun FilesEditorScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(CodeColors.Surface)
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onCloseFile, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close file", tint = CodeColors.TextPrimary)
+                IconButton(onClick = onCloseFile) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close file", tint = scheme.onSurface)
                 }
                 Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Text(
                         text = openedFile.name + if (dirty) " *" else "",
-                        color = CodeColors.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.5.sp,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = openedFile.path,
-                        color = CodeColors.TextMuted,
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
+                        color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (!openedFile.isBinary) {
-                    IconButton(
-                        onClick = { onSaveFile(openedFile.path, editorText) },
-                        enabled = dirty
-                    ) {
+                    IconButton(onClick = { onSaveFile(openedFile.path, editorText) }, enabled = dirty) {
                         Icon(
                             Icons.Rounded.Save,
                             contentDescription = "Save",
-                            tint = if (dirty) CodeColors.Accent else CodeColors.TextMuted
+                            tint = if (dirty) scheme.primary else scheme.onSurfaceVariant
                         )
                     }
                 }
             }
-            HorizontalDivider(color = CodeColors.Border)
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
 
             if (openedFile.isBinary || !openedFile.error.isNullOrBlank()) {
                 Text(
-                    text = openedFile.error ?: "Binary file (${openedFile.mimeType}, ${openedFile.size} bytes) cannot be edited as text.",
-                    color = CodeColors.TextSecondary,
+                    text = openedFile.error ?: "Binary file (${openedFile.mimeType}, ${openedFile.size} bytes).",
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 12.sp,
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp)
                 )
             } else {
@@ -141,81 +136,76 @@ fun FilesEditorScreen(
                     onValueChange = { editorText = it },
                     textStyle = TextStyle(
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = CodeColors.TextPrimary
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp,
+                        color = scheme.onSurface
                     ),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(8.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxSize().padding(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CodeColors.Border,
-                        unfocusedBorderColor = CodeColors.Border,
-                        focusedContainerColor = CodeColors.Surface,
-                        unfocusedContainerColor = CodeColors.Surface
+                        focusedContainerColor = scheme.surfaceContainerLowest,
+                        unfocusedContainerColor = scheme.surfaceContainerLowest,
+                        focusedBorderColor = scheme.primary,
+                        unfocusedBorderColor = Color.Transparent
                     )
                 )
             }
             return@Column
         }
 
-        // Directory browser top bar
+        // Directory Browser Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(CodeColors.Surface)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = CodeColors.TextPrimary)
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Text("Workspace Files", color = CodeColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("Workspace files", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
                 Text(
                     text = listing.current.ifBlank { "/root/workspace" },
-                    color = CodeColors.TextMuted,
                     fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             if (!listing.parent.isNullOrBlank()) {
-                IconButton(onClick = { onLoadDir(listing.parent) }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Parent folder", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))
+                IconButton(onClick = { onLoadDir(listing.parent) }) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Parent folder", tint = scheme.onSurfaceVariant)
                 }
             }
-            IconButton(onClick = { createDialogMode = "file"; newName = "" }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = "New file", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))
+            IconButton(onClick = { createDialogMode = "file"; newName = "" }) {
+                Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = "New file", tint = scheme.onSurfaceVariant)
             }
-            IconButton(onClick = { createDialogMode = "dir"; newName = "" }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))
+            IconButton(onClick = { createDialogMode = "dir"; newName = "" }) {
+                Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = scheme.onSurfaceVariant)
             }
         }
-        HorizontalDivider(color = CodeColors.Border)
 
         if (listing.quickPaths.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listing.quickPaths.forEach { qp ->
                     Surface(
                         onClick = { onLoadDir(qp.path) },
-                        shape = RoundedCornerShape(8.dp),
-                        color = CodeColors.SurfaceElevated,
-                        border = BorderStroke(1.dp, CodeColors.Border)
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHigh
                     ) {
                         Text(
                             text = qp.name,
-                            color = CodeColors.Accent,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -223,46 +213,48 @@ fun FilesEditorScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             items(listing.entries, key = { it.path }) { entry ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (entry.isDir) onLoadDir(entry.path) else onOpenFile(entry.path)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (entry.isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
-                        contentDescription = null,
-                        tint = if (entry.isDir) CodeColors.Accent else CodeColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = entry.name,
-                            color = CodeColors.TextPrimary,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!entry.isDir) {
-                            Text(
-                                text = "${entry.size} B",
-                                color = CodeColors.TextMuted,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp
-                            )
-                        }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        if (entry.isDir) onLoadDir(entry.path) else onOpenFile(entry.path)
                     }
-                    IconButton(onClick = { onDeleteEntry(entry.path) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = CodeColors.TextMuted, modifier = Modifier.size(15.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (entry.isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = if (entry.isDir) scheme.primary else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!entry.isDir) {
+                                Text(
+                                    text = "${entry.size} B",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.5.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = { onDeleteEntry(entry.path) }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -273,20 +265,13 @@ fun FilesEditorScreen(
         val isDir = createDialogMode == "dir"
         AlertDialog(
             onDismissRequest = { createDialogMode = null },
-            containerColor = CodeColors.SurfaceElevated,
-            title = { Text(if (isDir) "New Folder" else "New File", color = CodeColors.TextPrimary) },
+            title = { Text(if (isDir) "New folder" else "New file") },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
                     singleLine = true,
-                    placeholder = { Text(if (isDir) "folder-name" else "file.kt") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CodeColors.Accent,
-                        unfocusedBorderColor = CodeColors.Border,
-                        focusedTextColor = CodeColors.TextPrimary,
-                        unfocusedTextColor = CodeColors.TextPrimary
-                    )
+                    placeholder = { Text(if (isDir) "folder-name" else "file.kt") }
                 )
             },
             confirmButton = {
@@ -297,14 +282,10 @@ fun FilesEditorScreen(
                         if (isDir) onCreateDir(parent, name) else onCreateFile(parent, name)
                     }
                     createDialogMode = null
-                }) {
-                    Text("Create", color = CodeColors.Accent)
-                }
+                }) { Text("Create") }
             },
             dismissButton = {
-                TextButton(onClick = { createDialogMode = null }) {
-                    Text("Cancel", color = CodeColors.TextSecondary)
-                }
+                TextButton(onClick = { createDialogMode = null }) { Text("Cancel") }
             }
         )
     }

@@ -2,24 +2,39 @@ package com.sevensins.code.ui.chat
 
 import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -30,22 +45,20 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,12 +71,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,76 +88,105 @@ import com.sevensins.code.data.GoalSummaryData
 import com.sevensins.code.data.PermissionRequest
 import com.sevensins.code.data.PlanEntry
 import com.sevensins.code.data.ToolCallState
-import com.sevensins.code.ui.theme.CodeColors
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.expressivePanelBorder
+import kotlinx.coroutines.launch
 
+/**
+ * Neutral tonal user message bubble — keeps accent color budget for status & actions.
+ */
+@Composable
+fun UserMessageBubble(text: String) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val bubbleMax = minOf(560.dp, maxWidth * 0.88f)
+        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            Surface(
+                color = scheme.surfaceContainerHigh,
+                contentColor = scheme.onSurface,
+                shape = shape,
+                modifier = Modifier.widthIn(max = bubbleMax)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Quiet collapsible reasoning block: muted label, rotating chevron, and a hairline guide rail.
+ */
 @Composable
 fun ThinkingAccordionCard(
     thought: String,
     streaming: Boolean
 ) {
     if (thought.isBlank()) return
-    var expanded by remember(streaming) { mutableStateOf(streaming) }
+    val scheme = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
     val wordCount = remember(thought) { thought.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(0.75f, 500f),
+        label = "thinkingChevron"
+    )
+    val guideColor = scheme.outlineVariant.copy(alpha = 0.7f)
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = CodeColors.ThoughtDim.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, CodeColors.Thought.copy(alpha = 0.35f))
-    ) {
-        Column {
-            Row(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = if (streaming) "Thinking…" else "Thought · $wordCount words",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (streaming) scheme.primary else scheme.onSurfaceVariant
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = rotation }
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(spring(0.8f, 450f)) + fadeIn(tween(180)),
+            exit = shrinkVertically(spring(0.9f, 600f)) + fadeOut(tween(120))
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(start = 10.dp, top = 2.dp, bottom = 6.dp)
+                    .drawBehind {
+                        val w = 1.5.dp.toPx()
+                        drawRoundRect(guideColor, size = Size(w, size.height), cornerRadius = CornerRadius(1.dp.toPx()))
+                    }
+                    .padding(start = 12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(14.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(CodeColors.Thought)
-                )
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Rounded.Psychology,
-                    contentDescription = null,
-                    tint = CodeColors.Thought,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (streaming) "Thinking…" else "Thought process",
-                    color = CodeColors.Thought,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "$wordCount words",
-                    color = CodeColors.TextMuted,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.5.sp
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = CodeColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            AnimatedVisibility(visible = expanded) {
                 SelectionContainer {
                     Text(
                         text = thought.trim(),
-                        color = CodeColors.TextSecondary,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(start = 14.dp, end = 12.dp, bottom = 10.dp)
+                        style = MaterialTheme.typography.bodySmall,
+                        fontStyle = FontStyle.Italic,
+                        color = scheme.onSurfaceVariant,
+                        lineHeight = 18.sp
                     )
                 }
             }
@@ -148,222 +194,266 @@ fun ThinkingAccordionCard(
     }
 }
 
+/**
+ * Inline agent activity transcript (no heavy cards): breathing icon while running,
+ * muted monospace detail, count badge, and vertical guide rail on expand.
+ */
 @Composable
 fun ToolExecutionTimeline(tools: List<ToolCallState>) {
     if (tools.isEmpty()) return
-    val shouldCollapseBatch = tools.size > 4 && tools.none { it.status == "in_progress" }
+    val shouldCollapseBatch = tools.size > 4 && tools.none { it.status == "in_progress" || it.status == "running" }
     var batchExpanded by remember(tools.size) { mutableStateOf(!shouldCollapseBatch) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (shouldCollapseBatch) {
             val failedCount = tools.count { it.status == "failed" || it.status == "error" }
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { batchExpanded = !batchExpanded },
-                shape = RoundedCornerShape(10.dp),
-                color = CodeColors.SurfaceMuted,
-                border = BorderStroke(1.dp, CodeColors.Border)
+            InlineActivityRow(
+                icon = Icons.Rounded.Build,
+                title = "${tools.size} steps" + if (failedCount > 0) " · $failedCount failed" else "",
+                detail = tools.lastOrNull()?.title,
+                detailMono = true,
+                count = tools.size,
+                running = false,
+                failed = failedCount > 0,
+                expanded = batchExpanded,
+                onToggle = { batchExpanded = !batchExpanded }
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Build,
-                        contentDescription = null,
-                        tint = CodeColors.Accent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
+                tools.forEach { ToolCallInlineItem(it) }
+            }
+        } else {
+            tools.forEach { ToolCallInlineItem(it) }
+        }
+    }
+}
+
+@Composable
+private fun InlineActivityRow(
+    icon: ImageVector,
+    title: String,
+    detail: String? = null,
+    detailMono: Boolean = false,
+    count: Int? = null,
+    running: Boolean = false,
+    failed: Boolean = false,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null
+) {
+    val scheme = MaterialTheme.colorScheme
+    val tint = when {
+        failed -> scheme.error
+        running -> scheme.primary
+        else -> scheme.onSurfaceVariant
+    }
+    val breathe = if (running) {
+        val pulse by rememberInfiniteTransition(label = "actPulse").animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
+            label = "actAlpha"
+        )
+        pulse
+    } else 1f
+    val turn by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(0.75f, 500f),
+        label = "actTurn"
+    )
+    val guideColor = scheme.outlineVariant.copy(alpha = 0.7f)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .then(if (content != null) Modifier.clickable(onClick = onToggle) else Modifier)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp).graphicsLayer { alpha = breathe }
+            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (failed) scheme.error else scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                val extra = detail?.trim()?.takeIf { it.isNotEmpty() && !title.contains(it.take(16)) }
+                if (extra != null) {
                     Text(
-                        text = "${tools.size} tool executions" + if (failedCount > 0) " · $failedCount failed" else " · all done",
-                        color = CodeColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = if (batchExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = CodeColors.TextMuted,
-                        modifier = Modifier.size(16.dp)
+                        text = extra,
+                        style = MaterialTheme.typography.bodySmall.let {
+                            if (detailMono) it.copy(fontFamily = JetBrainsMonoFamily) else it
+                        },
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
+            if (count != null && count > 1) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(scheme.surfaceContainerHigh)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+            trailing?.invoke()
+            if (content != null) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn }
+                )
+            }
         }
-
-        AnimatedVisibility(visible = batchExpanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                tools.forEach { tool ->
-                    ToolCallCard(tool)
-                }
+        if (content != null) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(0.8f, 450f)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(0.9f, 600f)) + fadeOut(tween(120))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, top = 2.dp, bottom = 6.dp)
+                        .drawBehind {
+                            val w = 1.5.dp.toPx()
+                            drawRoundRect(guideColor, size = Size(w, size.height), cornerRadius = CornerRadius(1.dp.toPx()))
+                        }
+                        .padding(start = 13.5.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    content = content
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ToolCallCard(tool: ToolCallState) {
+private fun ToolCallInlineItem(tool: ToolCallState) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     val diffStats = remember(tool.rawOutput) { computeDiffStats(tool.rawOutput) }
     val isDiff = diffStats.hasDiff
+    val isRunning = tool.status == "in_progress" || tool.status == "running"
+    val isFailed = tool.status == "failed" || tool.status == "error"
     val isVerify = remember(tool.name, tool.title, tool.rawInput) {
         val hay = "${tool.name} ${tool.title} ${tool.rawInput}".lowercase()
         hay.contains("test") || hay.contains("build") || hay.contains("check") || hay.contains("cargo") || hay.contains("gradle")
     }
     var expanded by remember(tool.toolCallId) {
-        mutableStateOf(isDiff || tool.status == "in_progress" || tool.status == "failed")
+        mutableStateOf(isDiff || isFailed)
     }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    val icon = toolIconFor(tool.name, tool.kind)
-    val isRunning = tool.status == "in_progress" || tool.status == "running"
-    val isFailed = tool.status == "failed" || tool.status == "error"
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = CodeColors.Surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isFailed -> CodeColors.Danger.copy(alpha = 0.5f)
-                isRunning -> CodeColors.Accent.copy(alpha = 0.5f)
-                else -> CodeColors.Border
-            }
-        )
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = CodeColors.Accent
-                    )
-                } else {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = when {
-                            isFailed -> CodeColors.Danger
-                            else -> CodeColors.Accent
-                        },
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tool.title.ifBlank { tool.name },
-                        color = CodeColors.TextPrimary,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (tool.name.isNotBlank() && tool.title != tool.name) {
-                        Text(
-                            text = tool.name,
-                            color = CodeColors.TextMuted,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (isDiff) {
-                    Spacer(Modifier.width(6.dp))
-                    DiffPill(added = diffStats.added, deleted = diffStats.deleted)
-                } else if (isVerify && !isRunning) {
-                    Spacer(Modifier.width(6.dp))
-                    StatusBadge(
-                        text = if (isFailed) "FAIL" else "PASS",
-                        color = if (isFailed) CodeColors.Danger else CodeColors.Success,
-                        bg = if (isFailed) CodeColors.DangerDim else CodeColors.SuccessDim
-                    )
-                }
-
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = CodeColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
+    InlineActivityRow(
+        icon = toolIconFor(tool.name, tool.kind),
+        title = tool.title.ifBlank { tool.name },
+        detail = if (tool.title != tool.name) tool.name else null,
+        detailMono = true,
+        running = isRunning,
+        failed = isFailed,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        trailing = {
+            if (isDiff) {
+                DiffPill(added = diffStats.added, deleted = diffStats.deleted)
+            } else if (isVerify && !isRunning) {
+                StatusBadge(
+                    text = if (isFailed) "FAIL" else "PASS",
+                    color = if (isFailed) scheme.error else statusColors.success,
+                    bg = if (isFailed) scheme.errorContainer else statusColors.success.copy(alpha = 0.16f)
                 )
             }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(CodeColors.Bg.copy(alpha = 0.7f))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (tool.rawInput.isNotBlank()) {
+        }
+    ) {
+        Surface(
+            color = scheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(16.dp),
+            border = expressivePanelBorder(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (tool.rawInput.isNotBlank()) {
+                    Text(
+                        text = "INPUT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    SelectionContainer {
                         Text(
-                            text = "INPUT",
-                            color = CodeColors.TextMuted,
+                            text = tool.rawInput.take(1600),
                             fontFamily = JetBrainsMonoFamily,
-                            fontSize = 9.5.sp
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = scheme.onSurfaceVariant
                         )
-                        SelectionContainer {
-                            Text(
-                                text = tool.rawInput.take(1600),
-                                color = CodeColors.TextSecondary,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp
+                    }
+                }
+                if (tool.rawOutput.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isDiff) "DIFF" else "OUTPUT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("output", tool.rawOutput)))
+                                }
+                            },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy output",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
-
-                    if (tool.rawOutput.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    if (isDiff) {
+                        UnifiedDiffView(tool.rawOutput)
+                    } else {
+                        SelectionContainer {
                             Text(
-                                text = if (isDiff) "DIFF" else "OUTPUT",
-                                color = CodeColors.TextMuted,
+                                text = tool.rawOutput.take(3500),
                                 fontFamily = JetBrainsMonoFamily,
-                                fontSize = 9.5.sp
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = if (isFailed) scheme.error else scheme.onSurface
                             )
-                            IconButton(
-                                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("output", tool.rawOutput))) } },
-                                modifier = Modifier.size(22.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy output",
-                                    tint = CodeColors.TextMuted,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
-                        }
-                        if (isDiff) {
-                            UnifiedDiffView(tool.rawOutput)
-                        } else {
-                            SelectionContainer {
-                                Text(
-                                    text = tool.rawOutput.take(3500),
-                                    color = if (isFailed) CodeColors.Danger else CodeColors.TextPrimary,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp
-                                )
-                            }
                         }
                     }
                 }
@@ -374,34 +464,36 @@ private fun ToolCallCard(tool: ToolCallState) {
 
 @Composable
 fun UnifiedDiffView(diffText: String) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     val lines = remember(diffText) { diffText.lines().take(240) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(CodeColors.Bg)
+            .clip(RoundedCornerShape(12.dp))
+            .background(scheme.surfaceContainerLowest)
             .horizontalScroll(rememberScrollState())
             .padding(vertical = 6.dp)
     ) {
         lines.forEach { line ->
             val (bg, fg) = when {
                 line.startsWith("+++") || line.startsWith("---") ->
-                    Color.Transparent to CodeColors.TextMuted
+                    Color.Transparent to scheme.onSurfaceVariant
                 line.startsWith("@@") ->
-                    CodeColors.AccentDim.copy(alpha = 0.45f) to CodeColors.Accent
+                    scheme.primaryContainer.copy(alpha = 0.4f) to scheme.primary
                 line.startsWith("+") ->
-                    CodeColors.SuccessDim.copy(alpha = 0.75f) to CodeColors.Success
+                    statusColors.success.copy(alpha = 0.14f) to statusColors.success
                 line.startsWith("-") ->
-                    CodeColors.DangerDim.copy(alpha = 0.75f) to CodeColors.Danger
+                    scheme.error.copy(alpha = 0.14f) to scheme.error
                 else ->
-                    Color.Transparent to CodeColors.TextSecondary
+                    Color.Transparent to scheme.onSurfaceVariant
             }
             Text(
                 text = line.ifEmpty { " " },
                 color = fg,
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 11.sp,
-                lineHeight = 15.5.sp,
+                lineHeight = 16.sp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(bg)
@@ -413,28 +505,30 @@ fun UnifiedDiffView(diffText: String) {
 
 @Composable
 fun DiffPill(added: Int, deleted: Int) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(CodeColors.SurfaceElevated)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(scheme.surfaceContainerHigh)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (added > 0) {
             Text(
                 text = "+$added",
-                color = CodeColors.Success,
+                color = statusColors.success,
                 fontFamily = JetBrainsMonoFamily,
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
         if (deleted > 0) {
             Text(
                 text = "-$deleted",
-                color = CodeColors.Danger,
+                color = scheme.error,
                 fontFamily = JetBrainsMonoFamily,
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -445,9 +539,9 @@ fun DiffPill(added: Int, deleted: Int) {
 fun StatusBadge(text: String, color: Color, bg: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(50))
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
@@ -462,18 +556,19 @@ fun StatusBadge(text: String, color: Color, bg: Color) {
 @Composable
 fun PlanChecklistCard(plan: List<PlanEntry>) {
     if (plan.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = CodeColors.Surface,
-        border = BorderStroke(1.dp, CodeColors.Border)
+        shape = RoundedCornerShape(18.dp),
+        color = scheme.surfaceContainer,
+        border = expressivePanelBorder()
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "EXECUTION PLAN",
-                color = CodeColors.TextMuted,
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 10.sp
+                text = "Execution plan",
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.primary
             )
             plan.forEach { entry ->
                 val done = entry.status == "completed" || entry.status == "done"
@@ -483,17 +578,17 @@ fun PlanChecklistCard(plan: List<PlanEntry>) {
                         imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                         contentDescription = null,
                         tint = when {
-                            done -> CodeColors.Success
-                            active -> CodeColors.Accent
-                            else -> CodeColors.TextMuted
+                            done -> statusColors.success
+                            active -> scheme.primary
+                            else -> scheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = entry.content,
-                        color = if (done) CodeColors.TextMuted else CodeColors.TextPrimary,
-                        fontSize = 12.5.sp
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (done) scheme.onSurfaceVariant else scheme.onSurface
                     )
                 }
             }
@@ -507,37 +602,43 @@ fun PermissionOrAskCard(
     perm: PermissionRequest,
     onResolve: (optionId: String, autoApprove: Boolean) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     val isQuestion = perm.toolName.equals("ask_user", ignoreCase = true)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = CodeColors.SurfaceElevated,
-        border = BorderStroke(1.dp, if (isQuestion) CodeColors.Accent else CodeColors.Warning)
+        shape = RoundedCornerShape(22.dp),
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (isQuestion) scheme.primary.copy(alpha = 0.5f) else statusColors.warning.copy(alpha = 0.6f))
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = if (isQuestion) Icons.Rounded.AutoAwesome else Icons.Rounded.ErrorOutline,
                     contentDescription = null,
-                    tint = if (isQuestion) CodeColors.Accent else CodeColors.Warning,
-                    modifier = Modifier.size(17.dp)
+                    tint = if (isQuestion) scheme.primary else statusColors.warning,
+                    modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = perm.toolTitle.ifBlank { if (isQuestion) "Question from Agent" else "Tool Permission Required" },
-                    color = CodeColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.5.sp
+                    text = perm.toolTitle.ifBlank { if (isQuestion) "Question from agent" else "Approval needed" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = scheme.onSurface
                 )
             }
             if (perm.toolDetail.isNotBlank()) {
-                Text(
-                    text = perm.toolDetail,
-                    color = CodeColors.TextSecondary,
-                    fontFamily = if (isQuestion) null else JetBrainsMonoFamily,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = scheme.surfaceContainerLowest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = perm.toolDetail,
+                        style = if (isQuestion) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -551,19 +652,21 @@ fun PermissionOrAskCard(
                     if (isReject) {
                         OutlinedButton(
                             onClick = { onResolve(opt.optionId, false) },
-                            border = BorderStroke(1.dp, CodeColors.Danger.copy(alpha = 0.6f))
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.6f))
                         ) {
-                            Text(opt.name, color = CodeColors.Danger, fontSize = 12.sp)
+                            Text(opt.name, color = scheme.error)
                         }
                     } else {
                         Button(
                             onClick = { onResolve(opt.optionId, isAlways) },
+                            shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isAlways) CodeColors.Success else CodeColors.Accent,
-                                contentColor = CodeColors.Bg
+                                containerColor = if (isAlways) scheme.primaryContainer else scheme.primary,
+                                contentColor = if (isAlways) scheme.onPrimaryContainer else scheme.onPrimary
                             )
                         ) {
-                            Text(opt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(opt.name)
                         }
                     }
                 }
@@ -579,49 +682,50 @@ fun FloatingGoalPill(
     onResume: () -> Unit,
     onOpenInspector: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     val active = goal.status == "running" || goal.status == "waiting_quota"
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onOpenInspector),
-        shape = RoundedCornerShape(10.dp),
-        color = CodeColors.SurfaceElevated,
-        border = BorderStroke(1.dp, if (active) CodeColors.Accent.copy(alpha = 0.6f) else CodeColors.Border)
+        shape = RoundedCornerShape(20.dp),
+        color = scheme.surfaceContainerHigh,
+        border = expressivePanelBorder()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Rounded.Flag,
                 contentDescription = null,
-                tint = if (active) CodeColors.Accent else CodeColors.Success,
-                modifier = Modifier.size(16.dp)
+                tint = if (active) scheme.primary else statusColors.success,
+                modifier = Modifier.size(18.dp)
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = goal.objective,
-                    color = CodeColors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${goal.status} · turn ${goal.turnsUsed}/${goal.maxTurns}",
-                    color = CodeColors.TextSecondary,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.5.sp
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
                 )
             }
             if (active) {
-                IconButton(onClick = onStop, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Stop, contentDescription = "Stop goal", tint = CodeColors.Danger, modifier = Modifier.size(17.dp))
+                IconButton(onClick = onStop, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Stop, contentDescription = "Stop goal", tint = scheme.error, modifier = Modifier.size(18.dp))
                 }
             } else if (goal.status == "paused" || goal.status == "stopped") {
-                IconButton(onClick = onResume, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume goal", tint = CodeColors.Success, modifier = Modifier.size(17.dp))
+                IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume goal", tint = statusColors.success, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -630,54 +734,58 @@ fun FloatingGoalPill(
 
 @Composable
 fun MarkdownTextBlock(text: String) {
+    val scheme = MaterialTheme.colorScheme
     val segments = remember(text) { splitMarkdownCodeBlocks(text) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         segments.forEach { seg ->
             if (!seg.isCode) {
                 if (seg.content.isNotBlank()) {
                     SelectionContainer {
                         Text(
                             text = seg.content.trim(),
-                            color = CodeColors.TextPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 20.5.sp
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurface
                         )
                     }
                 }
             } else {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = CodeColors.Bg,
-                    border = BorderStroke(1.dp, CodeColors.Border)
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.surfaceContainerLowest,
+                    border = expressivePanelBorder()
                 ) {
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(CodeColors.SurfaceMuted)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .background(scheme.surfaceContainerLow)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = seg.language.ifBlank { "code" },
-                                color = CodeColors.TextMuted,
                                 fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.5.sp
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceVariant
                             )
                             IconButton(
-                                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", seg.content))) } },
-                                modifier = Modifier.size(22.dp)
+                                onClick = {
+                                    scope.launch {
+                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", seg.content)))
+                                    }
+                                },
+                                modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = "Copy code",
-                                    tint = CodeColors.TextMuted,
-                                    modifier = Modifier.size(13.dp)
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -687,13 +795,13 @@ fun MarkdownTextBlock(text: String) {
                             SelectionContainer {
                                 Text(
                                     text = seg.content,
-                                    color = CodeColors.TextPrimary,
+                                    color = scheme.onSurface,
                                     fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.5.sp,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.5.sp,
                                     modifier = Modifier
                                         .horizontalScroll(rememberScrollState())
-                                        .padding(10.dp)
+                                        .padding(12.dp)
                                 )
                             }
                         }

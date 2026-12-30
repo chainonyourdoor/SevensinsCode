@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -22,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,10 +34,10 @@ import com.sevensins.code.ui.chat.ChatScreen
 import com.sevensins.code.ui.drawer.SessionDrawerContent
 import com.sevensins.code.ui.files.FilesEditorScreen
 import com.sevensins.code.ui.inspector.SessionInspectorSheet
+import com.sevensins.code.ui.settings.SettingsPage
 import com.sevensins.code.ui.settings.SettingsScreen
 import com.sevensins.code.ui.setup.ContainerSetupScreen
 import com.sevensins.code.ui.terminal.TerminalScreen
-import com.sevensins.code.ui.theme.CodeColors
 import com.sevensins.code.ui.theme.SevensinsCodeTheme
 import kotlinx.coroutines.launch
 
@@ -55,7 +57,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            SevensinsCodeTheme {
+            val prefs by vm.prefs.collectAsState()
+            SevensinsCodeTheme(
+                themeMode = prefs.themeMode,
+                dynamicColor = prefs.dynamicColor,
+                palette = prefs.themePalette
+            ) {
                 SevensinsCodeApp(vm)
             }
         }
@@ -97,6 +104,8 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showInspector by remember { mutableStateOf(false) }
+    var inspectorTab by remember { mutableIntStateOf(0) }
+    var initialSettingsPage by remember { mutableStateOf<SettingsPage?>(null) }
 
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
@@ -107,7 +116,7 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
     }
 
     Scaffold(
-        containerColor = CodeColors.Bg,
+        containerColor = MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
@@ -132,6 +141,10 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                             SessionDrawerContent(
                                 sessions = engineState.sessions,
                                 activeSessionId = engineState.sessionId,
+                                pinnedIds = prefs.pinnedSessionIds,
+                                archivedIds = prefs.archivedSessionIds,
+                                cwd = engineState.cwd,
+                                gitChangesCount = gitStatus.files.size,
                                 containerName = droidspacesStatus.selectedContainer,
                                 daemonUrl = droidspacesStatus.daemonUrl,
                                 onNewSession = {
@@ -143,7 +156,38 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                                     scope.launch { drawerState.close() }
                                 },
                                 onRenameSession = vm::renameSession,
+                                onTogglePin = vm::togglePinSession,
+                                onToggleArchive = vm::toggleArchiveSession,
                                 onDeleteSession = vm::deleteSession,
+                                onOpenTerminal = {
+                                    scope.launch { drawerState.close() }
+                                    vm.navigateTo(AppScreen.TERMINAL)
+                                },
+                                onOpenFiles = {
+                                    scope.launch { drawerState.close() }
+                                    vm.navigateTo(AppScreen.FILES)
+                                },
+                                onOpenChanges = {
+                                    scope.launch { drawerState.close() }
+                                    vm.refreshInspector()
+                                    inspectorTab = 1
+                                    showInspector = true
+                                },
+                                onOpenAutomations = {
+                                    scope.launch { drawerState.close() }
+                                    initialSettingsPage = SettingsPage.AUTOMATIONS
+                                    vm.navigateTo(AppScreen.SETTINGS)
+                                },
+                                onOpenProviders = {
+                                    scope.launch { drawerState.close() }
+                                    initialSettingsPage = SettingsPage.MODELS
+                                    vm.navigateTo(AppScreen.SETTINGS)
+                                },
+                                onOpenSettings = {
+                                    scope.launch { drawerState.close() }
+                                    initialSettingsPage = null
+                                    vm.navigateTo(AppScreen.SETTINGS)
+                                },
                                 onSwitchContainer = {
                                     scope.launch { drawerState.close() }
                                     vm.navigateTo(AppScreen.SETUP)
@@ -153,20 +197,37 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                     ) {
                         ChatScreen(
                             state = engineState,
+                            hasProviders = providers.isNotEmpty(),
                             containerName = droidspacesStatus.selectedContainer,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenDrawer = {
+                                vm.refreshInspector()
+                                scope.launch { drawerState.open() }
+                            },
                             onOpenInspector = {
                                 vm.refreshInspector()
+                                inspectorTab = 0
+                                showInspector = true
+                            },
+                            onOpenRewind = {
+                                vm.refreshInspector()
+                                inspectorTab = 1
                                 showInspector = true
                             },
                             onOpenFiles = { vm.navigateTo(AppScreen.FILES) },
                             onOpenTerminal = { vm.navigateTo(AppScreen.TERMINAL) },
-                            onOpenSettings = { vm.navigateTo(AppScreen.SETTINGS) },
+                            onOpenSettings = {
+                                initialSettingsPage = null
+                                vm.navigateTo(AppScreen.SETTINGS)
+                            },
+                            onOpenProviders = {
+                                initialSettingsPage = SettingsPage.MODELS
+                                vm.navigateTo(AppScreen.SETTINGS)
+                            },
                             onSendPrompt = vm::sendPrompt,
                             onCancelTurn = vm::cancelTurn,
                             onResolvePermission = vm::resolvePermission,
                             onSetConfigOption = vm::setConfigOption,
-                            onSetAutoApprove = vm::setAutoApprove,
+                            onForkSession = vm::forkSession,
                             onStopGoal = vm::stopGoal,
                             onResumeGoal = vm::resumeGoal,
                             onNewSession = { vm.createNewSession() }
@@ -175,6 +236,7 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
 
                     if (showInspector) {
                         SessionInspectorSheet(
+                            initialTab = inspectorTab,
                             contextUsage = engineState.contextUsage,
                             sessionContext = sessionContext,
                             activeGoal = engineState.activeGoal,
@@ -228,9 +290,11 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
 
                 AppScreen.SETTINGS -> {
                     SettingsScreen(
+                        initialPage = initialSettingsPage,
                         providers = providers,
                         fallbackModels = fallbackModels,
                         providerTestResult = providerTestResult,
+                        ecosystem = ecosystem,
                         telegramConfig = telegramConfig,
                         searchConfig = searchConfig,
                         automations = automations,
@@ -239,15 +303,24 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                         deviceBridge = deviceBridge,
                         droidspacesStatus = droidspacesStatus,
                         storageMode = prefs.androidStorageMode,
+                        themeMode = prefs.themeMode,
+                        dynamicColor = prefs.dynamicColor,
+                        themePalette = prefs.themePalette,
                         autoApprove = engineState.autoApprove,
                         onBack = { vm.navigateTo(AppScreen.CHAT) },
-                        onRefresh = vm::refreshAllSettings,
+                        onRefresh = {
+                            vm.refreshAllSettings()
+                            vm.refreshInspector()
+                        },
                         onUpsertProvider = vm::upsertProvider,
                         onActivateProvider = vm::activateProvider,
                         onDeleteProvider = vm::deleteProvider,
                         onTestProvider = vm::testProvider,
                         onDiscoverModels = vm::discoverProviderModels,
                         onSaveFallbackModels = vm::saveFallbackModels,
+                        onUpsertMcp = vm::upsertMcpServer,
+                        onDeleteMcp = vm::deleteMcpServer,
+                        onReloadMcp = vm::reloadMcpTools,
                         onSaveTelegram = vm::saveTelegramConfig,
                         onSaveSearchKeys = vm::saveSearchKeys,
                         onCreateAutomation = vm::createAutomation,
@@ -257,6 +330,9 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                         onDeleteMemory = vm::deleteMemory,
                         onSetAutoApprove = vm::setAutoApprove,
                         onSetStorageMode = vm::setStorageMode,
+                        onSetThemeMode = vm::setThemeMode,
+                        onSetDynamicColor = vm::setDynamicColor,
+                        onSetThemePalette = vm::setThemePalette,
                         onOpenContainerSetup = { vm.navigateTo(AppScreen.SETUP) },
                         onStartContainer = vm::startContainer,
                         onStopContainer = vm::stopContainer

@@ -1,9 +1,11 @@
 package com.sevensins.code.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,37 +17,48 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,20 +67,111 @@ import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DeviceBridgeStatusData
 import com.sevensins.code.data.DroidspacesStatus
+import com.sevensins.code.data.EcosystemOverviewData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderTestResult
 import com.sevensins.code.data.RequestLogItemData
 import com.sevensins.code.data.SearchConfigData
 import com.sevensins.code.data.StructuredMemoryData
 import com.sevensins.code.data.TelegramConfigData
-import com.sevensins.code.ui.theme.CodeColors
+import com.sevensins.code.data.ThemeMode
+import com.sevensins.code.data.ThemePalette
+import com.sevensins.code.ui.theme.BadgeTone
+import com.sevensins.code.ui.theme.ExpressiveCard
+import com.sevensins.code.ui.theme.ExpressiveNavRow
+import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.ExpressiveSwitchRow
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.SettingsSegmentGap
 
+enum class SettingsPage(
+    val title: String,
+    val subtitle: String,
+    val group: String,
+    val icon: ImageVector,
+    val keywords: String
+) {
+    MODELS(
+        "Models & Providers",
+        "API keys, OpenAI/Anthropic/Gemini, fallback chain",
+        "AI Models",
+        Icons.Rounded.AutoAwesome,
+        "models providers api key openai anthropic gemini fallback discover test"
+    ),
+    CODING(
+        "Coding & Agent",
+        "Auto-approve, skills, codegraph & agent defaults",
+        "Your Assistant",
+        Icons.Rounded.Code,
+        "coding agent skills approval behavior auto approve"
+    ),
+    MEMORY(
+        "Memory",
+        "Saved facts, preferences, workflows & project notes",
+        "Your Assistant",
+        Icons.Rounded.Psychology,
+        "memory remember facts preferences pinned triggers"
+    ),
+    SEARCH(
+        "Web Search",
+        "Exa, Tavily, Brave, Serper & Jina search keys",
+        "Integrations",
+        Icons.Rounded.Language,
+        "web search exa tavily brave serper jina keys"
+    ),
+    MCP(
+        "MCP Servers",
+        "Connect stdio and HTTP Model Context Protocol tools",
+        "Integrations",
+        Icons.Rounded.Extension,
+        "mcp servers tools stdio http integrations"
+    ),
+    TELEGRAM(
+        "Telegram Bot",
+        "Remote control your Linux agent from Telegram",
+        "Integrations",
+        Icons.AutoMirrored.Rounded.Send,
+        "telegram bot token chat ids gateway"
+    ),
+    AUTOMATIONS(
+        "Scheduled Tasks",
+        "Recurring daily and interval autonomous prompts",
+        "Integrations",
+        Icons.Rounded.Schedule,
+        "cron scheduled tasks automations timer"
+    ),
+    APPEARANCE(
+        "Appearance",
+        "System, Light, Dark, AMOLED, Material You & palette",
+        "Look & Feel",
+        Icons.Rounded.Palette,
+        "theme dark light amoled dynamic color wallpaper palette appearance"
+    ),
+    CONTAINER(
+        "Droidspaces Linux",
+        "Switch, start, stop containers & Android storage mount",
+        "Linux Engine & Device",
+        Icons.Rounded.Dns,
+        "droidspaces container linux storage mount port root"
+    ),
+    DEBUG(
+        "Device Bridge & Debug",
+        "Android Reverse-RPC status & LLM request telemetry",
+        "Linux Engine & Device",
+        Icons.Rounded.BugReport,
+        "debug request log device bridge rpc tokens latency"
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    initialPage: SettingsPage? = null,
     providers: List<CustomProvider>,
     fallbackModels: List<String>,
     providerTestResult: ProviderTestResult?,
+    ecosystem: EcosystemOverviewData,
     telegramConfig: TelegramConfigData,
     searchConfig: SearchConfigData,
     automations: List<AutomationItemData>,
@@ -76,6 +180,9 @@ fun SettingsScreen(
     deviceBridge: DeviceBridgeStatusData,
     droidspacesStatus: DroidspacesStatus,
     storageMode: AndroidStorageMode,
+    themeMode: ThemeMode,
+    dynamicColor: Boolean,
+    themePalette: ThemePalette,
     autoApprove: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
@@ -85,6 +192,9 @@ fun SettingsScreen(
     onTestProvider: (String) -> Unit,
     onDiscoverModels: (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, onDiscovered: (List<String>) -> Unit) -> Unit,
     onSaveFallbackModels: (String) -> Unit,
+    onUpsertMcp: (name: String, transport: String, command: String, argsText: String, url: String) -> Unit,
+    onDeleteMcp: (String) -> Unit,
+    onReloadMcp: () -> Unit,
     onSaveTelegram: (enabled: Boolean, token: String, chatIds: String, defaultCwd: String) -> Unit,
     onSaveSearchKeys: (exa: String, tavily: String, brave: String, serper: String, jina: String) -> Unit,
     onCreateAutomation: (name: String, prompt: String, cwd: String, kind: String, value: String) -> Unit,
@@ -94,13 +204,368 @@ fun SettingsScreen(
     onDeleteMemory: (String) -> Unit,
     onSetAutoApprove: (Boolean) -> Unit,
     onSetStorageMode: (AndroidStorageMode) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetDynamicColor: (Boolean) -> Unit,
+    onSetThemePalette: (ThemePalette) -> Unit,
     onOpenContainerSetup: () -> Unit,
     onStartContainer: (String) -> Unit,
     onStopContainer: (String) -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) }
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
+    var searchQuery by remember { mutableStateOf("") }
 
-    // Provider form state
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scheme.surface)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        // Top App Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = {
+                    if (currentPage != null) currentPage = null else onBack()
+                }
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
+            }
+            Text(
+                text = currentPage?.title ?: "Settings",
+                style = MaterialTheme.typography.titleLarge,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f).padding(start = 4.dp)
+            )
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = scheme.onSurfaceVariant)
+            }
+        }
+
+        if (currentPage == null) {
+            // Searchable Settings Home with Expressive Segmented Groups
+            val filteredPages = remember(searchQuery) {
+                val q = searchQuery.trim().lowercase()
+                if (q.isEmpty()) SettingsPage.entries
+                else SettingsPage.entries.filter {
+                    it.title.lowercase().contains(q) ||
+                        it.subtitle.lowercase().contains(q) ||
+                        it.keywords.contains(q)
+                }
+            }
+            val grouped = remember(filteredPages) {
+                filteredPages.groupBy { it.group }.entries.toList()
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                item(key = "search") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search settings…") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = CircleShape,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = scheme.surfaceContainerHigh,
+                            focusedContainerColor = scheme.surfaceContainerHigh,
+                            unfocusedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                grouped.forEachIndexed { grpIdx, (groupTitle, pages) ->
+                    item(key = "group_$groupTitle") {
+                        val tone = BadgeTone.entries[grpIdx % BadgeTone.entries.size]
+                        Column {
+                            ExpressiveSectionLabel(groupTitle)
+                            Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                                pages.forEachIndexed { idx, page ->
+                                    val badge = when (page) {
+                                        SettingsPage.MODELS -> if (providers.isNotEmpty()) "${providers.size}" else "Setup"
+                                        SettingsPage.MCP -> if (ecosystem.mcpServers.isNotEmpty()) "${ecosystem.mcpServers.size}" else null
+                                        SettingsPage.MEMORY -> if (memories.isNotEmpty()) "${memories.size}" else null
+                                        SettingsPage.AUTOMATIONS -> if (automations.isNotEmpty()) "${automations.size}" else null
+                                        SettingsPage.TELEGRAM -> if (telegramConfig.enabled) "On" else null
+                                        SettingsPage.CONTAINER -> droidspacesStatus.selectedContainer.ifBlank { null }
+                                        else -> null
+                                    }
+                                    ExpressiveNavRow(
+                                        index = idx,
+                                        count = pages.size,
+                                        title = page.title,
+                                        subtitle = page.subtitle,
+                                        icon = page.icon,
+                                        tone = tone,
+                                        badgeText = badge,
+                                        onClick = { currentPage = page }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "bottom_pad") { Spacer(Modifier.height(16.dp)) }
+            }
+            return@Column
+        }
+
+        // Dedicated Expressive Sub-Pages
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            when (currentPage) {
+                SettingsPage.MODELS -> ModelsSettingsPage(
+                    providers = providers,
+                    fallbackModels = fallbackModels,
+                    providerTestResult = providerTestResult,
+                    onUpsertProvider = onUpsertProvider,
+                    onActivateProvider = onActivateProvider,
+                    onDeleteProvider = onDeleteProvider,
+                    onTestProvider = onTestProvider,
+                    onDiscoverModels = onDiscoverModels,
+                    onSaveFallbackModels = onSaveFallbackModels
+                )
+
+                SettingsPage.CODING -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                        ExpressiveSwitchRow(
+                            index = 0,
+                            count = 1,
+                            title = "Auto-approve tool calls",
+                            subtitle = "Execute shell, file edits, and git actions without pausing for confirmation",
+                            checked = autoApprove,
+                            onCheckedChange = onSetAutoApprove
+                        )
+                    }
+                    ExpressiveSectionLabel("Discovered Skills (${ecosystem.skills.size})")
+                    if (ecosystem.skills.isEmpty()) {
+                        ExpressiveCard {
+                            Text(
+                                text = "Place SKILL.md files in ~/.sevensinscode/skills or project .skills/ to extend agent workflows.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    } else {
+                        ecosystem.skills.forEach { sk ->
+                            ExpressiveCard {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                                    if (sk.description.isNotBlank()) {
+                                        Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.MEMORY -> MemorySettingsPage(
+                    memories = memories,
+                    onUpsertMemory = onUpsertMemory,
+                    onDeleteMemory = onDeleteMemory
+                )
+
+                SettingsPage.SEARCH -> SearchKeysSettingsPage(
+                    searchConfig = searchConfig,
+                    onSaveSearchKeys = onSaveSearchKeys
+                )
+
+                SettingsPage.MCP -> McpSettingsPage(
+                    ecosystem = ecosystem,
+                    onUpsertMcp = onUpsertMcp,
+                    onDeleteMcp = onDeleteMcp,
+                    onReloadMcp = onReloadMcp
+                )
+
+                SettingsPage.TELEGRAM -> TelegramSettingsPage(
+                    telegramConfig = telegramConfig,
+                    onSaveTelegram = onSaveTelegram
+                )
+
+                SettingsPage.AUTOMATIONS -> AutomationsSettingsPage(
+                    automations = automations,
+                    onCreateAutomation = onCreateAutomation,
+                    onToggleAutomation = onToggleAutomation,
+                    onDeleteAutomation = onDeleteAutomation
+                )
+
+                SettingsPage.APPEARANCE -> {
+                    ExpressiveSectionLabel("Theme Mode")
+                    ExpressiveCard {
+                        FlowRow(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ThemeMode.entries.forEach { m ->
+                                FilterChip(
+                                    selected = themeMode == m,
+                                    onClick = { onSetThemeMode(m) },
+                                    label = { Text(m.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                        ExpressiveSwitchRow(
+                            index = 0,
+                            count = 1,
+                            title = "Wallpaper dynamic color",
+                            subtitle = "Use Material You colors from your Android wallpaper (Android 12+)",
+                            checked = dynamicColor,
+                            onCheckedChange = onSetDynamicColor
+                        )
+                    }
+
+                    if (!dynamicColor) {
+                        ExpressiveSectionLabel("Color Palette")
+                        ExpressiveCard {
+                            FlowRow(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ThemePalette.entries.forEach { pal ->
+                                    FilterChip(
+                                        selected = themePalette == pal,
+                                        onClick = { onSetThemePalette(pal) },
+                                        label = { Text(pal.label) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.CONTAINER -> {
+                    ExpressiveCard {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Active container: ${droidspacesStatus.selectedContainer.ifBlank { "None" }}", style = MaterialTheme.typography.titleMedium)
+                            Text(droidspacesStatus.daemonUrl.ifBlank { "Not connected" }, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    AndroidStorageMode.READ_ONLY to "Storage: Read-Only",
+                                    AndroidStorageMode.READ_WRITE to "Storage: Read-Write",
+                                    AndroidStorageMode.OFF to "Storage: Off"
+                                ).forEach { (m, lbl) ->
+                                    FilterChip(selected = storageMode == m, onClick = { onSetStorageMode(m) }, label = { Text(lbl) })
+                                }
+                            }
+                            Button(onClick = onOpenContainerSetup, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
+                                Text("Switch or provision container")
+                            }
+                        }
+                    }
+                    droidspacesStatus.containers.forEach { c ->
+                        ExpressiveCard {
+                            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(c.name, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        text = (if (c.running) "Running" else "Stopped") + (c.daemonPort?.let { " · port $it" } ?: ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (c.running) statusColors.success else scheme.onSurfaceVariant
+                                    )
+                                }
+                                if (c.running) {
+                                    OutlinedButton(onClick = { onStopContainer(c.name) }, shape = CircleShape) {
+                                        Text("Stop", color = scheme.error)
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = { onStartContainer(c.name) }, shape = CircleShape) {
+                                        Text("Start")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.DEBUG -> {
+                    ExpressiveCard {
+                        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (deviceBridge.connected) statusColors.success else scheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("Android Host Device Bridge", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (deviceBridge.connected) "Online · ${deviceBridge.connectedClients} WebSocket client(s)" else "Disconnected",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    ExpressiveSectionLabel("Recent LLM Requests (${requestLog.size})")
+                    requestLog.forEach { r ->
+                        ExpressiveCard {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${r.providerId} :: ${r.modelId}", fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "in ${r.inputTokens} · out ${r.outputTokens} · cache ${r.cacheReadTokens} · TTFT ${r.firstTokenMs}ms · total ${r.durationMs}ms · ${r.status}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                null -> Unit
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelsSettingsPage(
+    providers: List<CustomProvider>,
+    fallbackModels: List<String>,
+    providerTestResult: ProviderTestResult?,
+    onUpsertProvider: (id: String?, name: String, mode: ProviderApiMode, baseUrl: String, apiKey: String, extraKeys: String, modelsCsv: String, defaultModel: String, setActive: Boolean) -> Unit,
+    onActivateProvider: (String) -> Unit,
+    onDeleteProvider: (String) -> Unit,
+    onTestProvider: (String) -> Unit,
+    onDiscoverModels: (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, onDiscovered: (List<String>) -> Unit) -> Unit,
+    onSaveFallbackModels: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
     var editingId by remember { mutableStateOf<String?>(null) }
     var pName by remember { mutableStateOf("") }
     var pMode by remember { mutableStateOf(ProviderApiMode.OPENAI_COMPATIBLE) }
@@ -111,482 +576,156 @@ fun SettingsScreen(
     var pDefault by remember { mutableStateOf("") }
     var fallbackDraft by remember(fallbackModels) { mutableStateOf(fallbackModels.joinToString("\n")) }
 
-    // Telegram & Search & Cron
-    var tgEnabled by remember(telegramConfig) { mutableStateOf(telegramConfig.enabled) }
-    var tgToken by remember { mutableStateOf("") }
-    var tgIds by remember(telegramConfig) { mutableStateOf(telegramConfig.allowedChatIds.joinToString(", ")) }
-    var tgCwd by remember(telegramConfig) { mutableStateOf(telegramConfig.defaultCwd) }
+    providers.forEach { prov ->
+        ExpressiveCard(color = if (prov.active) scheme.secondaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainer) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(prov.name + if (prov.active) " · Active" else "", style = MaterialTheme.typography.titleMedium)
+                        Text("${prov.apiMode.label} · ${prov.baseUrl}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                        Text("Default: ${prov.defaultModel.ifBlank { "none" }} · ${prov.models.size} models", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { onDeleteProvider(prov.id) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!prov.active) {
+                        OutlinedButton(onClick = { onActivateProvider(prov.id) }, shape = CircleShape) { Text("Activate") }
+                    }
+                    OutlinedButton(onClick = { onTestProvider(prov.id) }, shape = CircleShape) { Text("Test") }
+                    OutlinedButton(onClick = {
+                        editingId = prov.id; pName = prov.name; pMode = prov.apiMode; pUrl = prov.baseUrl
+                        pKey = ""; pExtraKeys = ""; pModels = prov.models.joinToString("\n"); pDefault = prov.defaultModel
+                    }, shape = CircleShape) { Text("Edit") }
+                }
+            }
+        }
+    }
 
-    var kExa by remember { mutableStateOf("") }
-    var kTavily by remember { mutableStateOf("") }
-    var kBrave by remember { mutableStateOf("") }
-    var kSerper by remember { mutableStateOf("") }
-    var kJina by remember { mutableStateOf("") }
+    if (providerTestResult != null) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = if (providerTestResult.ok) statusColors.success.copy(alpha = 0.16f) else scheme.errorContainer
+        ) {
+            Text(
+                text = (if (providerTestResult.ok) "Connected" else "Failed") + " (${providerTestResult.latencyMs}ms): ${providerTestResult.message}",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 12.sp,
+                color = if (providerTestResult.ok) statusColors.success else scheme.onErrorContainer,
+                modifier = Modifier.padding(14.dp)
+            )
+        }
+    }
 
-    var cronName by remember { mutableStateOf("") }
-    var cronPrompt by remember { mutableStateOf("") }
-    var cronKind by remember { mutableStateOf("daily") }
-    var cronValue by remember { mutableStateOf("09:00") }
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(if (editingId == null) "Add provider" else "Edit provider ($editingId)", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = pName, onValueChange = { pName = it }, label = { Text("Provider name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ProviderApiMode.entries.forEach { m ->
+                    FilterChip(selected = pMode == m, onClick = { pMode = m }, label = { Text(m.label) })
+                }
+            }
+            OutlinedTextField(value = pUrl, onValueChange = { pUrl = it }, label = { Text("Base URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = pKey, onValueChange = { pKey = it }, label = { Text("API key (leave blank to keep existing)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = pExtraKeys, onValueChange = { pExtraKeys = it }, label = { Text("Extra rotation keys (optional)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedButton(
+                onClick = {
+                    onDiscoverModels(editingId, pMode, pUrl, pKey) { found ->
+                        pModels = found.joinToString("\n")
+                        if (pDefault.isBlank() && found.isNotEmpty()) pDefault = found.first()
+                    }
+                },
+                enabled = pUrl.isNotBlank(),
+                shape = CircleShape
+            ) { Text("Discover models") }
+            OutlinedTextField(value = pModels, onValueChange = { pModels = it }, label = { Text("Models (one per line or comma)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = pDefault, onValueChange = { pDefault = it }, label = { Text("Default model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(
+                onClick = {
+                    if (pName.isNotBlank() && pUrl.isNotBlank()) {
+                        onUpsertProvider(editingId, pName.trim(), pMode, pUrl.trim(), pKey.trim(), pExtraKeys, pModels, pDefault.trim(), providers.isEmpty())
+                        editingId = null; pName = ""; pUrl = ""; pKey = ""; pExtraKeys = ""; pModels = ""; pDefault = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Save provider") }
+        }
+    }
 
-    // Memory form
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Fallback model chain", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = fallbackDraft, onValueChange = { fallbackDraft = it }, label = { Text("provider_id::model_id (one per line)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            OutlinedButton(onClick = { onSaveFallbackModels(fallbackDraft) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
+                Text("Save fallback chain")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemorySettingsPage(
+    memories: List<StructuredMemoryData>,
+    onUpsertMemory: (folder: String, scope: String, content: String, triggersCsv: String, pinned: Boolean) -> Unit,
+    onDeleteMemory: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
     var memFolder by remember { mutableStateOf("Fact") }
     var memScope by remember { mutableStateOf("global") }
     var memContent by remember { mutableStateOf("") }
     var memTriggers by remember { mutableStateOf("") }
     var memPinned by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CodeColors.Bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CodeColors.Surface)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = CodeColors.TextPrimary)
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Add structured memory", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Fact", "Preference", "Workflow", "Pitfall").forEach { f ->
+                    FilterChip(selected = memFolder == f, onClick = { memFolder = f }, label = { Text(f) })
+                }
             }
-            Text("Settings", color = CodeColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = CodeColors.TextSecondary, modifier = Modifier.size(18.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("global", "project").forEach { sc ->
+                    FilterChip(selected = memScope == sc, onClick = { memScope = sc }, label = { Text(sc) })
+                }
             }
+            OutlinedTextField(value = memContent, onValueChange = { memContent = it }, label = { Text("Memory note") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = memTriggers, onValueChange = { memTriggers = it }, label = { Text("Trigger keywords (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Pin always in prompt", style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = memPinned, onCheckedChange = { memPinned = it })
+            }
+            Button(
+                onClick = {
+                    if (memContent.isNotBlank()) {
+                        onUpsertMemory(memFolder, memScope, memContent.trim(), memTriggers, memPinned)
+                        memContent = ""; memTriggers = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Save memory") }
         }
-        PrimaryScrollableTabRow(
-            selectedTabIndex = tab,
-            containerColor = CodeColors.Surface,
-            contentColor = CodeColors.Accent,
-            edgePadding = 8.dp
-        ) {
-            listOf("Providers", "Bot & Cron", "Memory", "Debug", "Container").forEachIndexed { idx, label ->
-                Tab(selected = tab == idx, onClick = { tab = idx }, text = { Text(label, fontSize = 12.5.sp) })
-            }
-        }
-        HorizontalDivider(color = CodeColors.Border)
+    }
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            when (tab) {
-                0 -> {
-                    providers.forEach { prov ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = CodeColors.Surface,
-                            border = BorderStroke(1.dp, if (prov.active) CodeColors.Accent else CodeColors.Border)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(prov.name + if (prov.active) " (Active)" else "", color = CodeColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                        Text("${prov.apiMode.label} · ${prov.baseUrl}", color = CodeColors.TextSecondary, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                                        Text("Default: ${prov.defaultModel.ifBlank { "none" }} · ${prov.models.size} model(s)", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                                    }
-                                    IconButton(onClick = { onDeleteProvider(prov.id) }, modifier = Modifier.size(30.dp)) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = CodeColors.Danger, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!prov.active) {
-                                        OutlinedButton(onClick = { onActivateProvider(prov.id) }) {
-                                            Text("Activate", fontSize = 11.5.sp, color = CodeColors.Accent)
-                                        }
-                                    }
-                                    OutlinedButton(onClick = { onTestProvider(prov.id) }) {
-                                        Text("Test", fontSize = 11.5.sp, color = CodeColors.TextPrimary)
-                                    }
-                                    OutlinedButton(onClick = {
-                                        editingId = prov.id
-                                        pName = prov.name
-                                        pMode = prov.apiMode
-                                        pUrl = prov.baseUrl
-                                        pKey = ""
-                                        pExtraKeys = ""
-                                        pModels = prov.models.joinToString("\n")
-                                        pDefault = prov.defaultModel
-                                    }) {
-                                        Text("Edit", fontSize = 11.5.sp, color = CodeColors.TextSecondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (providerTestResult != null) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (providerTestResult.ok) CodeColors.SuccessDim else CodeColors.DangerDim,
-                            border = BorderStroke(1.dp, if (providerTestResult.ok) CodeColors.Success else CodeColors.Danger)
-                        ) {
-                            Text(
-                                text = (if (providerTestResult.ok) "OK" else "FAIL") +
-                                    " (${providerTestResult.latencyMs}ms): ${providerTestResult.message}",
-                                color = if (providerTestResult.ok) CodeColors.Success else CodeColors.Danger,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.5.sp,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
-
-                    // Add / edit provider form
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(if (editingId == null) "ADD PROVIDER" else "EDIT PROVIDER ($editingId)", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                            OutlinedTextField(value = pName, onValueChange = { pName = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ProviderApiMode.entries.forEach { m ->
-                                    FilterChip(
-                                        selected = pMode == m,
-                                        onClick = { pMode = m },
-                                        label = { Text(m.label.substringBefore(" "), fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CodeColors.AccentDim, selectedLabelColor = CodeColors.Accent)
-                                    )
-                                }
-                            }
-                            OutlinedTextField(value = pUrl, onValueChange = { pUrl = it }, label = { Text("Base URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = pKey, onValueChange = { pKey = it }, label = { Text("API Key (leave blank to keep)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = pExtraKeys, onValueChange = { pExtraKeys = it }, label = { Text("Extra rotation keys (optional, comma/newline)") }, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        onDiscoverModels(editingId, pMode, pUrl, pKey) { found ->
-                                            pModels = found.joinToString("\n")
-                                            if (pDefault.isBlank() && found.isNotEmpty()) pDefault = found.first()
-                                        }
-                                    },
-                                    enabled = pUrl.isNotBlank()
-                                ) {
-                                    Text("Discover Models", color = CodeColors.Accent, fontSize = 12.sp)
-                                }
-                            }
-                            OutlinedTextField(value = pModels, onValueChange = { pModels = it }, label = { Text("Models (comma or newline)") }, minLines = 2, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = pDefault, onValueChange = { pDefault = it }, label = { Text("Default model") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Button(
-                                onClick = {
-                                    if (pName.isNotBlank() && pUrl.isNotBlank()) {
-                                        onUpsertProvider(editingId, pName.trim(), pMode, pUrl.trim(), pKey.trim(), pExtraKeys, pModels, pDefault.trim(), providers.isEmpty())
-                                        editingId = null; pName = ""; pUrl = ""; pKey = ""; pExtraKeys = ""; pModels = ""; pDefault = ""
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = CodeColors.Accent, contentColor = CodeColors.Bg)
-                            ) {
-                                Text("Save Provider", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-
-                    // Fallback chain
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("FALLBACK MODEL CHAIN (provider_id::model_id)", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.sp)
-                            OutlinedTextField(value = fallbackDraft, onValueChange = { fallbackDraft = it }, minLines = 2, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedButton(onClick = { onSaveFallbackModels(fallbackDraft) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Save Fallback Chain", color = CodeColors.Accent)
-                            }
-                        }
-                    }
+    memories.forEach { m ->
+        ExpressiveCard {
+            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "${m.folder} · ${m.scope}" + if (m.pinned) " · Pinned" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary
+                    )
+                    Text(m.content, style = MaterialTheme.typography.bodyMedium)
                 }
-
-                1 -> {
-                    // Telegram
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("TELEGRAM BOT", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                                Switch(checked = tgEnabled, onCheckedChange = { tgEnabled = it })
-                            }
-                            if (telegramConfig.hasToken) {
-                                Text("Current token: ${telegramConfig.tokenPreview}", color = CodeColors.Success, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp)
-                            }
-                            OutlinedTextField(value = tgToken, onValueChange = { tgToken = it }, label = { Text("Bot Token (leave blank to keep)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = tgIds, onValueChange = { tgIds = it }, label = { Text("Allowed Chat IDs (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = tgCwd, onValueChange = { tgCwd = it }, label = { Text("Default Workspace CWD") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Button(
-                                onClick = { onSaveTelegram(tgEnabled, tgToken, tgIds, tgCwd); tgToken = "" },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = CodeColors.Accent, contentColor = CodeColors.Bg)
-                            ) {
-                                Text("Save Telegram Bot")
-                            }
-                        }
-                    }
-
-                    // Automations
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("SCHEDULED AUTOMATIONS (${automations.size})", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                            automations.forEach { a ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(a.name, color = CodeColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                        Text("${a.scheduleKind} ${a.scheduleValue} · runs ${a.runCount} · ${a.lastStatus}", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                                    }
-                                    Switch(checked = a.enabled, onCheckedChange = { onToggleAutomation(a.id, it) })
-                                    IconButton(onClick = { onDeleteAutomation(a.id) }, modifier = Modifier.size(30.dp)) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = CodeColors.Danger, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                            OutlinedTextField(value = cronName, onValueChange = { cronName = it }, label = { Text("Job name") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = cronPrompt, onValueChange = { cronPrompt = it }, label = { Text("Prompt to run") }, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = cronKind, onValueChange = { cronKind = it }, label = { Text("daily / interval") }, singleLine = true, modifier = Modifier.weight(1f), colors = settingsFieldColors())
-                                OutlinedTextField(value = cronValue, onValueChange = { cronValue = it }, label = { Text("09:00 or 30m") }, singleLine = true, modifier = Modifier.weight(1f), colors = settingsFieldColors())
-                            }
-                            Button(
-                                onClick = {
-                                    if (cronName.isNotBlank() && cronPrompt.isNotBlank()) {
-                                        onCreateAutomation(cronName.trim(), cronPrompt.trim(), "", cronKind.trim(), cronValue.trim())
-                                        cronName = ""; cronPrompt = ""
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = CodeColors.Accent, contentColor = CodeColors.Bg)
-                            ) {
-                                Text("Add Automation")
-                            }
-                        }
-                    }
-
-                    // Search Keys
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("WEB SEARCH API KEYS", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                            OutlinedTextField(value = kExa, onValueChange = { kExa = it }, label = { Text("Exa (${if (searchConfig.exa.configured) searchConfig.exa.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = kTavily, onValueChange = { kTavily = it }, label = { Text("Tavily (${if (searchConfig.tavily.configured) searchConfig.tavily.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = kBrave, onValueChange = { kBrave = it }, label = { Text("Brave (${if (searchConfig.brave.configured) searchConfig.brave.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = kSerper, onValueChange = { kSerper = it }, label = { Text("Serper (${if (searchConfig.serper.configured) searchConfig.serper.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = kJina, onValueChange = { kJina = it }, label = { Text("Jina (${if (searchConfig.jina.configured) searchConfig.jina.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Button(
-                                onClick = {
-                                    onSaveSearchKeys(kExa, kTavily, kBrave, kSerper, kJina)
-                                    kExa = ""; kTavily = ""; kBrave = ""; kSerper = ""; kJina = ""
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = CodeColors.Accent, contentColor = CodeColors.Bg)
-                            ) {
-                                Text("Update Search Keys")
-                            }
-                        }
-                    }
-                }
-
-                2 -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("ADD STRUCTURED MEMORY", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("Fact", "Preference", "Workflow", "Pitfall").forEach { f ->
-                                    FilterChip(
-                                        selected = memFolder == f,
-                                        onClick = { memFolder = f },
-                                        label = { Text(f, fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CodeColors.AccentDim, selectedLabelColor = CodeColors.Accent)
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("global", "project").forEach { sc ->
-                                    FilterChip(
-                                        selected = memScope == sc,
-                                        onClick = { memScope = sc },
-                                        label = { Text(sc, fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CodeColors.AccentDim, selectedLabelColor = CodeColors.Accent)
-                                    )
-                                }
-                            }
-                            OutlinedTextField(value = memContent, onValueChange = { memContent = it }, label = { Text("Memory note") }, minLines = 2, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            OutlinedTextField(value = memTriggers, onValueChange = { memTriggers = it }, label = { Text("Triggers (comma-separated, optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = settingsFieldColors())
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Pin always in prompt", color = CodeColors.TextSecondary, fontSize = 12.sp)
-                                Switch(checked = memPinned, onCheckedChange = { memPinned = it })
-                            }
-                            Button(
-                                onClick = {
-                                    if (memContent.isNotBlank()) {
-                                        onUpsertMemory(memFolder, memScope, memContent.trim(), memTriggers, memPinned)
-                                        memContent = ""; memTriggers = ""
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = CodeColors.Accent, contentColor = CodeColors.Bg)
-                            ) {
-                                Text("Save Memory")
-                            }
-                        }
-                    }
-
-                    memories.forEach { m ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = CodeColors.Surface,
-                            border = BorderStroke(1.dp, CodeColors.Border)
-                        ) {
-                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("[${m.folder} · ${m.scope}]" + if (m.pinned) " PINNED" else "", color = CodeColors.Accent, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(m.content, color = CodeColors.TextPrimary, fontSize = 13.sp)
-                                }
-                                IconButton(onClick = { onDeleteMemory(m.id) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = CodeColors.Danger, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                3 -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = if (deviceBridge.connected) CodeColors.Success else CodeColors.TextMuted)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text("Android Host Device Bridge", color = CodeColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.5.sp)
-                                Text(
-                                    if (deviceBridge.connected) "Online · ${deviceBridge.connectedClients} WS client(s)" else "Disconnected",
-                                    color = CodeColors.TextSecondary,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
-
-                    Text("RECENT LLM REQUESTS (${requestLog.size})", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp)
-                    requestLog.forEach { r ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            color = CodeColors.Surface,
-                            border = BorderStroke(1.dp, CodeColors.Border)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("${r.providerId} :: ${r.modelId}", color = CodeColors.TextPrimary, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp)
-                                Text(
-                                    "in ${r.inputTokens} · out ${r.outputTokens} · cache ${r.cacheReadTokens} · TTFT ${r.firstTokenMs}ms · total ${r.durationMs}ms · ${r.status}",
-                                    color = CodeColors.TextSecondary,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.5.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                4 -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Surface,
-                        border = BorderStroke(1.dp, CodeColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Auto-Approve Tool Calls", color = CodeColors.TextPrimary, fontSize = 13.5.sp)
-                                Switch(checked = autoApprove, onCheckedChange = onSetAutoApprove)
-                            }
-                            Text("Active container: ${droidspacesStatus.selectedContainer.ifBlank { "none" }}", color = CodeColors.TextSecondary, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp)
-                            Text("Daemon URL: ${droidspacesStatus.daemonUrl.ifBlank { "none" }}", color = CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(
-                                    AndroidStorageMode.READ_ONLY to "RO",
-                                    AndroidStorageMode.READ_WRITE to "RW",
-                                    AndroidStorageMode.OFF to "Off"
-                                ).forEach { (m, lbl) ->
-                                    FilterChip(
-                                        selected = storageMode == m,
-                                        onClick = { onSetStorageMode(m) },
-                                        label = { Text("Storage: $lbl", fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CodeColors.AccentDim, selectedLabelColor = CodeColors.Accent)
-                                    )
-                                }
-                            }
-                            Button(
-                                onClick = onOpenContainerSetup,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = CodeColors.Accent, contentColor = CodeColors.Bg)
-                            ) {
-                                Text("Switch / Manage Containers")
-                            }
-                        }
-                    }
-
-                    droidspacesStatus.containers.forEach { c ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = CodeColors.Surface,
-                            border = BorderStroke(1.dp, CodeColors.Border)
-                        ) {
-                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(c.name, color = CodeColors.TextPrimary, fontWeight = FontWeight.Medium)
-                                    Text(if (c.running) "running" else "stopped", color = if (c.running) CodeColors.Success else CodeColors.TextMuted, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp)
-                                }
-                                if (c.running) {
-                                    OutlinedButton(onClick = { onStopContainer(c.name) }) {
-                                        Text("Stop", color = CodeColors.Danger, fontSize = 11.5.sp)
-                                    }
-                                } else {
-                                    OutlinedButton(onClick = { onStartContainer(c.name) }) {
-                                        Text("Start", color = CodeColors.Success, fontSize = 11.5.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                IconButton(onClick = { onDeleteMemory(m.id) }) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
                 }
             }
         }
@@ -594,11 +733,176 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun settingsFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = CodeColors.Accent,
-    unfocusedBorderColor = CodeColors.Border,
-    focusedTextColor = CodeColors.TextPrimary,
-    unfocusedTextColor = CodeColors.TextPrimary,
-    focusedLabelColor = CodeColors.Accent,
-    unfocusedLabelColor = CodeColors.TextMuted
-)
+private fun SearchKeysSettingsPage(
+    searchConfig: SearchConfigData,
+    onSaveSearchKeys: (exa: String, tavily: String, brave: String, serper: String, jina: String) -> Unit
+) {
+    var kExa by remember { mutableStateOf("") }
+    var kTavily by remember { mutableStateOf("") }
+    var kBrave by remember { mutableStateOf("") }
+    var kSerper by remember { mutableStateOf("") }
+    var kJina by remember { mutableStateOf("") }
+
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Web search provider keys", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = kExa, onValueChange = { kExa = it }, label = { Text("Exa (${if (searchConfig.exa.configured) searchConfig.exa.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = kTavily, onValueChange = { kTavily = it }, label = { Text("Tavily (${if (searchConfig.tavily.configured) searchConfig.tavily.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = kBrave, onValueChange = { kBrave = it }, label = { Text("Brave (${if (searchConfig.brave.configured) searchConfig.brave.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = kSerper, onValueChange = { kSerper = it }, label = { Text("Serper (${if (searchConfig.serper.configured) searchConfig.serper.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = kJina, onValueChange = { kJina = it }, label = { Text("Jina (${if (searchConfig.jina.configured) searchConfig.jina.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(
+                onClick = {
+                    onSaveSearchKeys(kExa, kTavily, kBrave, kSerper, kJina)
+                    kExa = ""; kTavily = ""; kBrave = ""; kSerper = ""; kJina = ""
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Update search keys") }
+        }
+    }
+}
+
+@Composable
+private fun McpSettingsPage(
+    ecosystem: EcosystemOverviewData,
+    onUpsertMcp: (name: String, transport: String, command: String, argsText: String, url: String) -> Unit,
+    onDeleteMcp: (String) -> Unit,
+    onReloadMcp: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var name by remember { mutableStateOf("") }
+    var transport by remember { mutableStateOf("stdio") }
+    var command by remember { mutableStateOf("") }
+    var args by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        OutlinedButton(onClick = onReloadMcp, shape = CircleShape) { Text("Reload all MCP tools") }
+    }
+
+    ecosystem.mcpServers.forEach { srv ->
+        ExpressiveCard {
+            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${srv.name} (${srv.transport})", style = MaterialTheme.typography.titleSmall)
+                    Text(srv.target, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { onDeleteMcp(srv.name) }) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
+                }
+            }
+        }
+    }
+
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Add MCP server", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("stdio", "http").forEach { m ->
+                    FilterChip(selected = transport == m, onClick = { transport = m }, label = { Text(m.uppercase()) })
+                }
+            }
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (transport == "stdio") {
+                OutlinedTextField(value = command, onValueChange = { command = it }, label = { Text("Command (e.g. npx)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = args, onValueChange = { args = it }, label = { Text("Arguments (space-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            } else {
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTP MCP URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+            Button(
+                onClick = {
+                    if (name.isNotBlank()) {
+                        onUpsertMcp(name.trim(), transport, command.trim(), args.trim(), url.trim())
+                        name = ""; command = ""; args = ""; url = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Add MCP server") }
+        }
+    }
+}
+
+@Composable
+private fun TelegramSettingsPage(
+    telegramConfig: TelegramConfigData,
+    onSaveTelegram: (enabled: Boolean, token: String, chatIds: String, defaultCwd: String) -> Unit
+) {
+    val statusColors = LocalStatusColors.current
+    var tgEnabled by remember(telegramConfig) { mutableStateOf(telegramConfig.enabled) }
+    var tgToken by remember { mutableStateOf("") }
+    var tgIds by remember(telegramConfig) { mutableStateOf(telegramConfig.allowedChatIds.joinToString(", ")) }
+    var tgCwd by remember(telegramConfig) { mutableStateOf(telegramConfig.defaultCwd) }
+
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Enable Telegram bot", style = MaterialTheme.typography.titleMedium)
+                Switch(checked = tgEnabled, onCheckedChange = { tgEnabled = it })
+            }
+            if (telegramConfig.hasToken) {
+                Text("Token configured: ${telegramConfig.tokenPreview}", fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = statusColors.success)
+            }
+            OutlinedTextField(value = tgToken, onValueChange = { tgToken = it }, label = { Text("Bot token (leave blank to keep)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = tgIds, onValueChange = { tgIds = it }, label = { Text("Allowed chat IDs (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = tgCwd, onValueChange = { tgCwd = it }, label = { Text("Default workspace path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(
+                onClick = { onSaveTelegram(tgEnabled, tgToken, tgIds, tgCwd); tgToken = "" },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Save Telegram settings") }
+        }
+    }
+}
+
+@Composable
+private fun AutomationsSettingsPage(
+    automations: List<AutomationItemData>,
+    onCreateAutomation: (name: String, prompt: String, cwd: String, kind: String, value: String) -> Unit,
+    onToggleAutomation: (String, Boolean) -> Unit,
+    onDeleteAutomation: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var cronName by remember { mutableStateOf("") }
+    var cronPrompt by remember { mutableStateOf("") }
+    var cronKind by remember { mutableStateOf("daily") }
+    var cronValue by remember { mutableStateOf("09:00") }
+
+    automations.forEach { a ->
+        ExpressiveCard {
+            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(a.name, style = MaterialTheme.typography.titleSmall)
+                    Text("${a.scheduleKind} ${a.scheduleValue} · runs ${a.runCount} · ${a.lastStatus}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                }
+                Switch(checked = a.enabled, onCheckedChange = { onToggleAutomation(a.id, it) })
+                IconButton(onClick = { onDeleteAutomation(a.id) }) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
+                }
+            }
+        }
+    }
+
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Add scheduled task", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = cronName, onValueChange = { cronName = it }, label = { Text("Task name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = cronPrompt, onValueChange = { cronPrompt = it }, label = { Text("Prompt to run") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = cronKind, onValueChange = { cronKind = it }, label = { Text("daily / interval") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = cronValue, onValueChange = { cronValue = it }, label = { Text("09:00 or 30m") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+            Button(
+                onClick = {
+                    if (cronName.isNotBlank() && cronPrompt.isNotBlank()) {
+                        onCreateAutomation(cronName.trim(), cronPrompt.trim(), "", cronKind.trim(), cronValue.trim())
+                        cronName = ""; cronPrompt = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Create scheduled task") }
+        }
+    }
+}

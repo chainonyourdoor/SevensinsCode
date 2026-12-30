@@ -27,6 +27,8 @@ import com.sevensins.code.data.SearchConfigData
 import com.sevensins.code.data.StructuredMemoryData
 import com.sevensins.code.data.TelegramConfigData
 import com.sevensins.code.data.TerminalSnapshotData
+import com.sevensins.code.data.ThemeMode
+import com.sevensins.code.data.ThemePalette
 import com.sevensins.code.data.UserPrefs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -182,6 +184,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setStorageMode(mode: AndroidStorageMode) {
         val next = _prefs.value.copy(androidStorageMode = mode)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        val next = _prefs.value.copy(themeMode = mode)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        val next = _prefs.value.copy(dynamicColor = enabled)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setThemePalette(palette: ThemePalette) {
+        val next = _prefs.value.copy(themePalette = palette)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun togglePinSession(sessionId: String) {
+        val cur = _prefs.value.pinnedSessionIds
+        val updated = if (sessionId in cur) cur - sessionId else cur + sessionId
+        val next = _prefs.value.copy(pinnedSessionIds = updated)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun toggleArchiveSession(sessionId: String) {
+        val cur = _prefs.value.archivedSessionIds
+        val updated = if (sessionId in cur) cur - sessionId else cur + sessionId
+        val next = _prefs.value.copy(archivedSessionIds = updated)
         prefsStore.savePrefs(next)
         _prefs.value = next
     }
@@ -557,6 +593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { _memories.value = it }
             daemonClient.getRequestLog().onSuccess { _requestLog.value = it }
             daemonClient.getDeviceBridgeStatus().onSuccess { _deviceBridgeStatus.value = it }
+            daemonClient.getEcosystemOverview().onSuccess { _ecosystem.value = it }
         }
     }
 

@@ -49,10 +49,41 @@ data class CachedDaemonSession(
     val deployedSha: String = ""
 )
 
+enum class ThemeMode(val wireName: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark"),
+    AMOLED("amoled", "AMOLED");
+
+    companion object {
+        fun fromWire(v: String?): ThemeMode =
+            entries.firstOrNull { it.wireName.equals(v, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
+enum class ThemePalette(val wireName: String, val label: String) {
+    BLUE("blue", "Google Blue"),
+    EMERALD("emerald", "Emerald"),
+    ROSE("rose", "Rose"),
+    AMBER("amber", "Amber"),
+    VIOLET("violet", "Violet"),
+    SLATE("slate", "Slate");
+
+    companion object {
+        fun fromWire(v: String?): ThemePalette =
+            entries.firstOrNull { it.wireName.equals(v, ignoreCase = true) } ?: BLUE
+    }
+}
+
 data class UserPrefs(
     val selectedContainer: String = "",
     val androidStorageMode: AndroidStorageMode = AndroidStorageMode.READ_ONLY,
-    val daemonUrlOverride: String = ""
+    val daemonUrlOverride: String = "",
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+    val themePalette: ThemePalette = ThemePalette.BLUE,
+    val pinnedSessionIds: Set<String> = emptySet(),
+    val archivedSessionIds: Set<String> = emptySet()
 )
 
 enum class MessageRole { USER, ASSISTANT, SYSTEM }

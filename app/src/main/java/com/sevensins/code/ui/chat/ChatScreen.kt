@@ -1,61 +1,85 @@
 package com.sevensins.code.ui.chat
 
-import androidx.compose.foundation.BorderStroke
+import android.content.ClipData
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,41 +87,79 @@ import com.sevensins.code.data.ChatMessage
 import com.sevensins.code.data.ConfigOptionGroup
 import com.sevensins.code.data.EngineUiState
 import com.sevensins.code.data.MessageRole
-import com.sevensins.code.ui.theme.CodeColors
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.expressivePanelBorder
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     state: EngineUiState,
+    hasProviders: Boolean,
     containerName: String,
     onOpenDrawer: () -> Unit,
     onOpenInspector: () -> Unit,
+    onOpenRewind: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenProviders: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onCancelTurn: () -> Unit,
     onResolvePermission: (rpcId: String, optionId: String, autoApprove: Boolean) -> Unit,
     onSetConfigOption: (configId: String, value: String) -> Unit,
-    onSetAutoApprove: (Boolean) -> Unit,
+    onForkSession: () -> Unit,
     onStopGoal: () -> Unit,
     onResumeGoal: () -> Unit,
     onNewSession: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     var input by remember { mutableStateOf("") }
-    var showConfigSheet by remember { mutableStateOf(false) }
+    var showModelSheet by remember { mutableStateOf(false) }
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    var showThinkingMenu by remember { mutableStateOf(false) }
+    var showPermissionMenu by remember { mutableStateOf(false) }
+    var showPlusMenu by remember { mutableStateOf(false) }
+    var findOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    val activeModelLabel = remember(state.configOptions) {
-        val modelGroup = state.configOptions.firstOrNull { it.id == "model" || it.category == "model" }
+    val modelGroup = remember(state.configOptions) {
+        state.configOptions.firstOrNull { it.id == "model" || it.category == "model" }
+    }
+    val thoughtGroup = remember(state.configOptions) {
+        state.configOptions.firstOrNull { it.id == "thought_level" || it.id == "thinking" }
+    }
+    val modeGroup = remember(state.configOptions) {
+        state.configOptions.firstOrNull { it.id == "mode" }
+    }
+    val permGroup = remember(state.configOptions) {
+        state.configOptions.firstOrNull { it.id == "permission_mode" }
+    }
+
+    val activeModelLabel = remember(modelGroup) {
         modelGroup?.options?.firstOrNull { it.value == modelGroup.currentValue }?.name
             ?: modelGroup?.currentValue?.substringAfter("::")
-            ?: "Configure Provider"
+            ?: "Select model"
+    }
+    val activeThoughtLabel = remember(thoughtGroup) {
+        thoughtGroup?.options?.firstOrNull { it.value == thoughtGroup.currentValue }?.name
+            ?: thoughtGroup?.currentValue?.replaceFirstChar { it.uppercase() }
+            ?: "Medium"
+    }
+    val activeMode = modeGroup?.currentValue ?: "act"
+    val activePerm = permGroup?.currentValue ?: "confirm_risky"
+
+    val displayedMessages = remember(state.messages, findOpen, findQuery) {
+        if (!findOpen || findQuery.isBlank()) state.messages
+        else state.messages.filter {
+            it.text.contains(findQuery, ignoreCase = true) ||
+                it.thought.contains(findQuery, ignoreCase = true)
+        }
     }
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text?.length) {
-        if (state.messages.isNotEmpty()) {
+        if (state.messages.isNotEmpty() && !findOpen) {
             listState.animateScrollToItem(state.messages.lastIndex)
         }
     }
@@ -106,79 +168,232 @@ fun ChatScreen(
         if (!input.startsWith("/") || input.contains(" ")) emptyList()
         else {
             val q = input.removePrefix("/").lowercase()
-            state.availableCommands.filter { it.name.lowercase().contains(q) }.take(6)
+            state.availableCommands.filter { it.name.lowercase().contains(q) }.take(7)
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CodeColors.Bg)
+            .background(scheme.surface)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Top cockpit bar
+        // MainHeader: Menu | Model Picker + Thinking Pill | Files | Overflow Menu
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(CodeColors.Surface)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Rounded.Menu, contentDescription = "Sessions", tint = CodeColors.TextPrimary, modifier = Modifier.size(20.dp))
+            IconButton(onClick = onOpenDrawer) {
+                Icon(Icons.Rounded.Menu, contentDescription = "Navigation", tint = scheme.onSurface)
             }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { showConfigSheet = true }
-                    .padding(horizontal = 4.dp)
+
+            // Center: Model Picker + Thinking Pill
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (state.connected) CodeColors.Success else CodeColors.Warning)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = state.title.ifBlank { "SevensinsCode" },
-                        color = CodeColors.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier
+                        .weight(1.5f, fill = false)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showModelSheet = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Text(
+                            text = activeModelLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = (state.cwd.substringAfterLast('/').ifBlank { containerName.ifBlank { "linux" } }) +
+                                if (activeMode == "plan") " · Plan" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                Text(
-                    text = "$activeModelLabel · ${containerName.ifBlank { "linux" }}",
-                    color = CodeColors.TextSecondary,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+                if (thoughtGroup != null) {
+                    Box {
+                        Surface(
+                            onClick = { showThinkingMenu = true },
+                            shape = RoundedCornerShape(50),
+                            color = if (thoughtGroup.currentValue != "off") scheme.primaryContainer.copy(alpha = 0.7f) else scheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = activeThoughtLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (thoughtGroup.currentValue != "off") scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                maxLines = 1
+                            )
+                        }
+                        DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
+                            thoughtGroup.options.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = { Text(opt.name) },
+                                    trailingIcon = {
+                                        if (opt.value == thoughtGroup.currentValue) {
+                                            Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        showThinkingMenu = false
+                                        onSetConfigOption(thoughtGroup.id, opt.value)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            IconButton(onClick = onOpenInspector, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Session Inspector", tint = CodeColors.TextSecondary, modifier = Modifier.size(19.dp))
+
+            IconButton(onClick = onOpenFiles) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = "Workspace files", tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
-            IconButton(onClick = onOpenFiles, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = "Files", tint = CodeColors.TextSecondary, modifier = Modifier.size(19.dp))
-            }
-            IconButton(onClick = onOpenTerminal, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Terminal, contentDescription = "Terminal", tint = CodeColors.TextSecondary, modifier = Modifier.size(19.dp))
-            }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = CodeColors.TextSecondary, modifier = Modifier.size(19.dp))
+
+            Box {
+                IconButton(onClick = { showHeaderMenu = true }) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = showHeaderMenu, onDismissRequest = { showHeaderMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (activeMode == "plan") "Switch to Act mode" else "Plan mode") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.EditNote, null,
+                                tint = if (activeMode == "plan") scheme.primary else scheme.onSurfaceVariant
+                            )
+                        },
+                        trailingIcon = {
+                            if (activeMode == "plan") Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            showHeaderMenu = false
+                            onSetConfigOption("mode", if (activeMode == "plan") "act" else "plan")
+                        }
+                    )
+                    if (thoughtGroup != null) {
+                        DropdownMenuItem(
+                            text = { Text("Thinking: $activeThoughtLabel") },
+                            leadingIcon = { Icon(Icons.Rounded.Psychology, null, tint = scheme.onSurfaceVariant) },
+                            trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant) },
+                            onClick = { showHeaderMenu = false; showThinkingMenu = true }
+                        )
+                    }
+                    if (permGroup != null) {
+                        DropdownMenuItem(
+                            text = { Text("Permission: ${permGroup.options.firstOrNull { it.value == activePerm }?.name ?: activePerm}") },
+                            leadingIcon = { Icon(Icons.Rounded.Shield, null, tint = scheme.primary) },
+                            trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant) },
+                            onClick = { showHeaderMenu = false; showPermissionMenu = true }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Find in chat") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                        onClick = { showHeaderMenu = false; findOpen = !findOpen; findQuery = "" }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Context & limits") },
+                        leadingIcon = { Icon(Icons.Rounded.QueryStats, null) },
+                        onClick = { showHeaderMenu = false; onOpenInspector() }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    DropdownMenuItem(
+                        text = { Text("Terminal") },
+                        leadingIcon = { Icon(Icons.Rounded.Terminal, null) },
+                        onClick = { showHeaderMenu = false; onOpenTerminal() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Undo file changes") },
+                        leadingIcon = { Icon(Icons.Rounded.History, null) },
+                        onClick = { showHeaderMenu = false; onOpenRewind() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Fork conversation") },
+                        leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                        onClick = { showHeaderMenu = false; onForkSession() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Autonomous goal") },
+                        leadingIcon = { Icon(Icons.Rounded.Flag, null) },
+                        onClick = { showHeaderMenu = false; onOpenInspector() }
+                    )
+                }
+
+                if (permGroup != null) {
+                    DropdownMenu(expanded = showPermissionMenu, onDismissRequest = { showPermissionMenu = false }) {
+                        permGroup.options.forEach { opt ->
+                            DropdownMenuItem(
+                                text = { Text(opt.name) },
+                                trailingIcon = {
+                                    if (opt.value == activePerm) {
+                                        Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                },
+                                onClick = {
+                                    showPermissionMenu = false
+                                    onSetConfigOption(permGroup.id, opt.value)
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
-        HorizontalDivider(color = CodeColors.Border, thickness = 1.dp)
 
-        // Active goal pill if any
+        // Find in chat bar
+        AnimatedVisibility(visible = findOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = findQuery,
+                    onValueChange = { findQuery = it },
+                    placeholder = { Text("Find in chat…") },
+                    singleLine = true,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = scheme.surfaceContainerHigh,
+                        focusedContainerColor = scheme.surfaceContainerHigh,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { findOpen = false; findQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close find")
+                        }
+                    }
+                )
+            }
+        }
+
+        // Active Goal pill
         if (state.activeGoal != null) {
-            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                 FloatingGoalPill(
                     goal = state.activeGoal,
                     onStop = onStopGoal,
@@ -188,36 +403,36 @@ fun ChatScreen(
             }
         }
 
-        // Chat feed
+        // Transcript
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (state.messages.isEmpty()) {
+            if (displayedMessages.isEmpty() && !findOpen) {
                 item {
-                    EmptyChatCockpit(
+                    ExpressiveEmptyState(
+                        hasProviders = hasProviders,
                         cwd = state.cwd,
-                        onQuickAction = { onSendPrompt(it) },
-                        onOpenSettings = onOpenSettings
+                        onSuggestion = onSendPrompt,
+                        onAddProvider = onOpenProviders
                     )
                 }
             }
-
-            items(state.messages, key = { it.id }) { msg ->
-                ChatMessageRow(msg)
+            items(displayedMessages, key = { it.id }) { msg ->
+                ChatMessageEntry(msg = msg)
             }
         }
 
-        // Pending permission or ask_user cards
+        // Pending permission / ask_user cards
         if (state.pendingPermissions.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 state.pendingPermissions.forEach { perm ->
@@ -229,37 +444,37 @@ fun ChatScreen(
             }
         }
 
-        // Slash autocomplete popup
+        // Slash autocomplete card above pill composer
         if (matchingSlash.isNotEmpty()) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = CodeColors.SurfaceElevated,
-                border = BorderStroke(1.dp, CodeColors.BorderStrong)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = scheme.surfaceContainerHigh,
+                border = expressivePanelBorder()
             ) {
-                Column {
+                Column(modifier = Modifier.padding(vertical = 6.dp)) {
                     matchingSlash.forEach { cmd ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { input = "/${cmd.name} " }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "/${cmd.name}",
-                                color = CodeColors.Accent,
                                 fontFamily = JetBrainsMonoFamily,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.primary
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = cmd.description,
-                                color = CodeColors.TextSecondary,
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -269,98 +484,140 @@ fun ChatScreen(
             }
         }
 
-        // Composer bar
-        HorizontalDivider(color = CodeColors.Border, thickness = 1.dp)
-        Column(
+        // Floating Pill MessageComposer (Material 3 Expressive)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(CodeColors.Surface)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = scheme.surfaceContainerHigh,
+                border = expressivePanelBorder(),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                IconButton(
-                    onClick = onNewSession,
-                    modifier = Modifier.size(38.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New session", tint = CodeColors.TextSecondary)
-                }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = {
-                        Text(
-                            text = if (state.busy) "Queue steering note or /command…" else "Ask SevensinsCode or type /…",
-                            color = CodeColors.TextMuted,
-                            fontSize = 13.5.sp
-                        )
-                    },
-                    maxLines = 5,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CodeColors.Accent,
-                        unfocusedBorderColor = CodeColors.Border,
-                        focusedContainerColor = CodeColors.Bg,
-                        unfocusedContainerColor = CodeColors.Bg,
-                        focusedTextColor = CodeColors.TextPrimary,
-                        unfocusedTextColor = CodeColors.TextPrimary
-                    )
-                )
-                Spacer(Modifier.width(6.dp))
-                if (state.busy && input.isBlank()) {
-                    Surface(
-                        onClick = onCancelTurn,
-                        shape = RoundedCornerShape(10.dp),
-                        color = CodeColors.Danger
+                    Box {
+                        FilledTonalIconButton(
+                            onClick = { showPlusMenu = true },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = scheme.surfaceContainerHighest,
+                                contentColor = scheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Quick actions", modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = showPlusMenu, onDismissRequest = { showPlusMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("New chat") },
+                                onClick = { showPlusMenu = false; onNewSession() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Slash commands (/)") },
+                                onClick = { showPlusMenu = false; input = "/" }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Autonomous goal") },
+                                onClick = { showPlusMenu = false; onOpenInspector() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Workspace files") },
+                                onClick = { showPlusMenu = false; onOpenFiles() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Linux terminal") },
+                                onClick = { showPlusMenu = false; onOpenTerminal() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                onClick = { showPlusMenu = false; onOpenSettings() }
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop",
-                            tint = CodeColors.TextPrimary,
-                            modifier = Modifier.padding(10.dp).size(18.dp)
+                        if (input.isEmpty()) {
+                            Text(
+                                text = if (state.busy) "Steer agent or type /…" else "Ask SevensinsCode…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                            cursorBrush = SolidColor(scheme.primary),
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                } else {
-                    Surface(
-                        onClick = {
-                            if (input.isNotBlank()) {
-                                val textToSend = input
-                                input = ""
-                                onSendPrompt(textToSend)
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (input.isNotBlank()) CodeColors.Accent else CodeColors.SurfaceElevated
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = "Send",
-                            tint = if (input.isNotBlank()) CodeColors.Bg else CodeColors.TextMuted,
-                            modifier = Modifier.padding(10.dp).size(18.dp)
-                        )
+
+                    if (state.busy && input.isBlank()) {
+                        FilledTonalIconButton(
+                            onClick = onCancelTurn,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = scheme.errorContainer,
+                                contentColor = scheme.onErrorContainer
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Stop", modifier = Modifier.size(20.dp))
+                        }
+                    } else {
+                        val canSend = input.isNotBlank()
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (canSend) {
+                                    val prompt = input
+                                    input = ""
+                                    onSendPrompt(prompt)
+                                }
+                            },
+                            enabled = canSend,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (canSend) scheme.primary else scheme.surfaceContainerHighest,
+                                contentColor = if (canSend) scheme.onPrimary else scheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send", modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showConfigSheet) {
+    if (showModelSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showConfigSheet = false },
-            containerColor = CodeColors.Surface,
-            contentColor = CodeColors.TextPrimary
+            onDismissRequest = { showModelSheet = false },
+            containerColor = scheme.surfaceContainerLow
         ) {
-            RuntimeConfigSheetContent(
+            ModelPickerBottomSheet(
                 groups = state.configOptions,
-                autoApprove = state.autoApprove,
-                onSelect = onSetConfigOption,
-                onSetAutoApprove = onSetAutoApprove,
-                onOpenProviders = {
-                    showConfigSheet = false
-                    onOpenSettings()
+                onSelect = { id, value ->
+                    onSetConfigOption(id, value)
+                    if (id == "model") showModelSheet = false
+                },
+                onManageProviders = {
+                    showModelSheet = false
+                    onOpenProviders()
                 }
             )
         }
@@ -368,45 +625,32 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatMessageRow(msg: ChatMessage) {
+private fun ChatMessageEntry(msg: ChatMessage) {
+    val scheme = MaterialTheme.colorScheme
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+
     when (msg.role) {
-        MessageRole.USER -> {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = CodeColors.AccentDim,
-                    border = BorderStroke(1.dp, CodeColors.Accent.copy(alpha = 0.35f))
-                ) {
-                    Text(
-                        text = msg.text,
-                        color = CodeColors.TextPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
-                }
-            }
-        }
+        MessageRole.USER -> UserMessageBubble(msg.text)
         MessageRole.SYSTEM -> {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = CodeColors.SurfaceMuted,
-                border = BorderStroke(1.dp, CodeColors.Border)
+                shape = RoundedCornerShape(14.dp),
+                color = scheme.surfaceContainerLow
             ) {
                 Text(
                     text = msg.text,
-                    color = CodeColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
                     fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.padding(10.dp)
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp)
                 )
             }
         }
         MessageRole.ASSISTANT -> {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (msg.thought.isNotBlank()) {
                     ThinkingAccordionCard(thought = msg.thought, streaming = msg.streaming)
@@ -419,20 +663,41 @@ private fun ChatMessageRow(msg: ChatMessage) {
                 }
                 if (msg.text.isNotBlank()) {
                     MarkdownTextBlock(msg.text)
+                    if (!msg.streaming) {
+                        Row(
+                            modifier = Modifier.padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("reply", msg.text)))
+                                    }
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy response",
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
                 if (!msg.error.isNullOrBlank()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        color = CodeColors.DangerDim,
-                        border = BorderStroke(1.dp, CodeColors.Danger.copy(alpha = 0.5f))
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.errorContainer
                     ) {
                         Text(
                             text = msg.error,
-                            color = CodeColors.Danger,
+                            style = MaterialTheme.typography.bodySmall,
                             fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.padding(10.dp)
+                            color = scheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
                 }
@@ -441,129 +706,175 @@ private fun ChatMessageRow(msg: ChatMessage) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EmptyChatCockpit(
+private fun ExpressiveEmptyState(
+    hasProviders: Boolean,
     cwd: String,
-    onQuickAction: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onSuggestion: (String) -> Unit,
+    onAddProvider: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 48.dp, bottom = 24.dp),
+            .padding(top = 56.dp, bottom = 24.dp, start = 8.dp, end = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "SevensinsCode",
-            color = CodeColors.TextPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Text(
-            text = cwd.ifBlank { "/root/workspace" },
-            color = CodeColors.TextMuted,
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 11.5.sp
-        )
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf("/map" to "Repo Map", "/plan" to "Plan Mode", "/review" to "Code Review", "/doctor" to "Doctor").forEach { (cmd, label) ->
-                Surface(
-                    onClick = { onQuickAction(cmd) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = CodeColors.Surface,
-                    border = BorderStroke(1.dp, CodeColors.Border)
-                ) {
-                    Text(
-                        text = label,
-                        color = CodeColors.TextSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
-        Text(
-            text = "Configure LLM providers in Settings",
-            color = CodeColors.Accent,
-            fontSize = 12.sp,
-            modifier = Modifier.clickable(onClick = onOpenSettings)
-        )
-    }
-}
-
-@Composable
-private fun RuntimeConfigSheetContent(
-    groups: List<ConfigOptionGroup>,
-    autoApprove: Boolean,
-    onSelect: (String, String) -> Unit,
-    onSetAutoApprove: (Boolean) -> Unit,
-    onOpenProviders: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Runtime Configuration", color = CodeColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        if (!hasProviders) {
             Text(
-                text = "Providers",
-                color = CodeColors.Accent,
-                fontSize = 12.5.sp,
-                modifier = Modifier.clickable(onClick = onOpenProviders)
+                text = "Connect a provider",
+                style = MaterialTheme.typography.headlineSmall,
+                color = scheme.onSurface,
+                textAlign = TextAlign.Center
             )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text("Auto-Approve Tool Calls", color = CodeColors.TextPrimary, fontSize = 13.5.sp)
-                Text("Skip interactive confirmation prompts", color = CodeColors.TextSecondary, fontSize = 11.5.sp)
+            Text(
+                text = "Add an API key for OpenAI, Anthropic, Gemini, or any OpenAI-compatible gateway to start coding natively in Linux.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 340.dp)
+            )
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = onAddProvider,
+                shape = RoundedCornerShape(50)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add provider")
             }
-            Switch(checked = autoApprove, onCheckedChange = onSetAutoApprove)
-        }
-
-        groups.forEach { grp ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = grp.name.uppercase(),
-                    color = CodeColors.TextMuted,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.5.sp
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    grp.options.forEach { opt ->
-                        val selected = opt.value == grp.currentValue
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onSelect(grp.id, opt.value) },
-                            label = { Text(opt.name, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = CodeColors.AccentDim,
-                                selectedLabelColor = CodeColors.Accent,
-                                containerColor = CodeColors.SurfaceElevated,
-                                labelColor = CodeColors.TextSecondary
-                            )
+        } else {
+            Text(
+                text = "What are we building?",
+                style = MaterialTheme.typography.headlineSmall,
+                color = scheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = cwd.ifBlank { "/root/workspace" },
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = JetBrainsMonoFamily,
+                color = scheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "Map repository" to "/map",
+                    "Review changes" to "/review",
+                    "Plan a feature" to "/plan",
+                    "System check" to "/doctor"
+                ).forEach { (label, cmd) ->
+                    Surface(
+                        onClick = { onSuggestion(cmd) },
+                        shape = RoundedCornerShape(50),
+                        color = scheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModelPickerBottomSheet(
+    groups: List<ConfigOptionGroup>,
+    onSelect: (String, String) -> Unit,
+    onManageProviders: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val modelGroup = groups.firstOrNull { it.id == "model" || it.category == "model" }
+    val planGroup = groups.firstOrNull { it.id == "plan_model" }
+    val subGroup = groups.firstOrNull { it.id == "subagent_model" }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Models", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface)
+            Surface(
+                onClick = onManageProviders,
+                shape = RoundedCornerShape(50),
+                color = scheme.primaryContainer
+            ) {
+                Text(
+                    text = "Manage providers",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        if (modelGroup == null || modelGroup.options.isEmpty()) {
+            Text(
+                text = "No models discovered yet. Tap Manage providers to add an API key.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                modelGroup.options.take(16).forEach { opt ->
+                    val selected = opt.value == modelGroup.currentValue
+                    Surface(
+                        onClick = { onSelect(modelGroup.id, opt.value) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (selected) scheme.secondaryContainer else scheme.surfaceContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(opt.name, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                                if (opt.description.isNotBlank()) {
+                                    Text(opt.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                }
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (planGroup != null && planGroup.options.isNotEmpty()) {
+            Text("Dual Planning Model", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+            Text(
+                text = "Current: ${planGroup.options.firstOrNull { it.value == planGroup.currentValue }?.name ?: "Same as active"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant
+            )
+        }
+        if (subGroup != null && subGroup.options.isNotEmpty()) {
+            Text("Subagent Model", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+            Text(
+                text = "Current: ${subGroup.options.firstOrNull { it.value == subGroup.currentValue }?.name ?: "Same as active"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant
+            )
         }
     }
 }

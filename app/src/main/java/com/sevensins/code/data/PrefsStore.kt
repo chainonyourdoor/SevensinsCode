@@ -8,7 +8,12 @@ class PrefsStore(context: Context) {
     fun loadPrefs(): UserPrefs = UserPrefs(
         selectedContainer = prefs.getString("selected_container", "").orEmpty(),
         androidStorageMode = AndroidStorageMode.fromWire(prefs.getString("storage_mode", "ro")),
-        daemonUrlOverride = prefs.getString("daemon_url_override", "").orEmpty()
+        daemonUrlOverride = prefs.getString("daemon_url_override", "").orEmpty(),
+        themeMode = ThemeMode.fromWire(prefs.getString("theme_mode", "system")),
+        dynamicColor = prefs.getBoolean("dynamic_color", true),
+        themePalette = ThemePalette.fromWire(prefs.getString("theme_palette", "blue")),
+        pinnedSessionIds = prefs.getStringSet("pinned_sessions", emptySet()).orEmpty().toSet(),
+        archivedSessionIds = prefs.getStringSet("archived_sessions", emptySet()).orEmpty().toSet()
     )
 
     fun savePrefs(p: UserPrefs) {
@@ -16,6 +21,11 @@ class PrefsStore(context: Context) {
             .putString("selected_container", p.selectedContainer)
             .putString("storage_mode", p.androidStorageMode.wireName)
             .putString("daemon_url_override", p.daemonUrlOverride)
+            .putString("theme_mode", p.themeMode.wireName)
+            .putBoolean("dynamic_color", p.dynamicColor)
+            .putString("theme_palette", p.themePalette.wireName)
+            .putStringSet("pinned_sessions", p.pinnedSessionIds)
+            .putStringSet("archived_sessions", p.archivedSessionIds)
             .apply()
     }
 
