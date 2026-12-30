@@ -339,20 +339,20 @@ fun SessionDrawerContent(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Terminal", Icons.Rounded.Terminal, Modifier.weight(1f), onOpenTerminal)
-                                    SidebarToolTile("Build & test", Icons.Rounded.Build, Modifier.weight(1f), onOpenBuildTest)
+                                    SidebarToolTile("Terminal", Icons.Rounded.Terminal, Modifier.weight(1f), onClick = onOpenTerminal)
+                                    SidebarToolTile("Build & test", Icons.Rounded.Build, Modifier.weight(1f), onClick = onOpenBuildTest)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Scheduled", Icons.Rounded.Schedule, Modifier.weight(1f), onOpenAutomations)
+                                    SidebarToolTile("Scheduled", Icons.Rounded.Schedule, Modifier.weight(1f), onClick = onOpenAutomations)
                                     SidebarToolTile(
                                         if (gitChangesCount > 0) "Changes ($gitChangesCount)" else "Changes",
                                         Icons.Rounded.Difference,
                                         Modifier.weight(1f),
-                                        onOpenChanges
+                                        onClick = onOpenChanges
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Usage stats", Icons.Rounded.QueryStats, Modifier.weight(1f), onOpenStats)
+                                    SidebarToolTile("Usage stats", Icons.Rounded.QueryStats, Modifier.weight(1f), onClick = onOpenStats)
                                     SidebarToolTile("Git clone", Icons.Rounded.CloudDownload, Modifier.weight(1f)) {
                                         showCloneDialog = true
                                     }
