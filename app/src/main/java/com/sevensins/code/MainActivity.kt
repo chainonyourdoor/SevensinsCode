@@ -270,6 +270,7 @@ private fun SevensinsCodeApp(
                             SessionDrawerContent(
                                 sessions = engineState.sessions,
                                 activeSessionId = engineState.sessionId,
+                                connected = engineState.connected,
                                 pinnedIds = prefs.pinnedSessionIds,
                                 archivedIds = prefs.archivedSessionIds,
                                 savedAnswers = savedAnswers,
@@ -281,6 +282,7 @@ private fun SevensinsCodeApp(
                                     vm.createNewSession()
                                     scope.launch { drawerState.close() }
                                 },
+                                onRefreshSessions = vm::refreshSessions,
                                 onSelectSession = { sid ->
                                     vm.loadSession(sid)
                                     scope.launch { drawerState.close() }

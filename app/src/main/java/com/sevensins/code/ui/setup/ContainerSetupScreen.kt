@@ -90,7 +90,7 @@ fun ContainerSetupScreen(
                 Box(
                     modifier = Modifier
                         .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(CircleShape)
                         .background(scheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {

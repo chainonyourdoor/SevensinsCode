@@ -594,6 +594,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshSessions() {
+        viewModelScope.launch {
+            daemonClient.refreshState()
+            refreshInspector()
+        }
+    }
+
     fun startGoal(
         objective: String,
         verifyCommand: String,

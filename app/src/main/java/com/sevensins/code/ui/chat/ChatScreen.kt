@@ -766,8 +766,8 @@ fun ChatScreen(
             }
         }
 
-        // Floating Pill MessageComposer (Material 3 Expressive, 16dp compact horizontal margin)
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        // Floating Concentric Rounded Pill MessageComposer (outer 28dp = 40dp circle button 20dp + 8dp padding)
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = scheme.surfaceContainerHigh,
@@ -775,13 +775,13 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
                     Box {
                         FilledTonalIconButton(
                             onClick = { showPlusMenu = true },
-                            shape = RoundedCornerShape(18.dp),
+                            shape = CircleShape,
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = scheme.surfaceContainerHighest,
                                 contentColor = scheme.onSurfaceVariant
@@ -827,7 +827,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 40.dp)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         if (input.isEmpty()) {

@@ -13,11 +13,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,19 +41,22 @@ import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,21 +77,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.SavedAnswerItem
 import com.sevensins.code.data.SessionSummary
+import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.SettingsSegmentGap
 import com.sevensins.code.ui.theme.expressivePanelBorder
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SessionDrawerContent(
     sessions: List<SessionSummary>,
     activeSessionId: String?,
+    connected: Boolean,
     pinnedIds: Set<String>,
     archivedIds: Set<String>,
     savedAnswers: List<SavedAnswerItem>,
@@ -97,6 +106,7 @@ fun SessionDrawerContent(
     containerName: String,
     daemonUrl: String,
     onNewSession: () -> Unit,
+    onRefreshSessions: () -> Unit,
     onSelectSession: (String) -> Unit,
     onRenameSession: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -123,31 +133,27 @@ fun SessionDrawerContent(
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var renameValue by remember { mutableStateOf("") }
 
-    val filtered = remember(sessions, search, viewTab, archivedIds) {
-        if (search.isNotBlank()) {
+    // Plain single unified list (pinned float to top cleanly without extra subheaders)
+    val visibleSessions = remember(sessions, search, viewTab, pinnedIds, archivedIds) {
+        val base = if (search.isNotBlank()) {
+            val q = search.trim()
             sessions.filter {
-                it.title.contains(search.trim(), ignoreCase = true) ||
-                    it.cwd.contains(search.trim(), ignoreCase = true)
+                it.title.contains(q, ignoreCase = true) ||
+                    it.cwd.contains(q, ignoreCase = true)
             }
         } else if (viewTab == 2) {
             sessions.filter { it.sessionId in archivedIds }
         } else {
             sessions.filterNot { it.sessionId in archivedIds }
         }
-    }
-    val pinnedList = remember(filtered, pinnedIds, viewTab, search) {
-        if (viewTab != 0 || search.isNotBlank()) emptyList()
-        else filtered.filter { it.sessionId in pinnedIds }
-    }
-    val regularList = remember(filtered, pinnedIds, viewTab, search) {
-        if (viewTab != 0 || search.isNotBlank()) filtered
-        else filtered.filterNot { it.sessionId in pinnedIds }
+        val (pinned, rest) = base.partition { it.sessionId in pinnedIds }
+        pinned + rest
     }
     val archivedCount = remember(sessions, archivedIds) { sessions.count { it.sessionId in archivedIds } }
 
     ModalDrawerSheet(
         drawerContainerColor = scheme.surfaceContainerLow,
-        modifier = Modifier.width(320.dp).fillMaxHeight()
+        modifier = Modifier.width(316.dp).fillMaxHeight()
     ) {
         Column(
             modifier = Modifier
@@ -155,32 +161,48 @@ fun SessionDrawerContent(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
+            // Legacy-style Brand Header + Full-width New Chat CTA + Search Pill
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "SevensinsCode",
                         style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        overflow = TextOverflow.Ellipsis
                     )
-                    FilledTonalButton(
-                        onClick = onNewSession,
+                    Surface(
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        color = if (connected) scheme.primaryContainer else scheme.errorContainer
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("New chat", maxLines = 1, softWrap = false)
+                        Text(
+                            text = if (connected) "LIVE" else "OFFLINE",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (connected) scheme.onPrimaryContainer else scheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
                     }
+                }
+
+                Button(
+                    onClick = onNewSession,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New chat", fontWeight = FontWeight.SemiBold)
                 }
 
                 OutlinedTextField(
@@ -207,7 +229,7 @@ fun SessionDrawerContent(
 
                 if (search.isBlank() && (savedAnswers.isNotEmpty() || archivedCount > 0)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SidebarFilterPill("Chats", viewTab == 0) { viewTab = 0 }
+                        SidebarFilterPill("Chat", viewTab == 0) { viewTab = 0 }
                         if (savedAnswers.isNotEmpty()) {
                             SidebarFilterPill("Saved (${savedAnswers.size})", viewTab == 1) { viewTab = 1 }
                         }
@@ -218,19 +240,54 @@ fun SessionDrawerContent(
                 }
             }
 
+            // Plain "Chat" header + Refresh button on far right
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = when {
+                        viewTab == 1 && search.isBlank() -> "Saved"
+                        viewTab == 2 && search.isBlank() -> "Archived"
+                        else -> "Chat"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurfaceVariant
+                )
+                Surface(
+                    onClick = onRefreshSessions,
+                    shape = CircleShape,
+                    color = scheme.surfaceContainerHigh,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh chats",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+
+            // Segmented Chat / Saved List
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)
             ) {
                 if (viewTab == 1 && search.isBlank()) {
-                    items(savedAnswers, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = scheme.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                    itemsIndexed(savedAnswers, key = { _, it -> it.id }) { idx, item ->
+                        ExpressiveSegment(index = idx, count = savedAnswers.size) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Icon(Icons.Rounded.Bookmark, null, tint = scheme.primary, modifier = Modifier.size(16.dp).padding(top = 2.dp))
@@ -250,30 +307,20 @@ fun SessionDrawerContent(
                         }
                     }
                 } else {
-                    if (pinnedList.isNotEmpty()) {
-                        item(key = "hdr_pinned") {
-                            Text("Pinned", style = MaterialTheme.typography.labelMedium, color = scheme.primary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
-                        }
-                        items(pinnedList, key = { "pin_${it.sessionId}" }) { session ->
-                            SidebarSessionRow(
-                                session = session,
-                                selected = session.sessionId == activeSessionId,
-                                pinned = true,
-                                archived = session.sessionId in archivedIds,
-                                onSelect = { onSelectSession(session.sessionId) },
-                                onRename = { renameTarget = session; renameValue = session.title },
-                                onTogglePin = { onTogglePin(session.sessionId) },
-                                onToggleArchive = { onToggleArchive(session.sessionId) },
-                                onDelete = { onDeleteSession(session.sessionId) }
+                    if (visibleSessions.isEmpty()) {
+                        item(key = "empty_chats") {
+                            Text(
+                                text = "No chats yet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp)
                             )
                         }
-                    }
-                    if (regularList.isNotEmpty()) {
-                        item(key = "hdr_recent") {
-                            Text(if (viewTab == 2) "Archived" else "Recent", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
-                        }
-                        items(regularList, key = { it.sessionId }) { session ->
-                            SidebarSessionRow(
+                    } else {
+                        itemsIndexed(visibleSessions, key = { _, it -> it.sessionId }) { idx, session ->
+                            SidebarSessionSegmentRow(
+                                index = idx,
+                                count = visibleSessions.size,
                                 session = session,
                                 selected = session.sessionId == activeSessionId,
                                 pinned = session.sessionId in pinnedIds,
@@ -289,20 +336,21 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Collapsible Tools drawer panel + Bottom Controls
+            // Bottom Tools Panel (2D Vertical + Horizontal Segmented Grid) + Aligned Container/Settings Row
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val chevronTurn by animateFloatAsState(
                     targetValue = if (toolsOpen) 180f else 0f,
-                    animationSpec = spring(0.65f, 500f),
+                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "toolsChevron"
                 )
-                val panelShape = RoundedCornerShape(if (toolsOpen) 26.dp else 22.dp)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = panelShape,
+                    shape = RoundedCornerShape(22.dp),
                     color = scheme.surfaceContainer,
                     border = expressivePanelBorder()
                 ) {
@@ -317,7 +365,10 @@ fun SessionDrawerContent(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
-                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(12.dp)).background(scheme.primaryContainer),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(Icons.Rounded.Widgets, null, Modifier.size(18.dp), tint = scheme.onPrimaryContainer)
@@ -333,7 +384,7 @@ fun SessionDrawerContent(
                                 )
                             }
                             Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                imageVector = Icons.Rounded.KeyboardArrowUp,
                                 contentDescription = null,
                                 tint = scheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = chevronTurn }
@@ -345,59 +396,134 @@ fun SessionDrawerContent(
                             enter = expandVertically(spring(0.75f, 420f)) + fadeIn(tween(180)),
                             exit = shrinkVertically(spring(0.9f, 700f)) + fadeOut(tween(120))
                         ) {
+                            val outer = 16.dp
+                            val inner = 4.dp
                             Column(
                                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Terminal", Icons.Rounded.Terminal, Modifier.weight(1f), onClick = onOpenTerminal)
-                                    SidebarToolTile("Build & test", Icons.Rounded.Build, Modifier.weight(1f), onClick = onOpenBuildTest)
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SidebarToolSegmentTile(
+                                        title = "Terminal",
+                                        icon = Icons.Rounded.Terminal,
+                                        shape = RoundedCornerShape(topStart = outer, topEnd = inner, bottomStart = inner, bottomEnd = inner),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenTerminal
+                                    )
+                                    SidebarToolSegmentTile(
+                                        title = "Build & test",
+                                        icon = Icons.Rounded.Build,
+                                        shape = RoundedCornerShape(topStart = inner, topEnd = outer, bottomStart = inner, bottomEnd = inner),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenBuildTest
+                                    )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Scheduled", Icons.Rounded.Schedule, Modifier.weight(1f), onClick = onOpenAutomations)
-                                    SidebarToolTile(
-                                        if (gitChangesCount > 0) "Changes ($gitChangesCount)" else "Changes",
-                                        Icons.Rounded.Difference,
-                                        Modifier.weight(1f),
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SidebarToolSegmentTile(
+                                        title = "Scheduled",
+                                        icon = Icons.Rounded.Schedule,
+                                        shape = RoundedCornerShape(inner),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenAutomations
+                                    )
+                                    SidebarToolSegmentTile(
+                                        title = if (gitChangesCount > 0) "Changes ($gitChangesCount)" else "Changes",
+                                        icon = Icons.Rounded.Difference,
+                                        shape = RoundedCornerShape(inner),
+                                        modifier = Modifier.weight(1f),
                                         onClick = onOpenChanges
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Usage stats", Icons.Rounded.QueryStats, Modifier.weight(1f), onClick = onOpenStats)
-                                    SidebarToolTile("Git & GitHub", Icons.Rounded.Code, Modifier.weight(1f), onClick = onOpenGit)
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SidebarToolSegmentTile(
+                                        title = "Usage stats",
+                                        icon = Icons.Rounded.QueryStats,
+                                        shape = RoundedCornerShape(inner),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenStats
+                                    )
+                                    SidebarToolSegmentTile(
+                                        title = "Git & GitHub",
+                                        icon = Icons.Rounded.Code,
+                                        shape = RoundedCornerShape(inner),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenGit
+                                    )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SidebarToolTile("Workspaces", Icons.Rounded.Computer, Modifier.weight(1f), onClick = onOpenWorkspaces)
-                                    SidebarToolTile("Files", Icons.Rounded.FolderOpen, Modifier.weight(1f), onClick = onOpenFiles)
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SidebarToolSegmentTile(
+                                        title = "Workspaces",
+                                        icon = Icons.Rounded.Computer,
+                                        shape = RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = inner),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenWorkspaces
+                                    )
+                                    SidebarToolSegmentTile(
+                                        title = "Files",
+                                        icon = Icons.Rounded.FolderOpen,
+                                        shape = RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = inner, bottomEnd = outer),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenFiles
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
+                // Symmetrically aligned Container pill + Settings circle (matched 52dp height)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
                         onClick = onSwitchContainer,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CircleShape,
                         color = scheme.surfaceContainerHigh,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     ) {
-                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Dns, null, tint = statusColors.success, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxHeight().padding(start = 8.dp, end = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColors.success.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Dns, null, tint = statusColors.success, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(containerName.ifBlank { "Linux Container" }, style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(daemonUrl.substringAfter("://").ifBlank { "Switch container" }, style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = containerName.ifBlank { "Linux Container" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = daemonUrl.substringAfter("://").ifBlank { "Switch container" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
-                    Surface(onClick = onOpenSettings, shape = RoundedCornerShape(20.dp), color = scheme.surfaceContainerHigh) {
-                        Box(modifier = Modifier.padding(12.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                    Surface(
+                        onClick = onOpenSettings,
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHigh,
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = scheme.onSurface, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
@@ -440,7 +566,9 @@ private fun SidebarFilterPill(label: String, selected: Boolean, onClick: () -> U
 }
 
 @Composable
-private fun SidebarSessionRow(
+private fun SidebarSessionSegmentRow(
+    index: Int,
+    count: Int,
     session: SessionSummary,
     selected: Boolean,
     pinned: Boolean,
@@ -454,32 +582,47 @@ private fun SidebarSessionRow(
     val scheme = MaterialTheme.colorScheme
     var menuOpen by remember { mutableStateOf(false) }
 
-    Surface(
-        onClick = onSelect,
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) scheme.secondaryContainer else Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
+    ExpressiveSegment(
+        index = index,
+        count = count,
+        selected = selected,
+        onClick = onSelect
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = session.title.ifBlank { "Untitled chat" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (pinned) {
+                        Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = scheme.primary, modifier = Modifier.size(13.dp))
+                    }
+                    Text(
+                        text = session.title.ifBlank { "Untitled chat" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (session.cwd.isNotBlank()) {
-                    Text(session.cwd, style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = session.cwd,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Chat actions", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Chat options", tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onRename() })
@@ -493,23 +636,33 @@ private fun SidebarSessionRow(
 }
 
 @Composable
-private fun SidebarToolTile(
+private fun SidebarToolSegmentTile(
     title: String,
     icon: ImageVector,
+    shape: Shape,
     modifier: Modifier = Modifier,
-    subtitle: String? = null,
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    Surface(onClick = onClick, shape = RoundedCornerShape(16.dp), color = scheme.surfaceContainerHigh, modifier = modifier) {
-        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(icon, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = scheme.surfaceContainerHigh,
+        modifier = modifier.heightIn(min = 44.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(17.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

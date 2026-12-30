@@ -46,7 +46,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -181,7 +181,7 @@ fun ThinkingAccordionCard(
                 color = if (streaming) scheme.primary else scheme.onSurfaceVariant
             )
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
+                imageVector = Icons.Rounded.KeyboardArrowUp,
                 contentDescription = null,
                 tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier
@@ -411,7 +411,7 @@ private fun InlineActivityRow(
             trailing?.invoke()
             if (content != null) {
                 Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
                     contentDescription = null,
                     tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
                     modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn }
