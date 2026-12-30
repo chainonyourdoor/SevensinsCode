@@ -88,6 +88,7 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/fs/rename", post(workspace::rename_fs_route))
         .route("/api/fs/delete", post(workspace::delete_fs_route))
         .route("/api/fs/search", get(workspace::search_workspace_files_route))
+        .route("/api/workspace/exec", post(workspace::exec_workspace_command_route))
         .route("/api/git/status", get(workspace::git_status_route))
         .route("/api/git/diff", get(workspace::git_diff_route))
         .route("/api/ecosystem/overview", get(workspace::get_ecosystem_overview))

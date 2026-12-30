@@ -4,6 +4,7 @@ import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,22 +27,30 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.QueryStats
@@ -54,6 +63,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +93,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.AttachmentItem
+import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.ChatMessage
 import com.sevensins.code.data.ConfigOptionGroup
 import com.sevensins.code.data.EngineUiState
@@ -97,13 +109,25 @@ fun ChatScreen(
     state: EngineUiState,
     hasProviders: Boolean,
     containerName: String,
+    chatDensity: ChatDensity,
+    codeFontSizeSp: Float,
+    pendingAttachments: List<AttachmentItem>,
+    voiceDraftText: String?,
+    onConsumeVoiceDraft: () -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenInspector: () -> Unit,
     onOpenRewind: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenBuildTest: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProviders: () -> Unit,
+    onPickAttachment: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onStartVoiceInput: () -> Unit,
+    onSpeakText: (String) -> Unit,
+    onSaveAnswer: (String) -> Unit,
     onSendPrompt: (String) -> Unit,
     onCancelTurn: () -> Unit,
     onResolvePermission: (rpcId: String, optionId: String, autoApprove: Boolean) -> Unit,
@@ -120,9 +144,17 @@ fun ChatScreen(
     var showThinkingMenu by remember { mutableStateOf(false) }
     var showPermissionMenu by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
+    var showWebPreview by remember { mutableStateOf(false) }
     var findOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(voiceDraftText) {
+        if (!voiceDraftText.isNullOrBlank()) {
+            input = if (input.isBlank()) voiceDraftText else "$input $voiceDraftText"
+            onConsumeVoiceDraft()
+        }
+    }
 
     val modelGroup = remember(state.configOptions) {
         state.configOptions.firstOrNull { it.id == "model" || it.category == "model" }
@@ -156,6 +188,12 @@ fun ChatScreen(
             it.text.contains(findQuery, ignoreCase = true) ||
                 it.thought.contains(findQuery, ignoreCase = true)
         }
+    }
+
+    val itemSpacing = when (chatDensity) {
+        ChatDensity.COMPACT -> 8.dp
+        ChatDensity.COMFORTABLE -> 14.dp
+        ChatDensity.SPACIOUS -> 20.dp
     }
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text?.length) {
@@ -192,7 +230,6 @@ fun ChatScreen(
                 Icon(Icons.Rounded.Menu, contentDescription = "Navigation", tint = scheme.onSurface)
             }
 
-            // Center: Model Picker + Thinking Pill
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
@@ -224,12 +261,7 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
 
                 if (thoughtGroup != null) {
@@ -278,19 +310,9 @@ fun ChatScreen(
                 DropdownMenu(expanded = showHeaderMenu, onDismissRequest = { showHeaderMenu = false }) {
                     DropdownMenuItem(
                         text = { Text(if (activeMode == "plan") "Switch to Act mode" else "Plan mode") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.EditNote, null,
-                                tint = if (activeMode == "plan") scheme.primary else scheme.onSurfaceVariant
-                            )
-                        },
-                        trailingIcon = {
-                            if (activeMode == "plan") Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-                        },
-                        onClick = {
-                            showHeaderMenu = false
-                            onSetConfigOption("mode", if (activeMode == "plan") "act" else "plan")
-                        }
+                        leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = if (activeMode == "plan") scheme.primary else scheme.onSurfaceVariant) },
+                        trailingIcon = { if (activeMode == "plan") Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp)) },
+                        onClick = { showHeaderMenu = false; onSetConfigOption("mode", if (activeMode == "plan") "act" else "plan") }
                     )
                     if (thoughtGroup != null) {
                         DropdownMenuItem(
@@ -325,6 +347,21 @@ fun ChatScreen(
                         onClick = { showHeaderMenu = false; onOpenTerminal() }
                     )
                     DropdownMenuItem(
+                        text = { Text("Build & test") },
+                        leadingIcon = { Icon(Icons.Rounded.Build, null) },
+                        onClick = { showHeaderMenu = false; onOpenBuildTest() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Web preview (localhost)") },
+                        leadingIcon = { Icon(Icons.Rounded.Language, null) },
+                        onClick = { showHeaderMenu = false; showWebPreview = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Usage & stats") },
+                        leadingIcon = { Icon(Icons.Rounded.QueryStats, null) },
+                        onClick = { showHeaderMenu = false; onOpenStats() }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Undo file changes") },
                         leadingIcon = { Icon(Icons.Rounded.History, null) },
                         onClick = { showHeaderMenu = false; onOpenRewind() }
@@ -347,14 +384,9 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text(opt.name) },
                                 trailingIcon = {
-                                    if (opt.value == activePerm) {
-                                        Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-                                    }
+                                    if (opt.value == activePerm) Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
                                 },
-                                onClick = {
-                                    showPermissionMenu = false
-                                    onSetConfigOption(permGroup.id, opt.value)
-                                }
+                                onClick = { showPermissionMenu = false; onSetConfigOption(permGroup.id, opt.value) }
                             )
                         }
                     }
@@ -362,12 +394,9 @@ fun ChatScreen(
             }
         }
 
-        // Find in chat bar
         AnimatedVisibility(visible = findOpen) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
@@ -391,7 +420,6 @@ fun ChatScreen(
             }
         }
 
-        // Active Goal pill
         if (state.activeGoal != null) {
             Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                 FloatingGoalPill(
@@ -403,14 +431,11 @@ fun ChatScreen(
             }
         }
 
-        // Transcript
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(itemSpacing)
         ) {
             if (displayedMessages.isEmpty() && !findOpen) {
                 item {
@@ -423,16 +448,22 @@ fun ChatScreen(
                 }
             }
             items(displayedMessages, key = { it.id }) { msg ->
-                ChatMessageEntry(msg = msg)
+                ChatMessageEntry(
+                    msg = msg,
+                    codeFontSizeSp = codeFontSizeSp,
+                    onSaveAnswer = onSaveAnswer,
+                    onSpeakText = onSpeakText,
+                    onQuote = { snippet ->
+                        val quoted = snippet.lines().take(3).joinToString("\n") { "> $it" }
+                        input = "$quoted\n\n$input"
+                    }
+                )
             }
         }
 
-        // Pending permission / ask_user cards
         if (state.pendingPermissions.isNotEmpty()) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 state.pendingPermissions.forEach { perm ->
@@ -444,12 +475,9 @@ fun ChatScreen(
             }
         }
 
-        // Slash autocomplete card above pill composer
         if (matchingSlash.isNotEmpty()) {
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(20.dp),
                 color = scheme.surfaceContainerHigh,
                 border = expressivePanelBorder()
@@ -457,27 +485,49 @@ fun ChatScreen(
                 Column(modifier = Modifier.padding(vertical = 6.dp)) {
                     matchingSlash.forEach { cmd ->
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { input = "/${cmd.name} " }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { input = "/${cmd.name} " }.padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "/${cmd.name}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.primary
-                            )
+                            Text("/${cmd.name}", fontFamily = JetBrainsMonoFamily, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = scheme.primary)
                             Spacer(Modifier.width(10.dp))
+                            Text(cmd.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Attachment Tray above composer
+        if (pendingAttachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                pendingAttachments.forEach { att ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = scheme.secondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.AttachFile, null, tint = scheme.onSecondaryContainer, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = cmd.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
+                                att.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSecondaryContainer,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 140.dp)
                             )
+                            IconButton(onClick = { onRemoveAttachment(att.id) }, modifier = Modifier.size(22.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = scheme.onSecondaryContainer, modifier = Modifier.size(13.dp))
+                            }
                         }
                     }
                 }
@@ -485,11 +535,7 @@ fun ChatScreen(
         }
 
         // Floating Pill MessageComposer (Material 3 Expressive)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = scheme.surfaceContainerHigh,
@@ -497,9 +543,7 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(6.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
                     Box {
@@ -512,28 +556,33 @@ fun ChatScreen(
                             ),
                             modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Quick actions", modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = "Attach or actions", modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(expanded = showPlusMenu, onDismissRequest = { showPlusMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("New chat") },
-                                onClick = { showPlusMenu = false; onNewSession() }
+                                text = { Text("Attach file or image") },
+                                leadingIcon = { Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp)) },
+                                onClick = { showPlusMenu = false; onPickAttachment() }
                             )
                             DropdownMenuItem(
                                 text = { Text("Slash commands (/)") },
                                 onClick = { showPlusMenu = false; input = "/" }
                             )
                             DropdownMenuItem(
+                                text = { Text("New chat") },
+                                onClick = { showPlusMenu = false; onNewSession() }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Autonomous goal") },
                                 onClick = { showPlusMenu = false; onOpenInspector() }
                             )
                             DropdownMenuItem(
-                                text = { Text("Workspace files") },
-                                onClick = { showPlusMenu = false; onOpenFiles() }
+                                text = { Text("Build & test") },
+                                onClick = { showPlusMenu = false; onOpenBuildTest() }
                             )
                             DropdownMenuItem(
-                                text = { Text("Linux terminal") },
-                                onClick = { showPlusMenu = false; onOpenTerminal() }
+                                text = { Text("Web preview (localhost)") },
+                                onClick = { showPlusMenu = false; showWebPreview = true }
                             )
                             DropdownMenuItem(
                                 text = { Text("Settings") },
@@ -566,37 +615,50 @@ fun ChatScreen(
                         )
                     }
 
-                    if (state.busy && input.isBlank()) {
-                        FilledTonalIconButton(
-                            onClick = onCancelTurn,
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = scheme.errorContainer,
-                                contentColor = scheme.onErrorContainer
-                            ),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = "Stop", modifier = Modifier.size(20.dp))
+                    val canSend = input.isNotBlank() || pendingAttachments.isNotEmpty()
+                    when {
+                        state.busy && !canSend -> {
+                            FilledTonalIconButton(
+                                onClick = onCancelTurn,
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = scheme.errorContainer,
+                                    contentColor = scheme.onErrorContainer
+                                ),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = "Stop", modifier = Modifier.size(20.dp))
+                            }
                         }
-                    } else {
-                        val canSend = input.isNotBlank()
-                        FilledTonalIconButton(
-                            onClick = {
-                                if (canSend) {
+                        !canSend -> {
+                            FilledTonalIconButton(
+                                onClick = onStartVoiceInput,
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = scheme.surfaceContainerHighest,
+                                    contentColor = scheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Rounded.Mic, contentDescription = "Voice input", modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        else -> {
+                            FilledTonalIconButton(
+                                onClick = {
                                     val prompt = input
                                     input = ""
                                     onSendPrompt(prompt)
-                                }
-                            },
-                            enabled = canSend,
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (canSend) scheme.primary else scheme.surfaceContainerHighest,
-                                contentColor = if (canSend) scheme.onPrimary else scheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send", modifier = Modifier.size(20.dp))
+                                },
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = scheme.primary,
+                                    contentColor = scheme.onPrimary
+                                ),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send", modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -622,10 +684,20 @@ fun ChatScreen(
             )
         }
     }
+
+    if (showWebPreview) {
+        WebPreviewDialog(onDismiss = { showWebPreview = false })
+    }
 }
 
 @Composable
-private fun ChatMessageEntry(msg: ChatMessage) {
+private fun ChatMessageEntry(
+    msg: ChatMessage,
+    codeFontSizeSp: Float,
+    onSaveAnswer: (String) -> Unit,
+    onSpeakText: (String) -> Unit,
+    onQuote: (String) -> Unit
+) {
     val scheme = MaterialTheme.colorScheme
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -662,11 +734,11 @@ private fun ChatMessageEntry(msg: ChatMessage) {
                     ToolExecutionTimeline(msg.tools)
                 }
                 if (msg.text.isNotBlank()) {
-                    MarkdownTextBlock(msg.text)
+                    MarkdownTextBlock(msg.text, codeFontSizeSp = codeFontSizeSp)
                     if (!msg.streaming) {
                         Row(
                             modifier = Modifier.padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             IconButton(
                                 onClick = {
@@ -674,14 +746,27 @@ private fun ChatMessageEntry(msg: ChatMessage) {
                                         clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("reply", msg.text)))
                                     }
                                 },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(32.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy response",
-                                    tint = scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { onSaveAnswer(msg.text) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Save answer", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { onQuote(msg.text.take(260)) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.FormatQuote, contentDescription = "Quote reply", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { onSpeakText(msg.text) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "Read aloud", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -723,12 +808,7 @@ private fun ExpressiveEmptyState(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (!hasProviders) {
-            Text(
-                text = "Connect a provider",
-                style = MaterialTheme.typography.headlineSmall,
-                color = scheme.onSurface,
-                textAlign = TextAlign.Center
-            )
+            Text("Connect a provider", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface, textAlign = TextAlign.Center)
             Text(
                 text = "Add an API key for OpenAI, Anthropic, Gemini, or any OpenAI-compatible gateway to start coding natively in Linux.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -737,27 +817,14 @@ private fun ExpressiveEmptyState(
                 modifier = Modifier.widthIn(max = 340.dp)
             )
             Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = onAddProvider,
-                shape = RoundedCornerShape(50)
-            ) {
+            Button(onClick = onAddProvider, shape = RoundedCornerShape(50)) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Add provider")
             }
         } else {
-            Text(
-                text = "What are we building?",
-                style = MaterialTheme.typography.headlineSmall,
-                color = scheme.onSurface,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = cwd.ifBlank { "/root/workspace" },
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = JetBrainsMonoFamily,
-                color = scheme.onSurfaceVariant
-            )
+            Text("What are we building?", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface, textAlign = TextAlign.Center)
+            Text(cwd.ifBlank { "/root/workspace" }, style = MaterialTheme.typography.labelMedium, fontFamily = JetBrainsMonoFamily, color = scheme.onSurfaceVariant)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -773,12 +840,7 @@ private fun ExpressiveEmptyState(
                         shape = RoundedCornerShape(50),
                         color = scheme.surfaceContainerHigh
                     ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = scheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                        )
+                        Text(label, style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
                     }
                 }
             }
@@ -810,29 +872,16 @@ private fun ModelPickerBottomSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Models", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface)
-            Surface(
-                onClick = onManageProviders,
-                shape = RoundedCornerShape(50),
-                color = scheme.primaryContainer
-            ) {
-                Text(
-                    text = "Manage providers",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+            Surface(onClick = onManageProviders, shape = RoundedCornerShape(50), color = scheme.primaryContainer) {
+                Text("Manage providers", style = MaterialTheme.typography.labelMedium, color = scheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             }
         }
 
         if (modelGroup == null || modelGroup.options.isEmpty()) {
-            Text(
-                text = "No models discovered yet. Tap Manage providers to add an API key.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant
-            )
+            Text("No models discovered yet. Tap Manage providers to add an API key.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                modelGroup.options.take(16).forEach { opt ->
+                modelGroup.options.take(14).forEach { opt ->
                     val selected = opt.value == modelGroup.currentValue
                     Surface(
                         onClick = { onSelect(modelGroup.id, opt.value) },
@@ -840,20 +889,14 @@ private fun ModelPickerBottomSheet(
                         color = if (selected) scheme.secondaryContainer else scheme.surfaceContainer
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(opt.name, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                                if (opt.description.isNotBlank()) {
-                                    Text(opt.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                                }
+                                if (opt.description.isNotBlank()) Text(opt.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                             }
-                            if (selected) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-                            }
+                            if (selected) Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -862,19 +905,28 @@ private fun ModelPickerBottomSheet(
 
         if (planGroup != null && planGroup.options.isNotEmpty()) {
             Text("Dual Planning Model", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-            Text(
-                text = "Current: ${planGroup.options.firstOrNull { it.value == planGroup.currentValue }?.name ?: "Same as active"}",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant
-            )
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                planGroup.options.take(10).forEach { opt ->
+                    FilterChip(
+                        selected = opt.value == planGroup.currentValue,
+                        onClick = { onSelect(planGroup.id, opt.value) },
+                        label = { Text(opt.name) }
+                    )
+                }
+            }
         }
+
         if (subGroup != null && subGroup.options.isNotEmpty()) {
             Text("Subagent Model", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-            Text(
-                text = "Current: ${subGroup.options.firstOrNull { it.value == subGroup.currentValue }?.name ?: "Same as active"}",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant
-            )
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                subGroup.options.take(10).forEach { opt ->
+                    FilterChip(
+                        selected = opt.value == subGroup.currentValue,
+                        onClick = { onSelect(subGroup.id, opt.value) },
+                        label = { Text(opt.name) }
+                    )
+                }
+            }
         }
     }
 }

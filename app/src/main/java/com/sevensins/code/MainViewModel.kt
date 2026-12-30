@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sevensins.code.data.AndroidStorageMode
+import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.AutomationItemData
+import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.ConnectionManager
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DaemonClient
@@ -19,17 +21,22 @@ import com.sevensins.code.data.FileCheckpointData
 import com.sevensins.code.data.FilePreviewData
 import com.sevensins.code.data.GitDiffData
 import com.sevensins.code.data.GitStatusData
+import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.PrefsStore
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderTestResult
+import com.sevensins.code.data.RepoMapData
 import com.sevensins.code.data.RequestLogItemData
+import com.sevensins.code.data.SavedAnswerItem
 import com.sevensins.code.data.SearchConfigData
 import com.sevensins.code.data.StructuredMemoryData
 import com.sevensins.code.data.TelegramConfigData
 import com.sevensins.code.data.TerminalSnapshotData
 import com.sevensins.code.data.ThemeMode
 import com.sevensins.code.data.ThemePalette
+import com.sevensins.code.data.UsageStatsBundle
 import com.sevensins.code.data.UserPrefs
+import com.sevensins.code.data.WorkspaceExecResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +49,8 @@ enum class AppScreen {
     CHAT,
     FILES,
     TERMINAL,
+    STATS,
+    BUILD_TEST,
     SETTINGS
 }
 
@@ -129,6 +138,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _deviceBridgeStatus = MutableStateFlow(DeviceBridgeStatusData())
     val deviceBridgeStatus: StateFlow<DeviceBridgeStatusData> = _deviceBridgeStatus.asStateFlow()
 
+    private val _pendingAttachments = MutableStateFlow<List<AttachmentItem>>(emptyList())
+    val pendingAttachments: StateFlow<List<AttachmentItem>> = _pendingAttachments.asStateFlow()
+
+    private val _savedAnswers = MutableStateFlow(prefsStore.loadSavedAnswers())
+    val savedAnswers: StateFlow<List<SavedAnswerItem>> = _savedAnswers.asStateFlow()
+
+    private val _usageStats = MutableStateFlow(UsageStatsBundle())
+    val usageStats: StateFlow<UsageStatsBundle> = _usageStats.asStateFlow()
+
+    private val _repoMap = MutableStateFlow(RepoMapData())
+    val repoMap: StateFlow<RepoMapData> = _repoMap.asStateFlow()
+
+    private val _hooks = MutableStateFlow<List<HookItemData>>(emptyList())
+    val hooks: StateFlow<List<HookItemData>> = _hooks.asStateFlow()
+
+    private val _buildTestRunning = MutableStateFlow(false)
+    val buildTestRunning: StateFlow<Boolean> = _buildTestRunning.asStateFlow()
+
+    private val _buildTestResult = MutableStateFlow<WorkspaceExecResult?>(null)
+    val buildTestResult: StateFlow<WorkspaceExecResult?> = _buildTestResult.asStateFlow()
+
     private var terminalPollJob: Job? = null
 
     init {
@@ -163,6 +193,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (screen) {
             AppScreen.FILES -> loadDir(engineState.value.cwd.ifBlank { null })
             AppScreen.TERMINAL -> openTerminalScreen()
+            AppScreen.STATS -> refreshUsageStats()
+            AppScreen.BUILD_TEST -> loadDir(engineState.value.cwd.ifBlank { null })
             AppScreen.SETTINGS -> refreshAllSettings()
             AppScreen.SETUP -> scanContainers()
             AppScreen.CHAT -> Unit
@@ -204,6 +236,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = _prefs.value.copy(themePalette = palette)
         prefsStore.savePrefs(next)
         _prefs.value = next
+    }
+
+    fun setChatDensity(density: ChatDensity) {
+        val next = _prefs.value.copy(chatDensity = density)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setCodeFontSize(sp: Float) {
+        val next = _prefs.value.copy(codeFontSizeSp = sp.coerceIn(10f, 16f))
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setHideScreenPreview(hide: Boolean) {
+        val next = _prefs.value.copy(hideScreenPreview = hide)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setTtsAutoSpeak(enabled: Boolean) {
+        val next = _prefs.value.copy(ttsAutoSpeak = enabled)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setTtsSpeechRate(rate: Float) {
+        val next = _prefs.value.copy(ttsSpeechRate = rate.coerceIn(0.6f, 1.8f))
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun saveAnswerBookmark(content: String) {
+        if (content.isBlank()) return
+        val sid = engineState.value.sessionId.orEmpty()
+        val title = engineState.value.title.ifBlank { "Chat" }
+        val item = SavedAnswerItem(
+            id = "saved-${System.currentTimeMillis()}",
+            sessionId = sid,
+            sessionTitle = title,
+            content = content.trim()
+        )
+        val next = listOf(item) + _savedAnswers.value.filterNot { it.content == item.content }
+        prefsStore.saveSavedAnswers(next)
+        _savedAnswers.value = next
+        showToast("Answer saved")
+    }
+
+    fun deleteSavedAnswer(id: String) {
+        val next = _savedAnswers.value.filterNot { it.id == id }
+        prefsStore.saveSavedAnswers(next)
+        _savedAnswers.value = next
+    }
+
+    fun exportBackupJson(): String = prefsStore.exportBackupJson()
+
+    fun importBackupJson(raw: String) {
+        val res = prefsStore.importBackupJson(raw)
+        if (res.isSuccess) {
+            _prefs.value = prefsStore.loadPrefs()
+            _savedAnswers.value = prefsStore.loadSavedAnswers()
+            showToast("Settings backup imported")
+        } else {
+            showToast(res.exceptionOrNull()?.message ?: "Invalid backup JSON")
+        }
+    }
+
+    fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
+        viewModelScope.launch {
+            daemonClient.uploadAttachment(filename, mimeType, bytes)
+                .onSuccess { att ->
+                    _pendingAttachments.value = _pendingAttachments.value + att
+                    showToast("Attached ${att.name}")
+                }
+                .onFailure { showToast(it.message ?: "Attachment upload failed") }
+        }
+    }
+
+    fun removePendingAttachment(id: String) {
+        _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    fun refreshUsageStats() {
+        viewModelScope.launch {
+            daemonClient.getUsageStats(engineState.value.sessionId)
+                .onSuccess { _usageStats.value = it }
+            daemonClient.getRequestLog()
+                .onSuccess { _requestLog.value = it }
+        }
+    }
+
+    fun refreshCodeIntelligence() {
+        viewModelScope.launch {
+            val cwd = engineState.value.cwd.ifBlank { null }
+            daemonClient.getRepoMap(cwd).onSuccess { _repoMap.value = it }
+            daemonClient.getHooks(cwd).onSuccess { _hooks.value = it }
+        }
+    }
+
+    fun runBuildTestCommand(command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            _buildTestRunning.value = true
+            val cwd = engineState.value.cwd.ifBlank { null }
+            daemonClient.execWorkspaceCommand(cwd, trimmed)
+                .onSuccess { _buildTestResult.value = it }
+                .onFailure { showToast(it.message ?: "Command failed") }
+            _buildTestRunning.value = false
+        }
+    }
+
+    fun cloneGitRepo(url: String, targetDirName: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return
+        viewModelScope.launch {
+            val dirArg = targetDirName.trim().takeIf { it.isNotEmpty() && !it.contains(" ") } ?: ""
+            val cmd = if (dirArg.isNotEmpty()) "git clone '$cleanUrl' '$dirArg'" else "git clone '$cleanUrl'"
+            showToast("Cloning repository into /root/workspace…")
+            daemonClient.execWorkspaceCommand("/root/workspace", cmd, 240L)
+                .onSuccess { res ->
+                    if (res.ok) {
+                        val dest = if (dirArg.isNotEmpty()) "/root/workspace/$dirArg"
+                        else "/root/workspace/${cleanUrl.substringAfterLast('/').removeSuffix(".git")}"
+                        createNewSession(dest)
+                        showToast("Cloned & opened $dest")
+                    } else {
+                        showToast("Clone failed: ${(res.stderr.ifBlank { res.stdout }).take(140)}")
+                    }
+                }
+                .onFailure { showToast(it.message ?: "Clone failed") }
+        }
     }
 
     fun togglePinSession(sessionId: String) {
@@ -268,18 +432,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendPrompt(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        val atts = _pendingAttachments.value
+        if (trimmed.isEmpty() && atts.isEmpty()) return
         viewModelScope.launch {
             val isBusy = engineState.value.busy
             val res = if (isBusy && !trimmed.startsWith("/")) {
-                daemonClient.enqueuePrompt(trimmed, "steer")
+                daemonClient.enqueuePrompt(trimmed, "steer", atts)
             } else {
-                daemonClient.sendPrompt(trimmed)
+                daemonClient.sendPrompt(trimmed, atts)
             }
             if (res.isFailure) {
                 showToast(res.exceptionOrNull()?.message ?: "Failed to send prompt")
-            } else if (isBusy && !trimmed.startsWith("/")) {
-                showToast("Queued as mid-run steering note")
+            } else {
+                _pendingAttachments.value = emptyList()
+                if (isBusy && !trimmed.startsWith("/")) {
+                    showToast("Queued as mid-run steering note")
+                }
             }
         }
     }
@@ -594,6 +762,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             daemonClient.getRequestLog().onSuccess { _requestLog.value = it }
             daemonClient.getDeviceBridgeStatus().onSuccess { _deviceBridgeStatus.value = it }
             daemonClient.getEcosystemOverview().onSuccess { _ecosystem.value = it }
+            daemonClient.getUsageStats(engineState.value.sessionId).onSuccess { _usageStats.value = it }
+            val cwd = engineState.value.cwd.ifBlank { null }
+            daemonClient.getRepoMap(cwd).onSuccess { _repoMap.value = it }
+            daemonClient.getHooks(cwd).onSuccess { _hooks.value = it }
         }
     }
 

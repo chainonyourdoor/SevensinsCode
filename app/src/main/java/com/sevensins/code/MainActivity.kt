@@ -1,9 +1,15 @@
 package com.sevensins.code
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -30,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.sevensins.code.ui.buildtest.BuildTestScreen
 import com.sevensins.code.ui.chat.ChatScreen
 import com.sevensins.code.ui.drawer.SessionDrawerContent
 import com.sevensins.code.ui.files.FilesEditorScreen
@@ -37,16 +44,42 @@ import com.sevensins.code.ui.inspector.SessionInspectorSheet
 import com.sevensins.code.ui.settings.SettingsPage
 import com.sevensins.code.ui.settings.SettingsScreen
 import com.sevensins.code.ui.setup.ContainerSetupScreen
+import com.sevensins.code.ui.stats.StatsScreen
 import com.sevensins.code.ui.terminal.TerminalScreen
 import com.sevensins.code.ui.theme.SevensinsCodeTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
+    private val voiceDraft = MutableStateFlow<String?>(null)
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val attachLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            readAndUploadUri(uri)
+        }
+    }
+
+    private val voiceLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim()
+            if (!spoken.isNullOrBlank()) {
+                voiceDraft.value = spoken
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,14 +89,38 @@ class MainActivity : ComponentActivity() {
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.getDefault()
+                ttsReady = true
+            }
+        }
+
         setContent {
             val prefs by vm.prefs.collectAsState()
+            val spokenText by voiceDraft.collectAsState()
+
+            LaunchedEffect(prefs.hideScreenPreview) {
+                if (prefs.hideScreenPreview) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
             SevensinsCodeTheme(
                 themeMode = prefs.themeMode,
                 dynamicColor = prefs.dynamicColor,
                 palette = prefs.themePalette
             ) {
-                SevensinsCodeApp(vm)
+                SevensinsCodeApp(
+                    vm = vm,
+                    voiceDraftText = spokenText,
+                    onConsumeVoiceDraft = { voiceDraft.value = null },
+                    onPickAttachment = { attachLauncher.launch(arrayOf("*/*")) },
+                    onStartVoiceInput = { launchVoiceRecognition() },
+                    onSpeakText = { text -> speakText(text, prefs.ttsSpeechRate) }
+                )
             }
         }
     }
@@ -72,10 +129,53 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.onAppResumed()
     }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    private fun launchVoiceRecognition() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to SevensinsCode")
+        }
+        runCatching { voiceLauncher.launch(intent) }
+    }
+
+    private fun speakText(raw: String, rate: Float) {
+        if (!ttsReady || raw.isBlank()) return
+        val clean = raw.replace(Regex("```[\\s\\S]*?```"), " code block ").take(1500)
+        tts?.setSpeechRate(rate.coerceIn(0.6f, 1.8f))
+        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "reply-${System.currentTimeMillis()}")
+    }
+
+    private fun readAndUploadUri(uri: Uri) {
+        runCatching {
+            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+            var name = "attachment"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = c.getString(idx) ?: name
+                }
+            }
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            vm.uploadAttachment(name, mime, bytes)
+        }
+    }
 }
 
 @Composable
-private fun SevensinsCodeApp(vm: MainViewModel) {
+private fun SevensinsCodeApp(
+    vm: MainViewModel,
+    voiceDraftText: String?,
+    onConsumeVoiceDraft: () -> Unit,
+    onPickAttachment: () -> Unit,
+    onStartVoiceInput: () -> Unit,
+    onSpeakText: (String) -> Unit
+) {
     val activeScreen by vm.activeScreen.collectAsState()
     val droidspacesStatus by vm.droidspacesStatus.collectAsState()
     val engineState by vm.engineState.collectAsState()
@@ -99,6 +199,13 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
     val memories by vm.memories.collectAsState()
     val requestLog by vm.requestLog.collectAsState()
     val deviceBridge by vm.deviceBridgeStatus.collectAsState()
+    val pendingAttachments by vm.pendingAttachments.collectAsState()
+    val savedAnswers by vm.savedAnswers.collectAsState()
+    val usageStats by vm.usageStats.collectAsState()
+    val repoMap by vm.repoMap.collectAsState()
+    val hooks by vm.hooks.collectAsState()
+    val buildTestRunning by vm.buildTestRunning.collectAsState()
+    val buildTestResult by vm.buildTestResult.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -143,6 +250,7 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                                 activeSessionId = engineState.sessionId,
                                 pinnedIds = prefs.pinnedSessionIds,
                                 archivedIds = prefs.archivedSessionIds,
+                                savedAnswers = savedAnswers,
                                 cwd = engineState.cwd,
                                 gitChangesCount = gitStatus.files.size,
                                 containerName = droidspacesStatus.selectedContainer,
@@ -159,9 +267,18 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                                 onTogglePin = vm::togglePinSession,
                                 onToggleArchive = vm::toggleArchiveSession,
                                 onDeleteSession = vm::deleteSession,
+                                onDeleteSavedAnswer = vm::deleteSavedAnswer,
                                 onOpenTerminal = {
                                     scope.launch { drawerState.close() }
                                     vm.navigateTo(AppScreen.TERMINAL)
+                                },
+                                onOpenBuildTest = {
+                                    scope.launch { drawerState.close() }
+                                    vm.navigateTo(AppScreen.BUILD_TEST)
+                                },
+                                onOpenStats = {
+                                    scope.launch { drawerState.close() }
+                                    vm.navigateTo(AppScreen.STATS)
                                 },
                                 onOpenFiles = {
                                     scope.launch { drawerState.close() }
@@ -178,10 +295,9 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                                     initialSettingsPage = SettingsPage.AUTOMATIONS
                                     vm.navigateTo(AppScreen.SETTINGS)
                                 },
-                                onOpenProviders = {
+                                onCloneGitRepo = { url, dir ->
                                     scope.launch { drawerState.close() }
-                                    initialSettingsPage = SettingsPage.MODELS
-                                    vm.navigateTo(AppScreen.SETTINGS)
+                                    vm.cloneGitRepo(url, dir)
                                 },
                                 onOpenSettings = {
                                     scope.launch { drawerState.close() }
@@ -199,6 +315,11 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                             state = engineState,
                             hasProviders = providers.isNotEmpty(),
                             containerName = droidspacesStatus.selectedContainer,
+                            chatDensity = prefs.chatDensity,
+                            codeFontSizeSp = prefs.codeFontSizeSp,
+                            pendingAttachments = pendingAttachments,
+                            voiceDraftText = voiceDraftText,
+                            onConsumeVoiceDraft = onConsumeVoiceDraft,
                             onOpenDrawer = {
                                 vm.refreshInspector()
                                 scope.launch { drawerState.open() }
@@ -215,6 +336,8 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                             },
                             onOpenFiles = { vm.navigateTo(AppScreen.FILES) },
                             onOpenTerminal = { vm.navigateTo(AppScreen.TERMINAL) },
+                            onOpenBuildTest = { vm.navigateTo(AppScreen.BUILD_TEST) },
+                            onOpenStats = { vm.navigateTo(AppScreen.STATS) },
                             onOpenSettings = {
                                 initialSettingsPage = null
                                 vm.navigateTo(AppScreen.SETTINGS)
@@ -223,6 +346,11 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                                 initialSettingsPage = SettingsPage.MODELS
                                 vm.navigateTo(AppScreen.SETTINGS)
                             },
+                            onPickAttachment = onPickAttachment,
+                            onRemoveAttachment = vm::removePendingAttachment,
+                            onStartVoiceInput = onStartVoiceInput,
+                            onSpeakText = onSpeakText,
+                            onSaveAnswer = vm::saveAnswerBookmark,
                             onSendPrompt = vm::sendPrompt,
                             onCancelTurn = vm::cancelTurn,
                             onResolvePermission = vm::resolvePermission,
@@ -288,6 +416,30 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                     )
                 }
 
+                AppScreen.STATS -> {
+                    StatsScreen(
+                        usage = usageStats,
+                        requestLog = requestLog,
+                        onBack = { vm.navigateTo(AppScreen.CHAT) },
+                        onRefresh = vm::refreshUsageStats
+                    )
+                }
+
+                AppScreen.BUILD_TEST -> {
+                    BuildTestScreen(
+                        cwd = engineState.cwd,
+                        dirListing = dirListing,
+                        running = buildTestRunning,
+                        result = buildTestResult,
+                        onBack = { vm.navigateTo(AppScreen.CHAT) },
+                        onRunCommand = vm::runBuildTestCommand,
+                        onSendErrorToAgent = { prompt ->
+                            vm.navigateTo(AppScreen.CHAT)
+                            vm.sendPrompt(prompt)
+                        }
+                    )
+                }
+
                 AppScreen.SETTINGS -> {
                     SettingsScreen(
                         initialPage = initialSettingsPage,
@@ -295,6 +447,8 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                         fallbackModels = fallbackModels,
                         providerTestResult = providerTestResult,
                         ecosystem = ecosystem,
+                        repoMap = repoMap,
+                        hooks = hooks,
                         telegramConfig = telegramConfig,
                         searchConfig = searchConfig,
                         automations = automations,
@@ -306,12 +460,22 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                         themeMode = prefs.themeMode,
                         dynamicColor = prefs.dynamicColor,
                         themePalette = prefs.themePalette,
+                        chatDensity = prefs.chatDensity,
+                        codeFontSizeSp = prefs.codeFontSizeSp,
+                        hideScreenPreview = prefs.hideScreenPreview,
+                        ttsAutoSpeak = prefs.ttsAutoSpeak,
+                        ttsSpeechRate = prefs.ttsSpeechRate,
                         autoApprove = engineState.autoApprove,
                         onBack = { vm.navigateTo(AppScreen.CHAT) },
                         onRefresh = {
                             vm.refreshAllSettings()
                             vm.refreshInspector()
+                            vm.refreshCodeIntelligence()
                         },
+                        onOpenStats = { vm.navigateTo(AppScreen.STATS) },
+                        onTestTts = onSpeakText,
+                        onExportBackupJson = vm::exportBackupJson,
+                        onImportBackupJson = vm::importBackupJson,
                         onUpsertProvider = vm::upsertProvider,
                         onActivateProvider = vm::activateProvider,
                         onDeleteProvider = vm::deleteProvider,
@@ -333,6 +497,11 @@ private fun SevensinsCodeApp(vm: MainViewModel) {
                         onSetThemeMode = vm::setThemeMode,
                         onSetDynamicColor = vm::setDynamicColor,
                         onSetThemePalette = vm::setThemePalette,
+                        onSetChatDensity = vm::setChatDensity,
+                        onSetCodeFontSize = vm::setCodeFontSize,
+                        onSetHideScreenPreview = vm::setHideScreenPreview,
+                        onSetTtsAutoSpeak = vm::setTtsAutoSpeak,
+                        onSetTtsSpeechRate = vm::setTtsSpeechRate,
                         onOpenContainerSetup = { vm.navigateTo(AppScreen.SETUP) },
                         onStartContainer = vm::startContainer,
                         onStopContainer = vm::stopContainer

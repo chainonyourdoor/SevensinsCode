@@ -75,6 +75,72 @@ enum class ThemePalette(val wireName: String, val label: String) {
     }
 }
 
+enum class ChatDensity(val wireName: String, val label: String) {
+    COMPACT("compact", "Compact"),
+    COMFORTABLE("comfortable", "Comfortable"),
+    SPACIOUS("spacious", "Spacious");
+
+    companion object {
+        fun fromWire(v: String?): ChatDensity =
+            entries.firstOrNull { it.wireName.equals(v, ignoreCase = true) } ?: COMFORTABLE
+    }
+}
+
+data class SavedAnswerItem(
+    val id: String,
+    val sessionId: String,
+    val sessionTitle: String,
+    val content: String,
+    val savedAt: Long = System.currentTimeMillis()
+)
+
+data class AttachmentItem(
+    val id: String,
+    val name: String,
+    val savedName: String = "",
+    val path: String,
+    val mimeType: String,
+    val size: Long = 0L,
+    val kind: String = "file",
+    val previewUrl: String? = null
+)
+
+data class UsageSummaryData(
+    val turns: Long = 0L,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val totalDurationMs: Long = 0L,
+    val avgFirstTokenMs: Long = 0L,
+    val avgTokensPerSec: Double = 0.0
+)
+
+data class UsageStatsBundle(
+    val session: UsageSummaryData = UsageSummaryData(),
+    val lifetime: UsageSummaryData = UsageSummaryData()
+)
+
+data class RepoMapData(
+    val cwd: String = "",
+    val repoMap: String = ""
+)
+
+data class WorkspaceExecResult(
+    val ok: Boolean,
+    val exitCode: Int = 0,
+    val cwd: String = "",
+    val stdout: String = "",
+    val stderr: String = "",
+    val durationMs: Long = 0L
+)
+
+data class HookItemData(
+    val event: String = "",
+    val matcher: String = "",
+    val command: String = "",
+    val source: String = ""
+)
+
 data class UserPrefs(
     val selectedContainer: String = "",
     val androidStorageMode: AndroidStorageMode = AndroidStorageMode.READ_ONLY,
@@ -82,6 +148,11 @@ data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
     val themePalette: ThemePalette = ThemePalette.BLUE,
+    val chatDensity: ChatDensity = ChatDensity.COMFORTABLE,
+    val codeFontSizeSp: Float = 12f,
+    val hideScreenPreview: Boolean = false,
+    val ttsAutoSpeak: Boolean = false,
+    val ttsSpeechRate: Float = 1.0f,
     val pinnedSessionIds: Set<String> = emptySet(),
     val archivedSessionIds: Set<String> = emptySet()
 )

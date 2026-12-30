@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -287,15 +288,86 @@ class DaemonClient(
 
     suspend fun refreshState(): Result<Unit> = apiRequest("GET", "/api/state").map { applySnapshot(it) }
 
-    suspend fun sendPrompt(text: String): Result<Unit> =
-        apiRequest("POST", "/api/prompt", JSONObject().put("text", text)).map { Unit }
+    private fun attachmentsJson(attachments: List<AttachmentItem>): JSONArray {
+        val arr = JSONArray()
+        attachments.forEach { a ->
+            arr.put(
+                JSONObject()
+                    .put("id", a.id)
+                    .put("name", a.name)
+                    .put("saved_name", a.savedName)
+                    .put("path", a.path)
+                    .put("mime_type", a.mimeType)
+                    .put("size", a.size)
+                    .put("kind", a.kind)
+                    .apply { if (!a.previewUrl.isNullOrBlank()) put("preview_url", a.previewUrl) }
+            )
+        }
+        return arr
+    }
 
-    suspend fun enqueuePrompt(text: String, steerMode: String = "steer"): Result<Unit> =
+    suspend fun sendPrompt(text: String, attachments: List<AttachmentItem> = emptyList()): Result<Unit> =
+        apiRequest(
+            "POST",
+            "/api/prompt",
+            JSONObject()
+                .put("text", text)
+                .put("attachments", attachmentsJson(attachments))
+        ).map { Unit }
+
+    suspend fun enqueuePrompt(
+        text: String,
+        steerMode: String = "steer",
+        attachments: List<AttachmentItem> = emptyList()
+    ): Result<Unit> =
         apiRequest(
             "POST",
             "/api/engine/queue",
-            JSONObject().put("text", text).put("steer_mode", steerMode)
+            JSONObject()
+                .put("text", text)
+                .put("steer_mode", steerMode)
+                .put("attachments", attachmentsJson(attachments))
         ).map { Unit }
+
+    suspend fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray): Result<AttachmentItem> =
+        withContext(Dispatchers.IO) {
+            if (baseUrl.isEmpty() || authToken.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Not connected to SevensinsCode daemon"))
+            }
+            try {
+                val media = (mimeType.ifBlank { "application/octet-stream" }).toMediaType()
+                val body = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("file", filename, bytes.toRequestBody(media))
+                    .build()
+                val req = Request.Builder()
+                    .url("$baseUrl/api/uploads")
+                    .header("Authorization", "Bearer $authToken")
+                    .post(body)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body.string()
+                    val o = JSONObject(text)
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(IllegalStateException(o.optString("error", "Upload HTTP ${resp.code}")))
+                    }
+                    Result.success(
+                        AttachmentItem(
+                            id = o.optString("id", ""),
+                            name = o.optString("name", filename),
+                            savedName = o.optString("saved_name", ""),
+                            path = o.optString("path", ""),
+                            mimeType = o.optString("mime_type", mimeType),
+                            size = o.optLong("size", bytes.size.toLong()),
+                            kind = o.optString("kind", "file"),
+                            previewUrl = o.optString("preview_url", "").ifBlank { null }
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
     suspend fun cancelTurn(): Result<Unit> = apiRequest("POST", "/api/cancel").map { Unit }
 
@@ -654,6 +726,73 @@ class DaemonClient(
                 connectedClients = o.optInt("connected_clients", 0)
             )
         }
+
+    suspend fun getUsageStats(sessionId: String? = null): Result<UsageStatsBundle> {
+        val q = if (!sessionId.isNullOrBlank()) "?session_id=${enc(sessionId)}" else ""
+        return apiRequest("GET", "/api/engine/usage$q").map { o ->
+            fun parseOne(j: JSONObject?): UsageSummaryData {
+                if (j == null) return UsageSummaryData()
+                return UsageSummaryData(
+                    turns = j.optLong("turns", 0L),
+                    inputTokens = j.optLong("input_tokens", 0L),
+                    outputTokens = j.optLong("output_tokens", 0L),
+                    cacheReadTokens = j.optLong("cache_read_tokens", 0L),
+                    totalDurationMs = j.optLong("total_duration_ms", 0L),
+                    avgFirstTokenMs = j.optLong("avg_first_token_ms", 0L),
+                    avgTokensPerSec = j.optDouble("avg_tokens_per_sec", 0.0)
+                )
+            }
+            UsageStatsBundle(
+                session = parseOne(o.optJSONObject("session")),
+                lifetime = parseOne(o.optJSONObject("lifetime"))
+            )
+        }
+    }
+
+    suspend fun getRepoMap(cwd: String? = null): Result<RepoMapData> {
+        val q = if (!cwd.isNullOrBlank()) "?cwd=${enc(cwd)}" else ""
+        return apiRequest("GET", "/api/engine/repo-map$q").map { o ->
+            RepoMapData(
+                cwd = o.optString("cwd", ""),
+                repoMap = o.optString("repo_map", "")
+            )
+        }
+    }
+
+    suspend fun getHooks(cwd: String? = null): Result<List<HookItemData>> {
+        val q = if (!cwd.isNullOrBlank()) "?cwd=${enc(cwd)}" else ""
+        return apiRequest("GET", "/api/engine/hooks$q").map { o ->
+            val arr = o.optJSONArray("hooks") ?: return@map emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val h = arr.optJSONObject(i) ?: continue
+                    add(
+                        HookItemData(
+                            event = h.optString("event", ""),
+                            matcher = h.optString("matcher", ""),
+                            command = h.optString("command", ""),
+                            source = h.optString("source", "")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun execWorkspaceCommand(cwd: String?, command: String, timeoutSecs: Long = 180L): Result<WorkspaceExecResult> {
+        val body = JSONObject().put("command", command).put("timeout_secs", timeoutSecs)
+        if (!cwd.isNullOrBlank()) body.put("cwd", cwd)
+        return apiRequest("POST", "/api/workspace/exec", body).map { o ->
+            WorkspaceExecResult(
+                ok = o.optBoolean("ok", false),
+                exitCode = o.optInt("exit_code", -1),
+                cwd = o.optString("cwd", cwd.orEmpty()),
+                stdout = o.optString("stdout", ""),
+                stderr = o.optString("stderr", ""),
+                durationMs = o.optLong("duration_ms", 0L)
+            )
+        }
+    }
 
     // ─── Workspace FS, Git & Ecosystem ──────────────────────────────────────
 

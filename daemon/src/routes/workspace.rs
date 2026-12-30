@@ -247,3 +247,52 @@ pub(super) async fn clear_uploads(State(state): State<AppState>) -> impl IntoRes
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
+
+#[derive(Deserialize)]
+pub(super) struct WorkspaceExecBody {
+    cwd: Option<String>,
+    command: String,
+    timeout_secs: Option<u64>,
+}
+
+pub(super) async fn exec_workspace_command_route(
+    State(state): State<AppState>,
+    Json(body): Json<WorkspaceExecBody>,
+) -> impl IntoResponse {
+    let cmd = body.command.trim();
+    if cmd.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "command is required" }))).into_response();
+    }
+    let cwd = body
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).is_dir())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.paths.default_workspace());
+    let timeout_secs = body.timeout_secs.unwrap_or(180).clamp(5, 600);
+    let started = std::time::Instant::now();
+    let child_fut = tokio::process::Command::new("sh")
+        .arg("-lc")
+        .arg(cmd)
+        .current_dir(&cwd)
+        .output();
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), child_fut).await {
+        Ok(Ok(out)) => {
+            let code = out.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&out.stdout).chars().take(24_000).collect::<String>();
+            let stderr = String::from_utf8_lossy(&out.stderr).chars().take(12_000).collect::<String>();
+            Json(json!({
+                "ok": code == 0,
+                "exit_code": code,
+                "cwd": cwd.to_string_lossy(),
+                "stdout": stdout,
+                "stderr": stderr,
+                "duration_ms": started.elapsed().as_millis() as u64
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, Json(json!({ "error": format!("Command timed out after {timeout_secs}s") }))).into_response(),
+    }
+}

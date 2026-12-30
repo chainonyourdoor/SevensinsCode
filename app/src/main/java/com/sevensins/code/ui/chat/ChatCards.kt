@@ -79,9 +79,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.GoalSummaryData
@@ -733,76 +737,179 @@ fun FloatingGoalPill(
 }
 
 @Composable
-fun MarkdownTextBlock(text: String) {
+fun MarkdownTextBlock(
+    text: String,
+    codeFontSizeSp: Float = 12f
+) {
     val scheme = MaterialTheme.colorScheme
-    val segments = remember(text) { splitMarkdownCodeBlocks(text) }
+    val blocks = remember(text) { parseMarkdownBlocks(text) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        segments.forEach { seg ->
-            if (!seg.isCode) {
-                if (seg.content.isNotBlank()) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MdBlock.Heading -> {
+                    val style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
+                    }
                     SelectionContainer {
                         Text(
-                            text = seg.content.trim(),
+                            text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh),
+                            style = style,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface
+                        )
+                    }
+                }
+                is MdBlock.Paragraph -> {
+                    SelectionContainer {
+                        Text(
+                            text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh),
                             style = MaterialTheme.typography.bodyLarge,
                             color = scheme.onSurface
                         )
                     }
                 }
-            } else {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = scheme.surfaceContainerLowest,
-                    border = expressivePanelBorder()
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(scheme.surfaceContainerLow)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                is MdBlock.Quote -> {
+                    val railColor = scheme.primary.copy(alpha = 0.6f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp)
+                            .drawBehind {
+                                drawRoundRect(railColor, size = Size(3.dp.toPx(), size.height), cornerRadius = CornerRadius(2.dp.toPx()))
+                            }
+                            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp)
+                    ) {
+                        SelectionContainer {
                             Text(
-                                text = seg.language.ifBlank { "code" },
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
+                                text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontStyle = FontStyle.Italic,
                                 color = scheme.onSurfaceVariant
                             )
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", seg.content)))
-                                    }
-                                },
-                                modifier = Modifier.size(26.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy code",
-                                    tint = scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                        }
+                    }
+                }
+                is MdBlock.ListBlock -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        block.items.forEachIndexed { idx, item ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = if (block.ordered) "${idx + 1}." else "•",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary
                                 )
+                                SelectionContainer(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = parseInlineMarkdown(item, scheme.primary, scheme.surfaceContainerHigh),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = scheme.onSurface
+                                    )
+                                }
                             }
                         }
-                        if (seg.language.equals("diff", ignoreCase = true)) {
-                            UnifiedDiffView(seg.content)
-                        } else {
-                            SelectionContainer {
+                    }
+                }
+                is MdBlock.Table -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.surfaceContainerLowest,
+                        border = expressivePanelBorder()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            Row(modifier = Modifier.background(scheme.surfaceContainerLow)) {
+                                block.headers.forEach { cell ->
+                                    Text(
+                                        text = parseInlineMarkdown(cell, scheme.primary, scheme.surfaceContainerHigh),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = scheme.onSurface,
+                                        modifier = Modifier.widthIn(min = 96.dp, max = 220.dp).padding(horizontal = 12.dp, vertical = 9.dp)
+                                    )
+                                }
+                            }
+                            block.rows.forEachIndexed { rIdx, row ->
+                                Row(
+                                    modifier = Modifier.background(
+                                        if (rIdx % 2 == 1) scheme.surfaceContainerLow.copy(alpha = 0.4f) else Color.Transparent
+                                    )
+                                ) {
+                                    row.forEach { cell ->
+                                        Text(
+                                            text = parseInlineMarkdown(cell, scheme.primary, scheme.surfaceContainerHigh),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurface,
+                                            modifier = Modifier.widthIn(min = 96.dp, max = 220.dp).padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                is MdBlock.Code -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = scheme.surfaceContainerLowest,
+                        border = expressivePanelBorder()
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(scheme.surfaceContainerLow)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = seg.content,
-                                    color = scheme.onSurface,
+                                    text = block.language.ifBlank { "code" },
                                     fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.5.sp,
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(12.dp)
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceVariant
                                 )
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", block.content)))
+                                        }
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy code",
+                                        tint = scheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            if (block.language.equals("diff", ignoreCase = true)) {
+                                UnifiedDiffView(block.content)
+                            } else {
+                                SelectionContainer {
+                                    Text(
+                                        text = block.content,
+                                        color = scheme.onSurface,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = codeFontSizeSp.sp,
+                                        lineHeight = (codeFontSizeSp * 1.48f).sp,
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(12.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -812,37 +919,172 @@ fun MarkdownTextBlock(text: String) {
     }
 }
 
-private data class TextSegment(val isCode: Boolean, val language: String, val content: String)
+private sealed class MdBlock {
+    data class Heading(val level: Int, val text: String) : MdBlock()
+    data class Paragraph(val text: String) : MdBlock()
+    data class Quote(val text: String) : MdBlock()
+    data class ListBlock(val ordered: Boolean, val items: List<String>) : MdBlock()
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
+    data class Code(val language: String, val content: String) : MdBlock()
+}
 
-private fun splitMarkdownCodeBlocks(raw: String): List<TextSegment> {
-    val result = mutableListOf<TextSegment>()
+private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
+    val result = mutableListOf<MdBlock>()
     val lines = raw.lines()
-    val buf = StringBuilder()
-    var inCode = false
-    var lang = ""
-    for (line in lines) {
-        if (line.trimStart().startsWith("```")) {
-            if (!inCode) {
-                if (buf.isNotEmpty()) {
-                    result.add(TextSegment(false, "", buf.toString()))
-                    buf.clear()
-                }
-                inCode = true
-                lang = line.trimStart().removePrefix("```").trim()
-            } else {
-                result.add(TextSegment(true, lang, buf.toString().trimEnd('\n')))
-                buf.clear()
-                inCode = false
-                lang = ""
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) {
+            i++
+            continue
+        }
+        // Code fence
+        if (trimmed.startsWith("```")) {
+            val lang = trimmed.removePrefix("```").trim()
+            val buf = StringBuilder()
+            i++
+            while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                buf.append(lines[i]).append('\n')
+                i++
             }
+            if (i < lines.size) i++
+            result.add(MdBlock.Code(lang, buf.toString().trimEnd('\n')))
+            continue
+        }
+        // Table
+        if (trimmed.contains('|') && i + 1 < lines.size && lines[i + 1].trim().matches(Regex("^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?$"))) {
+            val headers = trimmed.trim('|').split('|').map { it.trim() }
+            i += 2
+            val rows = mutableListOf<List<String>>()
+            while (i < lines.size && lines[i].trim().contains('|') && lines[i].trim().isNotEmpty()) {
+                rows.add(lines[i].trim().trim('|').split('|').map { it.trim() })
+                i++
+            }
+            result.add(MdBlock.Table(headers, rows))
+            continue
+        }
+        // Heading
+        val headingMatch = Regex("^(#{1,3})\\s+(.+)$").matchEntire(trimmed)
+        if (headingMatch != null) {
+            result.add(MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2]))
+            i++
+            continue
+        }
+        // Blockquote
+        if (trimmed.startsWith(">")) {
+            val qLines = mutableListOf<String>()
+            while (i < lines.size && lines[i].trim().startsWith(">")) {
+                qLines.add(lines[i].trim().removePrefix(">").trim())
+                i++
+            }
+            result.add(MdBlock.Quote(qLines.joinToString("\n")))
+            continue
+        }
+        // Unordered list
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+            val items = mutableListOf<String>()
+            while (i < lines.size && (lines[i].trim().startsWith("- ") || lines[i].trim().startsWith("* "))) {
+                items.add(lines[i].trim().drop(2).trim())
+                i++
+            }
+            result.add(MdBlock.ListBlock(false, items))
+            continue
+        }
+        // Ordered list
+        val ordRegex = Regex("^\\d+\\.\\s+(.+)$")
+        if (ordRegex.matches(trimmed)) {
+            val items = mutableListOf<String>()
+            while (i < lines.size) {
+                val m = ordRegex.matchEntire(lines[i].trim()) ?: break
+                items.add(m.groupValues[1])
+                i++
+            }
+            result.add(MdBlock.ListBlock(true, items))
+            continue
+        }
+        // Paragraph
+        val pLines = mutableListOf<String>()
+        while (i < lines.size) {
+            val t = lines[i].trim()
+            if (t.isEmpty() || t.startsWith("```") || t.startsWith("#") || t.startsWith(">") || t.startsWith("- ") || t.startsWith("* ") || ordRegex.matches(t)) {
+                break
+            }
+            pLines.add(lines[i])
+            i++
+        }
+        if (pLines.isNotEmpty()) {
+            result.add(MdBlock.Paragraph(pLines.joinToString("\n")))
         } else {
-            buf.append(line).append('\n')
+            i++
         }
     }
-    if (buf.isNotEmpty()) {
-        result.add(TextSegment(inCode, lang, buf.toString().trimEnd('\n')))
-    }
     return result
+}
+
+private fun parseInlineMarkdown(
+    text: String,
+    accent: Color,
+    codeBg: Color
+): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    val n = text.length
+    while (i < n) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(text.substring(i + 2, end))
+                    }
+                    i = end + 2
+                } else {
+                    append("**"); i += 2
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontFamily = JetBrainsMonoFamily, background = codeBg, color = accent)) {
+                        append(" ${text.substring(i + 1, end)} ")
+                    }
+                    i = end + 1
+                } else {
+                    append('`'); i++
+                }
+            }
+            text[i] == '*' && (i + 1 < n && text[i + 1] != ' ') -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append('*'); i++
+                }
+            }
+            text[i] == '[' -> {
+                val closeBracket = text.indexOf(']', i + 1)
+                if (closeBracket > i + 1 && closeBracket + 1 < n && text[closeBracket + 1] == '(') {
+                    val closeParen = text.indexOf(')', closeBracket + 2)
+                    if (closeParen > closeBracket + 2) {
+                        withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium)) {
+                            append(text.substring(i + 1, closeBracket))
+                        }
+                        i = closeParen + 1
+                    } else {
+                        append('['); i++
+                    }
+                } else {
+                    append('['); i++
+                }
+            }
+            else -> {
+                append(text[i]); i++
+            }
+        }
+    }
 }
 
 private data class DiffStats(val hasDiff: Boolean, val added: Int, val deleted: Int)

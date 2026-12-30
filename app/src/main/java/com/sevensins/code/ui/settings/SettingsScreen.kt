@@ -1,5 +1,6 @@
 package com.sevensins.code.ui.settings
 
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,18 +15,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -34,6 +37,8 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -47,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -54,22 +60,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.AndroidStorageMode
 import com.sevensins.code.data.AutomationItemData
+import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DeviceBridgeStatusData
 import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
+import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderTestResult
+import com.sevensins.code.data.RepoMapData
 import com.sevensins.code.data.RequestLogItemData
 import com.sevensins.code.data.SearchConfigData
 import com.sevensins.code.data.StructuredMemoryData
@@ -84,6 +96,8 @@ import com.sevensins.code.ui.theme.ExpressiveSwitchRow
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class SettingsPage(
     val title: String,
@@ -92,76 +106,20 @@ enum class SettingsPage(
     val icon: ImageVector,
     val keywords: String
 ) {
-    MODELS(
-        "Models & Providers",
-        "API keys, OpenAI/Anthropic/Gemini, fallback chain",
-        "AI Models",
-        Icons.Rounded.AutoAwesome,
-        "models providers api key openai anthropic gemini fallback discover test"
-    ),
-    CODING(
-        "Coding & Agent",
-        "Auto-approve, skills, codegraph & agent defaults",
-        "Your Assistant",
-        Icons.Rounded.Code,
-        "coding agent skills approval behavior auto approve"
-    ),
-    MEMORY(
-        "Memory",
-        "Saved facts, preferences, workflows & project notes",
-        "Your Assistant",
-        Icons.Rounded.Psychology,
-        "memory remember facts preferences pinned triggers"
-    ),
-    SEARCH(
-        "Web Search",
-        "Exa, Tavily, Brave, Serper & Jina search keys",
-        "Integrations",
-        Icons.Rounded.Language,
-        "web search exa tavily brave serper jina keys"
-    ),
-    MCP(
-        "MCP Servers",
-        "Connect stdio and HTTP Model Context Protocol tools",
-        "Integrations",
-        Icons.Rounded.Extension,
-        "mcp servers tools stdio http integrations"
-    ),
-    TELEGRAM(
-        "Telegram Bot",
-        "Remote control your Linux agent from Telegram",
-        "Integrations",
-        Icons.AutoMirrored.Rounded.Send,
-        "telegram bot token chat ids gateway"
-    ),
-    AUTOMATIONS(
-        "Scheduled Tasks",
-        "Recurring daily and interval autonomous prompts",
-        "Integrations",
-        Icons.Rounded.Schedule,
-        "cron scheduled tasks automations timer"
-    ),
-    APPEARANCE(
-        "Appearance",
-        "System, Light, Dark, AMOLED, Material You & palette",
-        "Look & Feel",
-        Icons.Rounded.Palette,
-        "theme dark light amoled dynamic color wallpaper palette appearance"
-    ),
-    CONTAINER(
-        "Droidspaces Linux",
-        "Switch, start, stop containers & Android storage mount",
-        "Linux Engine & Device",
-        Icons.Rounded.Dns,
-        "droidspaces container linux storage mount port root"
-    ),
-    DEBUG(
-        "Device Bridge & Debug",
-        "Android Reverse-RPC status & LLM request telemetry",
-        "Linux Engine & Device",
-        Icons.Rounded.BugReport,
-        "debug request log device bridge rpc tokens latency"
-    )
+    MODELS("Models & Providers", "API keys, OpenAI/Anthropic/Gemini, fallback chain", "AI Models", Icons.Rounded.AutoAwesome, "models providers api key openai anthropic gemini fallback discover test"),
+    CODING("Coding & Agent", "Auto-approve, skills & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent skills hooks approval behavior auto approve"),
+    CODE_INTEL("Code Intelligence", "Live repository symbol map for current workspace", "Your Assistant", Icons.Rounded.AccountTree, "codegraph repo map symbols index intelligence"),
+    MEMORY("Memory", "Saved facts, preferences, workflows & project notes", "Your Assistant", Icons.Rounded.Psychology, "memory remember facts preferences pinned triggers"),
+    VOICE("Voice & Speech", "Voice input & Android text-to-speech read aloud", "Your Assistant", Icons.Rounded.Mic, "voice speech tts read aloud microphone rate"),
+    SEARCH("Web Search", "Exa, Tavily, Brave, Serper & Jina search keys", "Integrations", Icons.Rounded.Language, "web search exa tavily brave serper jina keys"),
+    MCP("MCP Servers", "Connect stdio and HTTP Model Context Protocol tools", "Integrations", Icons.Rounded.Extension, "mcp servers tools stdio http integrations"),
+    TELEGRAM("Telegram Bot", "Remote control your Linux agent from Telegram", "Integrations", Icons.AutoMirrored.Rounded.Send, "telegram bot token chat ids gateway"),
+    AUTOMATIONS("Scheduled Tasks", "Recurring daily and interval autonomous prompts", "Integrations", Icons.Rounded.Schedule, "cron scheduled tasks automations timer"),
+    APPEARANCE("Appearance", "Theme mode, Material You, palette, density & code size", "Look & Feel", Icons.Rounded.Palette, "theme dark light amoled dynamic color wallpaper palette density font"),
+    PRIVACY("Privacy & Security", "Hide app preview in Android Recents (FLAG_SECURE)", "Device & Privacy", Icons.Rounded.Lock, "privacy security flag secure screenshot recents"),
+    BACKUP("Backup & Export", "Export or restore local settings & saved answers JSON", "Device & Privacy", Icons.Rounded.Backup, "backup export import json transfer restore"),
+    CONTAINER("Droidspaces Linux", "Switch, start, stop containers & Android storage mount", "Linux Engine & Device", Icons.Rounded.Dns, "droidspaces container linux storage mount port root"),
+    DEBUG("Device Bridge & Debug", "Reverse-RPC status, usage stats & LLM request log", "Linux Engine & Device", Icons.Rounded.BugReport, "debug request log device bridge rpc tokens latency stats")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -172,6 +130,8 @@ fun SettingsScreen(
     fallbackModels: List<String>,
     providerTestResult: ProviderTestResult?,
     ecosystem: EcosystemOverviewData,
+    repoMap: RepoMapData,
+    hooks: List<HookItemData>,
     telegramConfig: TelegramConfigData,
     searchConfig: SearchConfigData,
     automations: List<AutomationItemData>,
@@ -183,9 +143,18 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     dynamicColor: Boolean,
     themePalette: ThemePalette,
+    chatDensity: ChatDensity,
+    codeFontSizeSp: Float,
+    hideScreenPreview: Boolean,
+    ttsAutoSpeak: Boolean,
+    ttsSpeechRate: Float,
     autoApprove: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenStats: () -> Unit,
+    onTestTts: (String) -> Unit,
+    onExportBackupJson: () -> String,
+    onImportBackupJson: (String) -> Unit,
     onUpsertProvider: (id: String?, name: String, mode: ProviderApiMode, baseUrl: String, apiKey: String, extraKeys: String, modelsCsv: String, defaultModel: String, setActive: Boolean) -> Unit,
     onActivateProvider: (String) -> Unit,
     onDeleteProvider: (String) -> Unit,
@@ -207,14 +176,22 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetThemePalette: (ThemePalette) -> Unit,
+    onSetChatDensity: (ChatDensity) -> Unit,
+    onSetCodeFontSize: (Float) -> Unit,
+    onSetHideScreenPreview: (Boolean) -> Unit,
+    onSetTtsAutoSpeak: (Boolean) -> Unit,
+    onSetTtsSpeechRate: (Float) -> Unit,
     onOpenContainerSetup: () -> Unit,
     onStartContainer: (String) -> Unit,
     onStopContainer: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var searchQuery by remember { mutableStateOf("") }
+    var importDraft by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -224,45 +201,28 @@ fun SettingsScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Top App Bar
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = {
-                    if (currentPage != null) currentPage = null else onBack()
-                }
-            ) {
+            IconButton(onClick = { if (currentPage != null) currentPage = null else onBack() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
-            Text(
-                text = currentPage?.title ?: "Settings",
-                style = MaterialTheme.typography.titleLarge,
-                color = scheme.onSurface,
-                modifier = Modifier.weight(1f).padding(start = 4.dp)
-            )
+            Text(currentPage?.title ?: "Settings", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface, modifier = Modifier.weight(1f).padding(start = 4.dp))
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = scheme.onSurfaceVariant)
             }
         }
 
         if (currentPage == null) {
-            // Searchable Settings Home with Expressive Segmented Groups
             val filteredPages = remember(searchQuery) {
                 val q = searchQuery.trim().lowercase()
                 if (q.isEmpty()) SettingsPage.entries
                 else SettingsPage.entries.filter {
-                    it.title.lowercase().contains(q) ||
-                        it.subtitle.lowercase().contains(q) ||
-                        it.keywords.contains(q)
+                    it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q) || it.keywords.contains(q)
                 }
             }
-            val grouped = remember(filteredPages) {
-                filteredPages.groupBy { it.group }.entries.toList()
-            }
+            val grouped = remember(filteredPages) { filteredPages.groupBy { it.group }.entries.toList() }
 
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -277,9 +237,7 @@ fun SettingsScreen(
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear")
-                                }
+                                IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear") }
                             }
                         },
                         singleLine = true,
@@ -329,7 +287,6 @@ fun SettingsScreen(
             return@Column
         }
 
-        // Dedicated Expressive Sub-Pages
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -353,114 +310,153 @@ fun SettingsScreen(
 
                 SettingsPage.CODING -> {
                     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
-                        ExpressiveSwitchRow(
-                            index = 0,
-                            count = 1,
-                            title = "Auto-approve tool calls",
-                            subtitle = "Execute shell, file edits, and git actions without pausing for confirmation",
-                            checked = autoApprove,
-                            onCheckedChange = onSetAutoApprove
-                        )
+                        ExpressiveSwitchRow(0, 1, "Auto-approve tool calls", "Skip confirmation prompts for shell, file edits, and git actions", autoApprove, onSetAutoApprove)
                     }
                     ExpressiveSectionLabel("Discovered Skills (${ecosystem.skills.size})")
                     if (ecosystem.skills.isEmpty()) {
                         ExpressiveCard {
-                            Text(
-                                text = "Place SKILL.md files in ~/.sevensinscode/skills or project .skills/ to extend agent workflows.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
-                            )
+                            Text("Place SKILL.md files in ~/.sevensinscode/skills or project .skills/ to extend workflows.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                         }
                     } else {
                         ecosystem.skills.forEach { sk ->
                             ExpressiveCard {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                                    if (sk.description.isNotBlank()) {
-                                        Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                                    }
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall)
+                                    if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    ExpressiveSectionLabel("Lifecycle Hooks (${hooks.size})")
+                    if (hooks.isEmpty()) {
+                        ExpressiveCard {
+                            Text("Configure pre/post tool hooks in ~/.sevensinscode/hooks.json or .sevensinscode/hooks.json.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+                        }
+                    } else {
+                        hooks.forEach { h ->
+                            ExpressiveCard {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("${h.event} (${h.matcher.ifBlank { "*" }})", style = MaterialTheme.typography.titleSmall)
+                                    Text(h.command, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = scheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
                 }
 
-                SettingsPage.MEMORY -> MemorySettingsPage(
-                    memories = memories,
-                    onUpsertMemory = onUpsertMemory,
-                    onDeleteMemory = onDeleteMemory
-                )
+                SettingsPage.CODE_INTEL -> {
+                    ExpressiveCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Repository Symbol Map", style = MaterialTheme.typography.titleMedium)
+                            Text(repoMap.cwd.ifBlank { "/root/workspace" }, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.primary)
+                            Surface(shape = RoundedCornerShape(14.dp), color = scheme.surfaceContainerLowest, modifier = Modifier.fillMaxWidth()) {
+                                SelectionContainer {
+                                    Text(
+                                        text = repoMap.repoMap.ifBlank { "Tap refresh to index symbols in current Linux workspace." },
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
-                SettingsPage.SEARCH -> SearchKeysSettingsPage(
-                    searchConfig = searchConfig,
-                    onSaveSearchKeys = onSaveSearchKeys
-                )
+                SettingsPage.MEMORY -> MemorySettingsPage(memories, onUpsertMemory, onDeleteMemory)
 
-                SettingsPage.MCP -> McpSettingsPage(
-                    ecosystem = ecosystem,
-                    onUpsertMcp = onUpsertMcp,
-                    onDeleteMcp = onDeleteMcp,
-                    onReloadMcp = onReloadMcp
-                )
+                SettingsPage.VOICE -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                        ExpressiveSwitchRow(0, 1, "Auto-read assistant replies", "Automatically speak completed replies using Android TTS", ttsAutoSpeak, onSetTtsAutoSpeak)
+                    }
+                    ExpressiveCard {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Speech rate: ${String.format(Locale.US, "%.2fx", ttsSpeechRate)}", style = MaterialTheme.typography.titleSmall)
+                            Slider(value = ttsSpeechRate, onValueChange = onSetTtsSpeechRate, valueRange = 0.6f..1.8f)
+                            OutlinedButton(onClick = { onTestTts("SevensinsCode voice engine ready on Linux.") }, shape = CircleShape) {
+                                Text("Test speech output")
+                            }
+                        }
+                    }
+                }
 
-                SettingsPage.TELEGRAM -> TelegramSettingsPage(
-                    telegramConfig = telegramConfig,
-                    onSaveTelegram = onSaveTelegram
-                )
-
-                SettingsPage.AUTOMATIONS -> AutomationsSettingsPage(
-                    automations = automations,
-                    onCreateAutomation = onCreateAutomation,
-                    onToggleAutomation = onToggleAutomation,
-                    onDeleteAutomation = onDeleteAutomation
-                )
+                SettingsPage.SEARCH -> SearchKeysSettingsPage(searchConfig, onSaveSearchKeys)
+                SettingsPage.MCP -> McpSettingsPage(ecosystem, onUpsertMcp, onDeleteMcp, onReloadMcp)
+                SettingsPage.TELEGRAM -> TelegramSettingsPage(telegramConfig, onSaveTelegram)
+                SettingsPage.AUTOMATIONS -> AutomationsSettingsPage(automations, onCreateAutomation, onToggleAutomation, onDeleteAutomation)
 
                 SettingsPage.APPEARANCE -> {
                     ExpressiveSectionLabel("Theme Mode")
                     ExpressiveCard {
-                        FlowRow(
-                            modifier = Modifier.padding(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ThemeMode.entries.forEach { m ->
-                                FilterChip(
-                                    selected = themeMode == m,
-                                    onClick = { onSetThemeMode(m) },
-                                    label = { Text(m.label) }
-                                )
+                        FlowRow(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemeMode.entries.forEach { m -> FilterChip(selected = themeMode == m, onClick = { onSetThemeMode(m) }, label = { Text(m.label) }) }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                        ExpressiveSwitchRow(0, 1, "Wallpaper dynamic color", "Use Material You colors from your Android wallpaper (Android 12+)", dynamicColor, onSetDynamicColor)
+                    }
+                    if (!dynamicColor) {
+                        ExpressiveSectionLabel("Color Palette")
+                        ExpressiveCard {
+                            FlowRow(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ThemePalette.entries.forEach { pal -> FilterChip(selected = themePalette == pal, onClick = { onSetThemePalette(pal) }, label = { Text(pal.label) }) }
                             }
                         }
                     }
+                    ExpressiveSectionLabel("Chat Density")
+                    ExpressiveCard {
+                        FlowRow(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChatDensity.entries.forEach { d -> FilterChip(selected = chatDensity == d, onClick = { onSetChatDensity(d) }, label = { Text(d.label) }) }
+                        }
+                    }
+                    ExpressiveCard {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Code block font size: ${codeFontSizeSp.toInt()}sp", style = MaterialTheme.typography.titleSmall)
+                            Slider(value = codeFontSizeSp, onValueChange = onSetCodeFontSize, valueRange = 10f..16f)
+                        }
+                    }
+                }
 
+                SettingsPage.PRIVACY -> {
                     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
                         ExpressiveSwitchRow(
                             index = 0,
                             count = 1,
-                            title = "Wallpaper dynamic color",
-                            subtitle = "Use Material You colors from your Android wallpaper (Android 12+)",
-                            checked = dynamicColor,
-                            onCheckedChange = onSetDynamicColor
+                            title = "Hide screen preview in Recents",
+                            subtitle = "Applies FLAG_SECURE to block screenshots and app-switcher thumbnails",
+                            checked = hideScreenPreview,
+                            onCheckedChange = onSetHideScreenPreview
                         )
                     }
+                }
 
-                    if (!dynamicColor) {
-                        ExpressiveSectionLabel("Color Palette")
-                        ExpressiveCard {
-                            FlowRow(
-                                modifier = Modifier.padding(14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ThemePalette.entries.forEach { pal ->
-                                    FilterChip(
-                                        selected = themePalette == pal,
-                                        onClick = { onSetThemePalette(pal) },
-                                        label = { Text(pal.label) }
-                                    )
-                                }
-                            }
+                SettingsPage.BACKUP -> {
+                    ExpressiveCard {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Export local preferences & saved answers", style = MaterialTheme.typography.titleMedium)
+                            Button(
+                                onClick = {
+                                    val json = onExportBackupJson()
+                                    scope.launch {
+                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("sevensinscode-backup", json)))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = CircleShape
+                            ) { Text("Copy backup JSON to clipboard") }
+                        }
+                    }
+                    ExpressiveCard {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Import backup JSON", style = MaterialTheme.typography.titleMedium)
+                            OutlinedTextField(value = importDraft, onValueChange = { importDraft = it }, label = { Text("Paste backup JSON here") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(
+                                onClick = { if (importDraft.isNotBlank()) { onImportBackupJson(importDraft); importDraft = "" } },
+                                enabled = importDraft.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = CircleShape
+                            ) { Text("Restore backup") }
                         }
                     }
                 }
@@ -475,13 +471,9 @@ fun SettingsScreen(
                                     AndroidStorageMode.READ_ONLY to "Storage: Read-Only",
                                     AndroidStorageMode.READ_WRITE to "Storage: Read-Write",
                                     AndroidStorageMode.OFF to "Storage: Off"
-                                ).forEach { (m, lbl) ->
-                                    FilterChip(selected = storageMode == m, onClick = { onSetStorageMode(m) }, label = { Text(lbl) })
-                                }
+                                ).forEach { (m, lbl) -> FilterChip(selected = storageMode == m, onClick = { onSetStorageMode(m) }, label = { Text(lbl) }) }
                             }
-                            Button(onClick = onOpenContainerSetup, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
-                                Text("Switch or provision container")
-                            }
+                            Button(onClick = onOpenContainerSetup, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Switch or provision container") }
                         }
                     }
                     droidspacesStatus.containers.forEach { c ->
@@ -489,20 +481,12 @@ fun SettingsScreen(
                             Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(c.name, style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        text = (if (c.running) "Running" else "Stopped") + (c.daemonPort?.let { " · port $it" } ?: ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (c.running) statusColors.success else scheme.onSurfaceVariant
-                                    )
+                                    Text((if (c.running) "Running" else "Stopped") + (c.daemonPort?.let { " · port $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = if (c.running) statusColors.success else scheme.onSurfaceVariant)
                                 }
                                 if (c.running) {
-                                    OutlinedButton(onClick = { onStopContainer(c.name) }, shape = CircleShape) {
-                                        Text("Stop", color = scheme.error)
-                                    }
+                                    OutlinedButton(onClick = { onStopContainer(c.name) }, shape = CircleShape) { Text("Stop", color = scheme.error) }
                                 } else {
-                                    OutlinedButton(onClick = { onStartContainer(c.name) }, shape = CircleShape) {
-                                        Text("Start")
-                                    }
+                                    OutlinedButton(onClick = { onStartContainer(c.name) }, shape = CircleShape) { Text("Start") }
                                 }
                             }
                         }
@@ -512,20 +496,13 @@ fun SettingsScreen(
                 SettingsPage.DEBUG -> {
                     ExpressiveCard {
                         Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = if (deviceBridge.connected) statusColors.success else scheme.onSurfaceVariant
-                            )
+                            Icon(Icons.Rounded.CheckCircle, null, tint = if (deviceBridge.connected) statusColors.success else scheme.onSurfaceVariant)
                             Spacer(Modifier.width(12.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text("Android Host Device Bridge", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    if (deviceBridge.connected) "Online · ${deviceBridge.connectedClients} WebSocket client(s)" else "Disconnected",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant
-                                )
+                                Text(if (deviceBridge.connected) "Online · ${deviceBridge.connectedClients} WebSocket client(s)" else "Disconnected", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                             }
+                            OutlinedButton(onClick = onOpenStats, shape = CircleShape) { Text("Stats") }
                         }
                     }
                     ExpressiveSectionLabel("Recent LLM Requests (${requestLog.size})")
@@ -533,12 +510,7 @@ fun SettingsScreen(
                         ExpressiveCard {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("${r.providerId} :: ${r.modelId}", fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "in ${r.inputTokens} · out ${r.outputTokens} · cache ${r.cacheReadTokens} · TTFT ${r.firstTokenMs}ms · total ${r.durationMs}ms · ${r.status}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.sp,
-                                    color = scheme.onSurfaceVariant
-                                )
+                                Text("in ${r.inputTokens} · out ${r.outputTokens} · cache ${r.cacheReadTokens} · TTFT ${r.firstTokenMs}ms · total ${r.durationMs}ms · ${r.status}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -585,14 +557,10 @@ private fun ModelsSettingsPage(
                         Text("${prov.apiMode.label} · ${prov.baseUrl}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
                         Text("Default: ${prov.defaultModel.ifBlank { "none" }} · ${prov.models.size} models", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { onDeleteProvider(prov.id) }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                    }
+                    IconButton(onClick = { onDeleteProvider(prov.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!prov.active) {
-                        OutlinedButton(onClick = { onActivateProvider(prov.id) }, shape = CircleShape) { Text("Activate") }
-                    }
+                    if (!prov.active) OutlinedButton(onClick = { onActivateProvider(prov.id) }, shape = CircleShape) { Text("Activate") }
                     OutlinedButton(onClick = { onTestProvider(prov.id) }, shape = CircleShape) { Text("Test") }
                     OutlinedButton(onClick = {
                         editingId = prov.id; pName = prov.name; pMode = prov.apiMode; pUrl = prov.baseUrl
@@ -624,9 +592,7 @@ private fun ModelsSettingsPage(
             Text(if (editingId == null) "Add provider" else "Edit provider ($editingId)", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(value = pName, onValueChange = { pName = it }, label = { Text("Provider name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ProviderApiMode.entries.forEach { m ->
-                    FilterChip(selected = pMode == m, onClick = { pMode = m }, label = { Text(m.label) })
-                }
+                ProviderApiMode.entries.forEach { m -> FilterChip(selected = pMode == m, onClick = { pMode = m }, label = { Text(m.label) }) }
             }
             OutlinedTextField(value = pUrl, onValueChange = { pUrl = it }, label = { Text("Base URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = pKey, onValueChange = { pKey = it }, label = { Text("API key (leave blank to keep existing)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -660,9 +626,7 @@ private fun ModelsSettingsPage(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Fallback model chain", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(value = fallbackDraft, onValueChange = { fallbackDraft = it }, label = { Text("provider_id::model_id (one per line)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = { onSaveFallbackModels(fallbackDraft) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
-                Text("Save fallback chain")
-            }
+            OutlinedButton(onClick = { onSaveFallbackModels(fallbackDraft) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Save fallback chain") }
         }
     }
 }
@@ -685,14 +649,10 @@ private fun MemorySettingsPage(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Add structured memory", style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Fact", "Preference", "Workflow", "Pitfall").forEach { f ->
-                    FilterChip(selected = memFolder == f, onClick = { memFolder = f }, label = { Text(f) })
-                }
+                listOf("Fact", "Preference", "Workflow", "Pitfall").forEach { f -> FilterChip(selected = memFolder == f, onClick = { memFolder = f }, label = { Text(f) }) }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("global", "project").forEach { sc ->
-                    FilterChip(selected = memScope == sc, onClick = { memScope = sc }, label = { Text(sc) })
-                }
+                listOf("global", "project").forEach { sc -> FilterChip(selected = memScope == sc, onClick = { memScope = sc }, label = { Text(sc) }) }
             }
             OutlinedTextField(value = memContent, onValueChange = { memContent = it }, label = { Text("Memory note") }, minLines = 2, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = memTriggers, onValueChange = { memTriggers = it }, label = { Text("Trigger keywords (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -717,16 +677,10 @@ private fun MemorySettingsPage(
         ExpressiveCard {
             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        "${m.folder} · ${m.scope}" + if (m.pinned) " · Pinned" else "",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.primary
-                    )
+                    Text("${m.folder} · ${m.scope}" + if (m.pinned) " · Pinned" else "", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
                     Text(m.content, style = MaterialTheme.typography.bodyMedium)
                 }
-                IconButton(onClick = { onDeleteMemory(m.id) }) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                }
+                IconButton(onClick = { onDeleteMemory(m.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error) }
             }
         }
     }
@@ -752,10 +706,7 @@ private fun SearchKeysSettingsPage(
             OutlinedTextField(value = kSerper, onValueChange = { kSerper = it }, label = { Text("Serper (${if (searchConfig.serper.configured) searchConfig.serper.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = kJina, onValueChange = { kJina = it }, label = { Text("Jina (${if (searchConfig.jina.configured) searchConfig.jina.preview else "not set"})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Button(
-                onClick = {
-                    onSaveSearchKeys(kExa, kTavily, kBrave, kSerper, kJina)
-                    kExa = ""; kTavily = ""; kBrave = ""; kSerper = ""; kJina = ""
-                },
+                onClick = { onSaveSearchKeys(kExa, kTavily, kBrave, kSerper, kJina); kExa = ""; kTavily = ""; kBrave = ""; kSerper = ""; kJina = "" },
                 modifier = Modifier.fillMaxWidth(),
                 shape = CircleShape
             ) { Text("Update search keys") }
@@ -780,7 +731,6 @@ private fun McpSettingsPage(
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         OutlinedButton(onClick = onReloadMcp, shape = CircleShape) { Text("Reload all MCP tools") }
     }
-
     ecosystem.mcpServers.forEach { srv ->
         ExpressiveCard {
             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -788,20 +738,15 @@ private fun McpSettingsPage(
                     Text("${srv.name} (${srv.transport})", style = MaterialTheme.typography.titleSmall)
                     Text(srv.target, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { onDeleteMcp(srv.name) }) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                }
+                IconButton(onClick = { onDeleteMcp(srv.name) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error) }
             }
         }
     }
-
     ExpressiveCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Add MCP server", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("stdio", "http").forEach { m ->
-                    FilterChip(selected = transport == m, onClick = { transport = m }, label = { Text(m.uppercase()) })
-                }
+                listOf("stdio", "http").forEach { m -> FilterChip(selected = transport == m, onClick = { transport = m }, label = { Text(m.uppercase()) }) }
             }
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             if (transport == "stdio") {
@@ -847,11 +792,7 @@ private fun TelegramSettingsPage(
             OutlinedTextField(value = tgToken, onValueChange = { tgToken = it }, label = { Text("Bot token (leave blank to keep)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = tgIds, onValueChange = { tgIds = it }, label = { Text("Allowed chat IDs (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = tgCwd, onValueChange = { tgCwd = it }, label = { Text("Default workspace path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(
-                onClick = { onSaveTelegram(tgEnabled, tgToken, tgIds, tgCwd); tgToken = "" },
-                modifier = Modifier.fillMaxWidth(),
-                shape = CircleShape
-            ) { Text("Save Telegram settings") }
+            Button(onClick = { onSaveTelegram(tgEnabled, tgToken, tgIds, tgCwd); tgToken = "" }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Save Telegram settings") }
         }
     }
 }
@@ -877,9 +818,7 @@ private fun AutomationsSettingsPage(
                     Text("${a.scheduleKind} ${a.scheduleValue} · runs ${a.runCount} · ${a.lastStatus}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
                 }
                 Switch(checked = a.enabled, onCheckedChange = { onToggleAutomation(a.id, it) })
-                IconButton(onClick = { onDeleteAutomation(a.id) }) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                }
+                IconButton(onClick = { onDeleteAutomation(a.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error) }
             }
         }
     }
