@@ -998,6 +998,21 @@ pub(super) async fn get_config_file(
     }))
 }
 
+pub(super) async fn delete_config_file(
+    State(state): State<AppState>,
+    Query(q): Query<ConfigFileQuery>,
+) -> impl IntoResponse {
+    let target = q.target.as_deref().unwrap_or("sevensinscode");
+    let (path, _) = resolve_config_target(&state, target).await;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Json(json!({ "ok": true, "path": path.to_string_lossy() })).into_response(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Json(json!({ "ok": true, "path": path.to_string_lossy() })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct SaveConfigFileBody {
     target: String,

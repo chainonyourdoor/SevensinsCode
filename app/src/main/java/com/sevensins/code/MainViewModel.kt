@@ -872,6 +872,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteConfigFile(target: String) {
+        viewModelScope.launch {
+            daemonClient.deleteConfigFile(target)
+                .onSuccess { path ->
+                    showToast("Deleted ${path.substringAfterLast('/')}")
+                    daemonClient.getConfigFile(target).onSuccess { _configFile.value = it }
+                }
+                .onFailure { showToast(it.message ?: "Delete failed") }
+        }
+    }
+
     fun refreshWorkspaceProjects() {
         viewModelScope.launch {
             daemonClient.listDir("/root/workspace", false).onSuccess { _workspaceProjects.value = it }

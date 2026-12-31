@@ -193,6 +193,7 @@ fun SettingsScreen(
     onOpenStats: () -> Unit,
     onLoadConfigFile: (String) -> Unit,
     onSaveConfigFile: (target: String, content: String) -> Unit,
+    onDeleteConfigFile: (String) -> Unit,
     onTestTts: (String) -> Unit,
     onExportBackupJson: () -> String,
     onImportBackupJson: (String) -> Unit,
@@ -600,7 +601,7 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.SEARCH -> SearchKeysSettingsPage(searchConfig, onSaveSearchKeys)
-                SettingsPage.CONFIG_EDITOR -> ConfigEditorSettingsPage(configFile, onLoadConfigFile, onSaveConfigFile)
+                SettingsPage.CONFIG_EDITOR -> ConfigEditorSettingsPage(configFile, onLoadConfigFile, onSaveConfigFile, onDeleteConfigFile)
                 SettingsPage.MCP -> McpSettingsPage(ecosystem, onUpsertMcp, onDeleteMcp, onReloadMcp)
                 SettingsPage.TELEGRAM -> TelegramSettingsPage(telegramConfig, onSaveTelegram)
                 SettingsPage.AUTOMATIONS -> AutomationsSettingsPage(automations, onCreateAutomation, onToggleAutomation, onDeleteAutomation)
@@ -1057,13 +1058,32 @@ private fun LinuxToolsSettingsPage(
 private fun ConfigEditorSettingsPage(
     configFile: ConfigFileData,
     onLoad: (String) -> Unit,
-    onSave: (target: String, content: String) -> Unit
+    onSave: (target: String, content: String) -> Unit,
+    onDelete: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    var confirmDelete by remember { mutableStateOf(false) }
     var activeTarget by remember { mutableStateOf("sevensinscode") }
     var draft by remember(configFile.target, configFile.content) { mutableStateOf(configFile.content) }
 
     LaunchedEffect(activeTarget) { onLoad(activeTarget) }
+
+    if (confirmDelete) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete file?") },
+            text = { Text(configFile.path.ifBlank { activeTarget }) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    onDelete(activeTarget)
+                    confirmDelete = false
+                }) { Text("Delete", color = scheme.error) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
@@ -1082,7 +1102,7 @@ private fun ConfigEditorSettingsPage(
     ExpressiveCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = configFile.path.ifBlank { activeTarget },
+                text = configFile.path.ifBlank { activeTarget } + if (configFile.exists) "" else "  (not created yet)",
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 11.sp,
                 color = scheme.onSurfaceVariant
@@ -1106,6 +1126,13 @@ private fun ConfigEditorSettingsPage(
                     modifier = Modifier.weight(1f),
                     shape = CircleShape
                 ) { Text("Save") }
+            }
+            if (configFile.exists) {
+                OutlinedButton(
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = CircleShape
+                ) { Text("Delete file", color = scheme.error) }
             }
         }
     }

@@ -113,7 +113,7 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/engine/env-tools/action", post(engine::run_env_tool_action))
         .route("/api/engine/env-tools/jobs", get(engine::get_env_tool_jobs))
         .route("/api/engine/improve-prompt", post(engine::improve_prompt_route))
-        .route("/api/engine/config-file", get(engine::get_config_file).put(engine::save_config_file))
+        .route("/api/engine/config-file", get(engine::get_config_file).put(engine::save_config_file).delete(engine::delete_config_file))
         .route("/api/engine/repo-map", get(engine::get_repo_map))
         .route("/api/engine/mcp/tools", get(engine::get_mcp_tools))
         .route("/api/engine/mcp/reload", post(engine::reload_mcp_tools))

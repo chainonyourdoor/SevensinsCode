@@ -600,6 +600,7 @@ private fun SevensinsCodeApp(
                         onOpenStats = { vm.navigateTo(AppScreen.STATS) },
                         onLoadConfigFile = vm::loadConfigFile,
                         onSaveConfigFile = vm::saveConfigFile,
+                        onDeleteConfigFile = vm::deleteConfigFile,
                         onTestTts = onSpeakText,
                         onExportBackupJson = vm::exportBackupJson,
                         onImportBackupJson = vm::importBackupJson,

@@ -401,6 +401,8 @@ impl NativeEngine {
         if !self.db.delete_session(id)? {
             return Err("Session not found".to_string());
         }
+        crate::agy::forget_mapped_agy_conv(&self.paths, id);
+        crate::infinite::forget_mapped_opencode_session(&self.paths, id);
         {
             let mut active = self.active_session_id.lock().await;
             if active.as_deref() == Some(id) {

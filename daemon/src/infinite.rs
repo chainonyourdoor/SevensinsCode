@@ -319,6 +319,20 @@ fn save_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str, oc_sid: &s
     }
 }
 
+pub fn forget_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str) {
+    let Some(mut map) = fs::read_to_string(infinite_sessions_file(paths))
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+    else {
+        return;
+    };
+    if map.remove(local_sid).is_some() {
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = atomic_write(&infinite_sessions_file(paths), json.as_bytes(), 0o600);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InfiniteTurnOutcome {
     pub text: String,

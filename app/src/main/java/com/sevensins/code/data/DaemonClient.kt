@@ -1287,6 +1287,9 @@ class DaemonClient(
             JSONObject().put("target", target).put("content", content)
         ).map { o -> o.optString("path", target) }
 
+    suspend fun deleteConfigFile(target: String): Result<String> =
+        apiRequest("DELETE", "/api/engine/config-file?target=${enc(target)}").map { o -> o.optString("path", target) }
+
     suspend fun execWorkspaceCommand(cwd: String?, command: String, timeoutSecs: Long = 180L): Result<WorkspaceExecResult> {
         val body = JSONObject().put("command", command).put("timeout_secs", timeoutSecs)
         if (!cwd.isNullOrBlank()) body.put("cwd", cwd)
