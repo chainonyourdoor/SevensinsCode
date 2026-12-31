@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha512};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
@@ -24,8 +25,24 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub const AGY_PROVIDER_ID: &str = "agy";
 pub const AGY_PROVIDER_NAME: &str = "Agy Account";
-const AGY_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/wallentx/antigravity-cli-termux/releases/latest";
+const AGY_MANIFEST_BASE_URL: &str =
+    "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+
+fn agy_manifest_url() -> String {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        _ => "arm64",
+    };
+    format!("{AGY_MANIFEST_BASE_URL}/linux_{arch}.json")
+}
+
+fn is_musl_without_glibc() -> bool {
+    let has_musl = Path::new("/lib/libc.musl-aarch64.so.1").exists()
+        || Path::new("/lib/libc.musl-x86_64.so.1").exists();
+    let has_glibc = Path::new("/lib/ld-linux-aarch64.so.1").exists()
+        || Path::new("/lib64/ld-linux-x86-64.so.2").exists();
+    has_musl && !has_glibc
+}
 
 const AGY_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
 const VAULT_ENTRY_LIMIT: usize = 4 * 1024 * 1024;
@@ -885,50 +902,45 @@ pub async fn detect_installed_version(paths: &DaemonPaths) -> Option<String> {
             }
         }
     }
-    fs::read_to_string(paths.data_dir.join("agy.version"))
-        .ok()
-        .and_then(|s| normalize_version_str(&s))
+    None
 }
 
-async fn fetch_latest_agy_release(http: &Client) -> Result<(String, String), String> {
+async fn fetch_latest_agy_release(http: &Client) -> Result<(String, String, Option<String>), String> {
+    let manifest_url = agy_manifest_url();
     let resp = http
-        .get(AGY_RELEASE_API_URL)
+        .get(&manifest_url)
         .header("User-Agent", "SevensinsCode")
-        .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .map_err(|e| format!("Failed checking GitHub release: {e}"))?;
+        .map_err(|e| format!("Failed checking Google Antigravity release manifest: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub release API returned HTTP {}", resp.status()));
+        return Err(format!(
+            "Release manifest API returned HTTP {}",
+            resp.status()
+        ));
     }
     let val: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
-    let tag = val
-        .get("tag_name")
+        .map_err(|e| format!("Invalid release manifest JSON: {e}"))?;
+    let version = val
+        .get("version")
         .and_then(Value::as_str)
         .and_then(normalize_version_str)
         .unwrap_or_default();
     let url = val
-        .get("assets")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter().find_map(|asset| {
-                let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
-                if name.ends_with(".tar.gz") {
-                    asset
-                        .get("browser_download_url")
-                        .and_then(Value::as_str)
-                        .map(|s| s.to_string())
-                } else {
-                    None
-                }
-            })
-        })
-        .ok_or_else(|| "No .tar.gz asset found in latest agy release".to_string())?;
-    Ok((tag, url))
+        .get("url")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Release manifest missing download url".to_string())?;
+    let sha512 = val
+        .get("sha512")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 128);
+    Ok((version, url, sha512))
 }
 
 fn update_agy_job(
@@ -982,7 +994,7 @@ fn extract_agy_binary_from_tgz(archive: &Path, dest: &Path) -> Result<bool, Stri
             .path()
             .map_err(|e| format!("Invalid tar entry path: {e}"))?;
         let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if fname == "agy.va39" || fname == "agy" {
+        if fname == "antigravity" || fname == "agy" {
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
@@ -1007,6 +1019,12 @@ pub async fn install_or_update_binary(
     jobs: &Arc<StdMutex<HashMap<String, ToolJobState>>>,
     action: &str,
 ) -> Result<String, String> {
+    if is_musl_without_glibc() {
+        return Err(
+            "Official Linux agy binary requires glibc (Ubuntu/Debian/Arch/Fedora). Alpine/musl containers are not supported."
+                .to_string(),
+        );
+    }
     let _ = paths.ensure_dirs();
     let _ = fs::create_dir_all(&paths.bin_dir);
     let tmp_dir = paths.data_dir.join("tmp");
@@ -1016,12 +1034,12 @@ pub async fn install_or_update_binary(
         jobs,
         action,
         "running",
-        "Checking latest agy binary release...",
+        "Checking official Google Linux release...",
         0.06,
-        Some("Fetching latest release metadata from GitHub..."),
+        Some("Fetching official Linux manifest from Google..."),
         None,
     );
-    let (tag, url) = fetch_latest_agy_release(http).await?;
+    let (tag, url, expected_sha512) = fetch_latest_agy_release(http).await?;
     let label_tag = if tag.is_empty() {
         "latest".to_string()
     } else {
@@ -1031,9 +1049,9 @@ pub async fn install_or_update_binary(
         jobs,
         action,
         "running",
-        &format!("Downloading agy binary ({label_tag})..."),
+        &format!("Downloading Linux agy binary ({label_tag})..."),
         0.12,
-        Some(&format!("Downloading {url}")),
+        Some(&format!("Downloading official Linux build ({label_tag})...")),
         None,
     );
 
@@ -1047,16 +1065,18 @@ pub async fn install_or_update_binary(
         return Err(format!("Download failed with HTTP {}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
-    let archive_path = tmp_dir.join("agy-binary.tar.gz");
+    let archive_path = tmp_dir.join("agy-linux.tar.gz");
     let mut file = tokio::fs::File::create(&archive_path)
         .await
         .map_err(|e| format!("Failed creating temp archive: {e}"))?;
     let mut stream = resp.bytes_stream();
+    let mut hasher = Sha512::new();
     let mut downloaded: u64 = 0;
     let mut last_logged_mb: u64 = 0;
 
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| format!("Download interrupted: {e}"))?;
+        hasher.update(&chunk);
         file.write_all(&chunk)
             .await
             .map_err(|e| format!("Disk write error: {e}"))?;
@@ -1084,13 +1104,25 @@ pub async fn install_or_update_binary(
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
 
+    if let Some(expected) = expected_sha512 {
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if actual != expected {
+            let _ = fs::remove_file(&archive_path);
+            return Err("SHA-512 checksum mismatch on downloaded agy archive".to_string());
+        }
+    }
+
     update_agy_job(
         jobs,
         action,
         "running",
-        "Extracting agy binary...",
+        "Extracting Linux agy binary...",
         0.82,
-        Some("Extracting standalone agy binary into /usr/local/bin/agy..."),
+        Some("Checksum verified. Extracting standalone binary into /usr/local/bin/agy..."),
         None,
     );
 
@@ -1104,7 +1136,7 @@ pub async fn install_or_update_binary(
     .map_err(|e| format!("Extraction task failed: {e}"))??;
     let _ = fs::remove_file(&archive_path);
     if !extracted {
-        return Err("agy binary not found inside release archive".to_string());
+        return Err("antigravity binary not found inside official release archive".to_string());
     }
 
     update_agy_job(
@@ -1113,21 +1145,23 @@ pub async fn install_or_update_binary(
         "running",
         "Verifying agy binary...",
         0.92,
-        Some("Verifying installed binary & refreshing models..."),
+        Some("Running agy --version to verify native Linux execution..."),
         None,
     );
 
     let detected = detect_installed_version(paths).await;
-    let final_ver = detected.clone().or_else(|| {
-        if tag.is_empty() {
-            None
-        } else {
-            Some(tag.clone())
-        }
-    });
-    if let Some(ref v) = final_ver {
-        let _ = atomic_write(&paths.data_dir.join("agy.version"), v.as_bytes(), 0o644);
-    }
+    let Some(final_ver) = detected else {
+        let _ = fs::remove_file(&dest);
+        return Err(
+            "Installed agy binary failed to execute (requires glibc-based ARM64/x86_64 Linux)"
+                .to_string(),
+        );
+    };
+    let _ = atomic_write(
+        &paths.data_dir.join("agy.version"),
+        final_ver.as_bytes(),
+        0o644,
+    );
     let mut state = load_agy_state(paths);
     if !tag.is_empty() {
         state.cached_latest_version = Some(tag.clone());
@@ -1139,10 +1173,7 @@ pub async fn install_or_update_binary(
         let _ = fetch_and_cache_agy_models(paths).await;
     }
 
-    let ver_label = final_ver
-        .as_deref()
-        .map(|v| format!("v{v}"))
-        .unwrap_or_else(|| "ready".to_string());
+    let ver_label = format!("v{final_ver}");
     let done_phase = if action == "update" {
         format!("Updated to {ver_label}")
     } else {
@@ -1224,7 +1255,7 @@ pub async fn build_overview(
     }
     let mut state = load_agy_state(paths);
     if check_updates {
-        if let Ok((latest_tag, _)) = fetch_latest_agy_release(http).await {
+        if let Ok((latest_tag, _, _)) = fetch_latest_agy_release(http).await {
             if !latest_tag.is_empty() {
                 state.cached_latest_version = Some(latest_tag);
                 save_agy_state(paths, &state);
@@ -1232,8 +1263,10 @@ pub async fn build_overview(
         }
     }
     let latest_version = state.cached_latest_version.clone();
-    let update_available = installed
-        && is_update_available(installed_version.as_deref(), latest_version.as_deref());
+    let binary_runnable = installed && installed_version.is_some();
+    let update_available = (installed && !binary_runnable)
+        || (binary_runnable
+            && is_update_available(installed_version.as_deref(), latest_version.as_deref()));
     let accounts = list_signed_in_accounts(paths);
     let models = if installed && !accounts.is_empty() {
         if state.cached_models.is_empty() {
@@ -1918,7 +1951,7 @@ claude-opus-5-5-high          Claude Opus 5.5 (High)
             h2.set_size(bin.len() as u64);
             h2.set_mode(0o755);
             h2.set_cksum();
-            builder.append_data(&mut h2, "bin/agy.va39", &bin[..]).unwrap();
+            builder.append_data(&mut h2, "antigravity", &bin[..]).unwrap();
             builder.finish().unwrap();
         }
 
