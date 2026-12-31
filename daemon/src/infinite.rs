@@ -164,6 +164,498 @@ pub fn is_update_available(installed: Option<&str>, latest: Option<&str>) -> boo
     false
 }
 
+pub fn opencode_config_dir(paths: &DaemonPaths) -> PathBuf {
+    paths.home_dir.join(".config/opencode")
+}
+
+pub fn find_opencode_binary(paths: &DaemonPaths) -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from("/usr/local/bin/opencode"),
+        paths.home_dir.join(".opencode/bin/opencode"),
+        paths.home_dir.join(".local/bin/opencode"),
+        PathBuf::from("/usr/bin/opencode"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn register_opencode_plugin(paths: &DaemonPaths) {
+    let cfg_dir = opencode_config_dir(paths);
+    let _ = fs::create_dir_all(&cfg_dir);
+    let cfg_path = cfg_dir.join("opencode.json");
+    let mut root: Value = fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|v: &Value| v.is_object())
+        .unwrap_or_else(|| json!({ "$schema": "https://opencode.ai/config.json" }));
+
+    let target = paths
+        .opencode_infinite_plugin_dir()
+        .to_string_lossy()
+        .trim_end_matches('/')
+        .to_string();
+
+    if let Some(obj) = root.as_object_mut() {
+        let mut kept: Vec<Value> = Vec::new();
+        for key in ["plugins", "plugin"] {
+            if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+                for item in arr {
+                    let s = item.as_str().unwrap_or("");
+                    if !s.to_ascii_lowercase().contains("opencode-infinite-plugin")
+                        && !kept.contains(item)
+                    {
+                        kept.push(item.clone());
+                    }
+                }
+            }
+        }
+        obj.remove("plugin");
+        kept.push(Value::String(target));
+        obj.insert("plugins".to_string(), Value::Array(kept));
+    }
+    if let Ok(formatted) = serde_json::to_string_pretty(&root) {
+        let _ = atomic_write(&cfg_path, formatted.as_bytes(), 0o600);
+    }
+}
+
+async fn ensure_opencode_binary(
+    paths: &DaemonPaths,
+    jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    action: &str,
+) -> Result<PathBuf, String> {
+    if let Some(bin) = find_opencode_binary(paths) {
+        return Ok(bin);
+    }
+    update_job(
+        jobs,
+        action,
+        "running",
+        "Installing OpenCode runtime...",
+        0.82,
+        Some("Installing OpenCode binary (required for free models)..."),
+        None,
+    );
+    let out = Command::new("sh")
+        .args(["-c", "curl -fsSL https://opencode.ai/v2/install | sh"])
+        .env("HOME", &paths.home_dir)
+        .output()
+        .await
+        .map_err(|e| format!("Failed installing opencode runtime: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("OpenCode runtime install failed: {}", err.chars().take(240).collect::<String>()));
+    }
+    find_opencode_binary(paths)
+        .ok_or_else(|| "OpenCode runtime installed but binary not found in PATH".to_string())
+}
+
+/// Ensures infinite-sidecar is running, auto-rotate options are ON, and mode is AUTO (WARP/Tor/Proxy).
+pub async fn ensure_auto_ready(paths: &DaemonPaths, http: &Client) -> Result<Value, String> {
+    let status = ensure_sidecar_running(paths, http).await?;
+    let opts = status.get("options");
+    let auto_on = opts.and_then(|o| o.get("auto")).and_then(Value::as_bool).unwrap_or(false);
+    let rotate_forever = opts
+        .and_then(|o| o.get("rotateForever"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !auto_on || !rotate_forever {
+        let _ = sidecar_request(
+            paths,
+            http,
+            Method::POST,
+            "/options",
+            Some(json!({
+                "auto": true,
+                "rotateForever": true,
+                "autoResumeGoal": true
+            })),
+            15,
+        )
+        .await;
+    }
+
+    let mode = status
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let active = status
+        .get("active")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if mode.is_empty() || mode == "NONE" || active.is_empty() {
+        let _ = sidecar_request(
+            paths,
+            http,
+            Method::POST,
+            "/mode",
+            Some(json!({ "mode": "AUTO" })),
+            60,
+        )
+        .await;
+    }
+    Ok(sidecar_status_if_alive(paths, http).await.unwrap_or(status))
+}
+
+fn infinite_sessions_file(paths: &DaemonPaths) -> PathBuf {
+    paths.data_dir.join("infinite_sessions.json")
+}
+
+fn load_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str) -> Option<String> {
+    let raw = fs::read_to_string(infinite_sessions_file(paths)).ok()?;
+    let map: HashMap<String, String> = serde_json::from_str(&raw).ok()?;
+    map.get(local_sid).cloned().filter(|s| !s.trim().is_empty())
+}
+
+fn save_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str, oc_sid: &str) {
+    let _ = paths.ensure_dirs();
+    let mut map: HashMap<String, String> = fs::read_to_string(infinite_sessions_file(paths))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    map.insert(local_sid.to_string(), oc_sid.to_string());
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = atomic_write(&infinite_sessions_file(paths), json.as_bytes(), 0o600);
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InfiniteTurnOutcome {
+    pub text: String,
+    pub thought: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub duration_ms: u64,
+    pub first_token_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum InfiniteStreamChunk {
+    Thought(String),
+    Text(String),
+    Tool {
+        id: String,
+        name: String,
+        title: String,
+        status: String,
+        raw_input: String,
+        raw_output: String,
+    },
+}
+
+/// Runs a turn on OpenCode Infinite's free models via the local OpenCode client routed
+/// through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming and
+/// automatic exit-IP rotation on free-limit errors.
+pub async fn run_infinite_turn<F>(
+    paths: &DaemonPaths,
+    http: &Client,
+    local_session_id: &str,
+    cwd: &Path,
+    model_id: &str,
+    thinking_level: &str,
+    prompt_text: &str,
+    attachment_paths: &[String],
+    auto_approve: bool,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    mut on_chunk: F,
+) -> Result<InfiniteTurnOutcome, String>
+where
+    F: FnMut(InfiniteStreamChunk) + Send,
+{
+    let bin = find_opencode_binary(paths).ok_or_else(|| {
+        "OpenCode runtime not found. Re-install OpenCode Infinite in Settings -> Models & Providers."
+            .to_string()
+    })?;
+    register_opencode_plugin(paths);
+    let _ = ensure_auto_ready(paths, http).await;
+
+    let clean_model = model_id
+        .trim()
+        .strip_prefix("opencode-infinite/")
+        .or_else(|| model_id.trim().strip_prefix("opencode/"))
+        .unwrap_or(model_id.trim());
+    let model_arg = format!("opencode/{clean_model}");
+    let _ = thinking_level; // thinking flag enabled below
+
+    let gate = gate_proxy_url();
+    let max_attempts = 4usize;
+    let mut last_err = String::new();
+
+    for attempt in 0..max_attempts {
+        if *cancel_rx.borrow() {
+            return Err("Cancelled".to_string());
+        }
+        let started = std::time::Instant::now();
+        let mut first_token_ms: Option<u64> = None;
+        let mut outcome = InfiniteTurnOutcome::default();
+        let mut emitted_text = false;
+        let mut hit_free_limit = false;
+
+        let mut cmd = Command::new(&bin);
+        cmd.arg("run")
+            .arg("--format")
+            .arg("json")
+            .arg("--thinking")
+            .arg("-m")
+            .arg(&model_arg);
+
+        if auto_approve {
+            cmd.arg("--auto");
+        }
+        if let Some(oc_sid) = load_mapped_opencode_session(paths, local_session_id) {
+            cmd.arg("-s").arg(oc_sid);
+        }
+        for att in attachment_paths {
+            if Path::new(att).is_file() {
+                cmd.arg("-f").arg(att);
+            }
+        }
+        cmd.arg("--").arg(prompt_text);
+
+        if cwd.is_dir() {
+            cmd.current_dir(cwd);
+        }
+        cmd.env("HOME", &paths.home_dir)
+            .env("HTTP_PROXY", &gate)
+            .env("HTTPS_PROXY", &gate)
+            .env("ALL_PROXY", &gate)
+            .env("http_proxy", &gate)
+            .env("https_proxy", &gate)
+            .env("all_proxy", &gate)
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed launching OpenCode Infinite runtime: {e}"))?;
+
+        let stdout = child.stdout.take().ok_or("Missing stdout pipe")?;
+        let stderr = child.stderr.take();
+        let stderr_task = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = String::new();
+            if let Some(mut err_pipe) = stderr {
+                let _ = err_pipe.read_to_string(&mut buf).await;
+            }
+            buf
+        });
+
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(stdout).lines();
+
+        loop {
+            let next_line = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        let _ = child.kill().await;
+                        return Err("Cancelled".to_string());
+                    }
+                    continue;
+                }
+                line = lines.next_line() => line,
+            };
+
+            match next_line {
+                Ok(Some(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                        if trimmed.to_ascii_lowercase().contains("freeusagelimit")
+                            || trimmed.to_ascii_lowercase().contains("free usage limit")
+                        {
+                            hit_free_limit = true;
+                        }
+                        continue;
+                    };
+
+                    if let Some(oc_sid) = val.get("sessionID").and_then(Value::as_str) {
+                        if oc_sid.starts_with("ses_") {
+                            save_mapped_opencode_session(paths, local_session_id, oc_sid);
+                        }
+                    }
+
+                    let evt_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+                    match evt_type {
+                        "reasoning" => {
+                            if let Some(t) = val
+                                .get("part")
+                                .and_then(|p| p.get("text"))
+                                .and_then(Value::as_str)
+                            {
+                                if !t.is_empty() {
+                                    if first_token_ms.is_none() {
+                                        first_token_ms = Some(started.elapsed().as_millis() as u64);
+                                    }
+                                    if !outcome.thought.is_empty() {
+                                        outcome.thought.push_str("\n\n");
+                                        on_chunk(InfiniteStreamChunk::Thought("\n\n".to_string()));
+                                    }
+                                    outcome.thought.push_str(t);
+                                    on_chunk(InfiniteStreamChunk::Thought(t.to_string()));
+                                }
+                            }
+                        }
+                        "text" => {
+                            if let Some(t) = val
+                                .get("part")
+                                .and_then(|p| p.get("text"))
+                                .and_then(Value::as_str)
+                            {
+                                if !t.is_empty() {
+                                    if first_token_ms.is_none() {
+                                        first_token_ms = Some(started.elapsed().as_millis() as u64);
+                                    }
+                                    emitted_text = true;
+                                    if !outcome.text.is_empty() {
+                                        outcome.text.push('\n');
+                                        on_chunk(InfiniteStreamChunk::Text("\n".to_string()));
+                                    }
+                                    outcome.text.push_str(t);
+                                    on_chunk(InfiniteStreamChunk::Text(t.to_string()));
+                                }
+                            }
+                        }
+                        "tool_use" => {
+                            if let Some(part) = val.get("part") {
+                                let id = part
+                                    .get("id")
+                                    .or_else(|| part.get("partID"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let tool_name = part
+                                    .get("tool")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let state = part.get("state");
+                                let status = state
+                                    .and_then(|s| s.get("status"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("completed")
+                                    .to_string();
+                                let title = state
+                                    .and_then(|s| s.get("title"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(&tool_name)
+                                    .to_string();
+                                let raw_in = state
+                                    .and_then(|s| s.get("input"))
+                                    .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+                                    .unwrap_or_default();
+                                let raw_out = state
+                                    .and_then(|s| s.get("output"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                on_chunk(InfiniteStreamChunk::Tool {
+                                    id,
+                                    name: tool_name,
+                                    title,
+                                    status,
+                                    raw_input: raw_in,
+                                    raw_output: raw_out,
+                                });
+                            }
+                        }
+                        "step_finish" => {
+                            if let Some(toks) = val.get("part").and_then(|p| p.get("tokens")) {
+                                outcome.input_tokens = outcome
+                                    .input_tokens
+                                    .saturating_add(toks.get("input").and_then(Value::as_u64).unwrap_or(0));
+                                outcome.output_tokens = outcome
+                                    .output_tokens
+                                    .saturating_add(toks.get("output").and_then(Value::as_u64).unwrap_or(0));
+                                outcome.cache_read_tokens = outcome.cache_read_tokens.saturating_add(
+                                    toks.get("cache")
+                                        .and_then(|c| c.get("read"))
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0),
+                                );
+                            }
+                        }
+                        "error" => {
+                            let msg = val
+                                .get("error")
+                                .and_then(|e| e.get("message").or(Some(e)))
+                                .and_then(Value::as_str)
+                                .or_else(|| val.get("message").and_then(Value::as_str))
+                                .unwrap_or("OpenCode Infinite error");
+                            let low = msg.to_ascii_lowercase();
+                            if low.contains("free usage limit")
+                                || low.contains("free-limit")
+                                || low.contains("rate limit")
+                                || low.contains("429")
+                            {
+                                hit_free_limit = true;
+                            }
+                            last_err = msg.to_string();
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    last_err = format!("Stream read error: {e}");
+                    break;
+                }
+            }
+        }
+
+        let status = child.wait().await.ok();
+        let stderr_text = stderr_task.await.unwrap_or_default();
+        if stderr_text.to_ascii_lowercase().contains("free usage limit")
+            || stderr_text.to_ascii_lowercase().contains("freeusagelimit")
+            || stderr_text.to_ascii_lowercase().contains("free-limit")
+        {
+            hit_free_limit = true;
+        }
+
+        let ok_exit = status.is_some_and(|s| s.success());
+        if (ok_exit || emitted_text) && !hit_free_limit {
+            outcome.duration_ms = started.elapsed().as_millis() as u64;
+            outcome.first_token_ms = first_token_ms.unwrap_or(outcome.duration_ms);
+            return Ok(outcome);
+        }
+
+        if hit_free_limit && !emitted_text && attempt + 1 < max_attempts {
+            let _ = sidecar_request(
+                paths,
+                http,
+                Method::POST,
+                "/new-ip",
+                Some(json!({})),
+                60,
+            )
+            .await;
+            continue;
+        }
+
+        if last_err.is_empty() {
+            let clean_err = stderr_text.trim();
+            last_err = if clean_err.is_empty() {
+                "OpenCode Infinite request failed (no output)".to_string()
+            } else {
+                clean_err.chars().take(360).collect()
+            };
+        }
+        return Err(last_err);
+    }
+
+    Err(if last_err.is_empty() {
+        "OpenCode Infinite failed after rotating exit IPs".to_string()
+    } else {
+        last_err
+    })
+}
+
 pub fn build_virtual_provider(paths: &DaemonPaths) -> Option<CustomProvider> {
     if !is_installed(paths) {
         return None;
@@ -1016,13 +1508,16 @@ pub async fn install_or_update(
     stage_tor(paths, jobs, action).await;
     let _ = fs::remove_dir_all(&tmp_dir);
 
+    let _ = ensure_opencode_binary(paths, jobs, action).await;
+    register_opencode_plugin(paths);
+
     update_job(jobs, action, "running", "Fetching OpenCode free models...", 0.86, Some("Querying OpenCode Zen free model catalog..."), None);
     let models = fetch_and_cache_free_models(paths, http).await;
 
-    update_job(jobs, action, "running", "Starting infinite-sidecar...", 0.93, Some(&format!("Starting sidecar ({} models ready)...", models.len())), None);
-    let _ = ensure_sidecar_running(paths, http).await;
+    update_job(jobs, action, "running", "Starting infinite-sidecar (AUTO mode)...", 0.93, Some(&format!("Starting sidecar in AUTO mode ({} models ready)...", models.len())), None);
+    let _ = ensure_auto_ready(paths, http).await;
 
-    update_job(jobs, action, "done", &format!("OpenCode Infinite v{version} ready"), 1.0, Some(&format!("Installed v{version} successfully")), None);
+    update_job(jobs, action, "done", &format!("OpenCode Infinite v{version} ready"), 1.0, Some(&format!("Installed v{version} (AUTO mode ready)")), None);
     Ok(version)
 }
 

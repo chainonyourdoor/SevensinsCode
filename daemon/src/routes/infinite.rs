@@ -100,17 +100,8 @@ pub(super) async fn run_infinite_action(
 }
 
 pub(super) async fn start_infinite_sidecar(State(state): State<AppState>) -> impl IntoResponse {
-    match infinite::ensure_sidecar_running(&state.paths, &state.http).await {
+    match infinite::ensure_auto_ready(&state.paths, &state.http).await {
         Ok(_) => {
-            let _ = infinite::sidecar_request(
-                &state.paths,
-                &state.http,
-                Method::POST,
-                "/prepare",
-                Some(json!({})),
-                20,
-            )
-            .await;
             let overview =
                 infinite::build_overview(&state.paths, &state.http, false, &state.tool_jobs).await;
             state.engine.broadcast_state().await;

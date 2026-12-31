@@ -1177,6 +1177,66 @@ internal fun OpenCodeInfiniteSetupPage(
     }
 
     val st = state.status
+    val isAutoActive = state.sidecarRunning &&
+        st?.mode?.equals("AUTO", ignoreCase = true) == true &&
+        st.options.auto
+
+    // 1-Tap Auto Mode Status Banner (makes AUTO setup crystal clear & effortless)
+    ExpressiveCard(
+        color = if (isAutoActive) statusColors.success.copy(alpha = 0.14f) else scheme.secondaryContainer
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = if (isAutoActive) Icons.Rounded.CheckCircle else Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = if (isAutoActive) statusColors.success else scheme.onSecondaryContainer,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (isAutoActive) "Auto Mode Active" else "Enable 1-Tap Auto Mode",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isAutoActive) statusColors.success else scheme.onSecondaryContainer
+                )
+                Text(
+                    text = if (isAutoActive) {
+                        val route = st?.active?.ifBlank { st.mode } ?: "WARP"
+                        val ip = st?.ip?.ifBlank { "ready" } ?: "ready"
+                        "Auto-rotate ON · $route · $ip — ready to chat"
+                    } else {
+                        "Starts sidecar, enables AUTO route (WARP/Tor) & auto-rotate on limit"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isAutoActive) scheme.onSurfaceVariant else scheme.onSecondaryContainer.copy(alpha = 0.85f)
+                )
+            }
+            if (!isAutoActive) {
+                Button(
+                    onClick = {
+                        onSaveOptions(
+                            liveOpts.copy(
+                                auto = true,
+                                rotateForever = true,
+                                autoResumeGoal = true
+                            )
+                        )
+                        onSetMode("AUTO")
+                    },
+                    enabled = !isBusy,
+                    shapes = ButtonDefaults.shapes()
+                ) {
+                    Text("Auto")
+                }
+            }
+        }
+    }
 
     // Live Hero Status Card
     ExpressiveCard(color = if (state.sidecarRunning) scheme.primaryContainer.copy(alpha = 0.72f) else scheme.surfaceContainer) {

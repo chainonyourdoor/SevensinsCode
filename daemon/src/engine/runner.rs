@@ -164,6 +164,169 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     }
     let _ = params.db.upsert_message(&sid, assistant_seq, &assistant_msg);
 
+    // Route OpenCode Infinite free models through the local OpenCode + infinite-sidecar gate
+    if effective_model_ref.starts_with(&format!("{}/", crate::infinite::INFINITE_PROVIDER_ID)) {
+        let att_paths: Vec<String> = initial_ui_msgs
+            .iter()
+            .rev()
+            .find(|m| m.role == "USER")
+            .map(|m| m.attachments.iter().map(|a| a.path.clone()).collect())
+            .unwrap_or_default();
+        let is_auto = *params.auto_approve.lock().unwrap()
+            || matches!(perm_mode, PermissionMode::FullAuto | PermissionMode::FullAccess);
+        let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
+        let events_c = params.events.clone();
+        let run_c = Arc::clone(&params.run);
+        let aid_c = assistant_id.clone();
+
+        let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<crate::infinite::InfiniteStreamChunk>();
+        let forwarder = tokio::spawn(async move {
+            while let Some(ch) = chunk_rx.recv().await {
+                match ch {
+                    crate::infinite::InfiniteStreamChunk::Thought(t) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.thought.push_str(&t);
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "agent_thought_chunk",
+                                    "content": { "type": "text", "text": t }
+                                }
+                            }));
+                        }
+                    }
+                    crate::infinite::InfiniteStreamChunk::Text(t) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.text.push_str(&t);
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": t }
+                                }
+                            }));
+                        }
+                    }
+                    crate::infinite::InfiniteStreamChunk::Tool {
+                        id,
+                        name,
+                        title,
+                        status,
+                        raw_input,
+                        raw_output,
+                    } => {
+                        let tc = ToolCallState {
+                            tool_call_id: id.clone(),
+                            name: name.clone(),
+                            title: title.clone(),
+                            status: status.clone(),
+                            kind: "tool".to_string(),
+                            raw_input: raw_input.clone(),
+                            raw_output: raw_output.clone(),
+                        };
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                if let Some(slot) = m.tools.iter_mut().find(|x| x.tool_call_id == id) {
+                                    *slot = tc;
+                                } else {
+                                    m.tools.push(tc);
+                                }
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": id,
+                                    "name": name,
+                                    "title": title,
+                                    "status": status,
+                                    "kind": "tool",
+                                    "rawInput": raw_input,
+                                    "rawOutput": raw_output
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
+        });
+
+        let inf_res = crate::infinite::run_infinite_turn(
+            &params.paths,
+            &params.http,
+            &sid,
+            &cwd_path,
+            &effective_model_ref,
+            thinking.as_str(),
+            &latest_user_text,
+            &att_paths,
+            is_auto,
+            params.cancel_rx.clone(),
+            move |ch| {
+                let _ = chunk_tx.send(ch);
+            },
+        )
+        .await;
+        let _ = forwarder.await;
+
+        let turn_error = match inf_res {
+            Ok(out) => {
+                session.total_input_tokens = session.total_input_tokens.saturating_add(out.input_tokens);
+                session.total_output_tokens = session.total_output_tokens.saturating_add(out.output_tokens);
+                session.total_cache_read = session.total_cache_read.saturating_add(out.cache_read_tokens);
+                session.context_used = out.input_tokens.saturating_add(out.cache_read_tokens);
+                let _ = params.db.record_usage(&UsageEntry {
+                    session_id: sid.clone(),
+                    provider_id: crate::infinite::INFINITE_PROVIDER_ID.to_string(),
+                    model_id: effective_model_ref
+                        .strip_prefix(&format!("{}/", crate::infinite::INFINITE_PROVIDER_ID))
+                        .unwrap_or(&effective_model_ref)
+                        .to_string(),
+                    input_tokens: out.input_tokens,
+                    output_tokens: out.output_tokens,
+                    cache_read_tokens: out.cache_read_tokens,
+                    duration_ms: out.duration_ms,
+                    first_token_ms: out.first_token_ms,
+                    status: "ok".to_string(),
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                });
+                None
+            }
+            Err(e) => Some(e),
+        };
+
+        {
+            let mut live = params.run.live_messages.lock().await;
+            if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+                m.streaming = false;
+                if let Some(ref err) = turn_error {
+                    m.error = Some(err.clone());
+                }
+            }
+        }
+        persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
+        session.updated_at = chrono::Utc::now().timestamp_millis();
+        let _ = params.db.update_session(&session);
+
+        return match turn_error {
+            Some(err) => Err(err),
+            None => Ok(session),
+        };
+    }
+
     let mut turn_error: Option<String> = None;
     let mut stop_hook_nudged = false;
 
