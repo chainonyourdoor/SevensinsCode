@@ -122,6 +122,9 @@ import com.sevensins.code.ui.theme.ExpressiveNavRow
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.ExpressiveSwitchRow
+import com.sevensins.code.ui.theme.FormFieldTitle
+import com.sevensins.code.ui.theme.FormSegmentBar
+import com.sevensins.code.ui.theme.FormTextField
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
@@ -739,16 +742,16 @@ internal fun CustomProviderEditorPage(
         // 1) Profile Name
         ExpressiveSegment(0, 5) {
             Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditorFieldTitle("Profile Name")
-                EditorTextField(value = name, placeholder = "My Provider", onValueChange = { name = it })
+                FormFieldTitle("Profile Name")
+                FormTextField(value = name, placeholder = "My Provider", onValueChange = { name = it })
             }
         }
 
         // 2) API Protocol
         ExpressiveSegment(1, 5) {
             Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditorFieldTitle("API Protocol")
-                ProtocolSegmentBar(
+                FormFieldTitle("API Protocol")
+                FormSegmentBar(
                     options = listOf(
                         ProviderApiMode.OPENAI_COMPATIBLE to "OpenAI",
                         ProviderApiMode.ANTHROPIC_COMPATIBLE to "Anthropic",
@@ -763,7 +766,7 @@ internal fun CustomProviderEditorPage(
                     }
                 )
                 if (family == ProviderApiMode.OPENAI_COMPATIBLE) {
-                    ProtocolSegmentBar(
+                    FormSegmentBar(
                         options = listOf(
                             ProviderApiMode.OPENAI_COMPATIBLE to "Chat Completions",
                             ProviderApiMode.OPENAI_RESPONSES to "Responses"
@@ -781,8 +784,8 @@ internal fun CustomProviderEditorPage(
         // 3) Base URL
         ExpressiveSegment(2, 5) {
             Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditorFieldTitle("Base URL")
-                EditorTextField(
+                FormFieldTitle("Base URL")
+                FormTextField(
                     value = url,
                     placeholder = "https://api.example.com/v1",
                     mono = true,
@@ -808,7 +811,7 @@ internal fun CustomProviderEditorPage(
         // 4) API Key
         ExpressiveSegment(3, 5) {
             Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditorFieldTitle("API Key") {
+                FormFieldTitle("API Key") {
                     IconButton(onClick = { reveal = !reveal }, modifier = Modifier.size(34.dp)) {
                         Icon(
                             imageVector = if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -838,7 +841,7 @@ internal fun CustomProviderEditorPage(
                 } else {
                     "sk-… / AIza…"
                 }
-                EditorTextField(
+                FormTextField(
                     value = key,
                     placeholder = hint,
                     mono = true,
@@ -849,7 +852,7 @@ internal fun CustomProviderEditorPage(
                 if (needsKey) {
                     Text("Enter a key for the new URL.", style = MaterialTheme.typography.bodySmall, color = statusColors.warning)
                 }
-                EditorTextField(
+                FormTextField(
                     value = extraKeys,
                     placeholder = "Extra rotation keys (optional, one per line)",
                     mono = true,
@@ -862,7 +865,7 @@ internal fun CustomProviderEditorPage(
         // 5) Model ID + Fetch Models
         ExpressiveSegment(4, 5) {
             Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditorFieldTitle("Model ID") {
+                FormFieldTitle("Model ID") {
                     SmallActionPill(
                         icon = Icons.Rounded.CloudDownload,
                         label = if (fetching) "Fetching…" else "Fetch Models",
@@ -890,7 +893,7 @@ internal fun CustomProviderEditorPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
-                        EditorTextField(
+                        FormTextField(
                             value = modelInput,
                             placeholder = defaultModel.ifBlank { "Enter a model ID" },
                             mono = true,
@@ -958,7 +961,7 @@ internal fun CustomProviderEditorPage(
                 }
 
                 if (catalog.isNotEmpty()) {
-                    EditorFieldTitle("Tap a model to set default") {
+                    FormFieldTitle("Tap a model to set default") {
                         SmallActionPill(
                             icon = Icons.Rounded.Tune,
                             label = "${models.size}/${catalog.size}",
@@ -1022,8 +1025,8 @@ internal fun CustomProviderEditorPage(
                                 headers = headers.toMutableList().apply { removeAt(idx) }
                             }
                         }
-                        EditorTextField(value = row.name, placeholder = "X-Title", mono = true) { updateRow(row.copy(name = it)) }
-                        EditorTextField(value = row.value, placeholder = "SevensinsCode", mono = true) { updateRow(row.copy(value = it)) }
+                        FormTextField(value = row.name, placeholder = "X-Title", mono = true) { updateRow(row.copy(name = it)) }
+                        FormTextField(value = row.value, placeholder = "SevensinsCode", mono = true) { updateRow(row.copy(value = it)) }
                     }
                 }
                 if (headers.size < 20) {
@@ -1647,93 +1650,6 @@ internal fun OpenCodeInfiniteSetupPage(
 }
 
 // ─── Shared Helpers ──────────────────────────────────────────────────────────
-
-@Composable
-private fun EditorFieldTitle(text: String, actions: @Composable () -> Unit = {}) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
-        )
-        actions()
-    }
-}
-
-@Composable
-private fun EditorTextField(
-    value: String,
-    placeholder: String,
-    mono: Boolean = false,
-    password: Boolean = false,
-    reveal: Boolean = false,
-    singleLine: Boolean = true,
-    onValueChange: (String) -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        singleLine = singleLine,
-        textStyle = if (mono) {
-            MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp)
-        } else {
-            MaterialTheme.typography.bodyMedium
-        },
-        visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
-        shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            unfocusedContainerColor = scheme.surfaceContainerHigh,
-            focusedContainerColor = scheme.surfaceContainerHigh,
-            unfocusedBorderColor = Color.Transparent
-        ),
-        modifier = Modifier.fillMaxWidth()
-    )
-}
-
-@Composable
-private fun <T> ProtocolSegmentBar(
-    options: List<Pair<T, String>>,
-    selected: T,
-    onSelect: (T) -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(scheme.surfaceContainerHigh)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        options.forEach { (value, label) ->
-            val isSel = value == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(if (isSel) scheme.primaryContainer else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelect(value) }
-                    .padding(vertical = 8.dp, horizontal = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isSel) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun SmallActionPill(
