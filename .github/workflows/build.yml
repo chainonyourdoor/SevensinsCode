@@ -7,6 +7,18 @@ on:
         description: "Run Rust unit tests before building"
         type: boolean
         default: true
+      delivery_target:
+        description: "Send APK To (Telegram)"
+        type: choice
+        default: "Private"
+        options:
+          - "Private"
+          - "Community"
+          - "Skip"
+      thread_id:
+        description: "Optional Telegram Topic/Thread ID (Community)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -118,3 +130,36 @@ jobs:
           name: ${{ env.APK_NAME }}
           path: ${{ env.APK_PATH }}
           archive: false
+
+      - name: Send APK to Telegram
+        if: ${{ inputs.delivery_target != 'Skip' }}
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          PERSONAL_CHAT_ID: ${{ secrets.TELEGRAM_PERSONAL_CHAT_ID }}
+          COMMUNITY_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SECRET_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          DELIVERY_TARGET: ${{ inputs.delivery_target }}
+          THREAD_ID_INPUT: ${{ inputs.thread_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BOT_TOKEN:-}" ]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN secret not set, skipping Telegram delivery"
+            exit 0
+          fi
+          THREAD=""
+          if [ "$DELIVERY_TARGET" = "Community" ]; then
+            CHAT_ID="${COMMUNITY_CHAT_ID:-}"
+            THREAD="${THREAD_ID_INPUT:-${SECRET_THREAD_ID:-}}"
+          else
+            CHAT_ID="${PERSONAL_CHAT_ID:-}"
+          fi
+          if [ -z "$CHAT_ID" ]; then
+            echo "::error::No chat id secret set for target '$DELIVERY_TARGET' (TELEGRAM_PERSONAL_CHAT_ID / TELEGRAM_CHAT_ID)"
+            exit 1
+          fi
+          ARGS=(-F "chat_id=$CHAT_ID" -F "document=@${APK_PATH};filename=${APK_NAME}" -F "disable_content_type_detection=true")
+          if [ -n "$THREAD" ]; then ARGS+=(-F "message_thread_id=$THREAD"); fi
+          curl -sS --fail-with-body --retry 3 --retry-all-errors --retry-delay 3 --max-time 600 \
+            "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" "${ARGS[@]}" -o "$RUNNER_TEMP/tg.json"
+          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('ok') else 'Telegram error: '+str(d))" "$RUNNER_TEMP/tg.json"
+          echo "Sent ${APK_NAME} to Telegram (${DELIVERY_TARGET})"
