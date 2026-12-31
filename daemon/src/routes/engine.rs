@@ -819,28 +819,61 @@ pub(super) async fn run_env_tool_action(
     }
 
     let jobs_arc = std::sync::Arc::clone(&state.tool_jobs);
+    let pkg_lock = std::sync::Arc::clone(&state.pkg_lock);
     let tool_id = spec.id.to_string();
     let pkg_mgr = spec.pkg_manager.to_string();
     let pkg_name = spec.package_name.to_string();
     let alt_pkg = spec.alt_package.map(String::from);
 
     tokio::spawn(async move {
+        let _apt_guard = if pkg_mgr == "apt" {
+            if pkg_lock.try_lock().is_err() {
+                if let Ok(mut g) = jobs_arc.lock() {
+                    if let Some(j) = g.get_mut(&tool_id) {
+                        j.phase = "Queued (waiting for previous apt job)…".to_string();
+                        j.progress = 0.04;
+                    }
+                }
+            }
+            let guard = pkg_lock.lock().await;
+            if let Ok(mut g) = jobs_arc.lock() {
+                if let Some(j) = g.get_mut(&tool_id) {
+                    j.phase = match action.as_str() {
+                        "uninstall" => "Removing package…".to_string(),
+                        "update" => "Fetching package update…".to_string(),
+                        _ => "Preparing install…".to_string(),
+                    };
+                    j.progress = j.progress.max(0.12);
+                }
+            }
+            Some(guard)
+        } else {
+            None
+        };
+
+        let apt_opts = "-o DPkg::Lock::Timeout=120";
+        let apt_update_if_stale = format!(
+            "( [ -f /var/lib/apt/periodic/update-success-stamp ] && [ $(( $(date +%s) - $(stat -c %Y /var/lib/apt/periodic/update-success-stamp) )) -lt 300 ] ) || \
+             ( [ -d /var/lib/apt/lists ] && [ -n \"$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -5 2>/dev/null | head -n1)\" ] ) || \
+             DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} update -qq 2>&1"
+        );
+
         let cmd_str = match (pkg_mgr.as_str(), action.as_str()) {
             ("apt", "uninstall") => {
                 if let Some(alt) = &alt_pkg {
-                    format!("DEBIAN_FRONTEND=noninteractive apt-get remove -y {pkg_name} {alt} 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get remove -y {pkg_name} 2>&1")
+                    format!("DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} remove -y {pkg_name} {alt} 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} remove -y {pkg_name} 2>&1")
                 } else {
-                    format!("DEBIAN_FRONTEND=noninteractive apt-get remove -y {pkg_name} 2>&1")
+                    format!("DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} remove -y {pkg_name} 2>&1")
                 }
             }
             ("apt", "update") => {
-                format!("DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade {pkg_name} 2>&1")
+                format!("DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} update -qq 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} install -y --only-upgrade {pkg_name} 2>&1")
             }
             ("apt", _) => {
                 if let Some(alt) = &alt_pkg {
-                    format!("DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 && (DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name} 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y {alt} 2>&1)")
+                    format!("{apt_update_if_stale} && (DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} install -y {pkg_name} 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} install -y {alt} 2>&1)")
                 } else {
-                    format!("DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name} 2>&1")
+                    format!("{apt_update_if_stale} && DEBIAN_FRONTEND=noninteractive apt-get {apt_opts} install -y {pkg_name} 2>&1")
                 }
             }
             ("npm", "uninstall") => format!("npm uninstall -g {pkg_name} 2>&1"),

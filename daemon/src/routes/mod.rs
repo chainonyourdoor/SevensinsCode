@@ -47,6 +47,7 @@ pub struct AppState {
     pub bind_addr: String,
     pub instance_id: String,
     pub tool_jobs: Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pub pkg_lock: Arc<tokio::sync::Mutex<()>>,
     pub agy_oauth: crate::agy::AgyOAuthManager,
 }
 

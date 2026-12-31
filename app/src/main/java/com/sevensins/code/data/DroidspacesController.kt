@@ -42,12 +42,16 @@ class DroidspacesController(private val context: Context) {
     companion object {
         private const val DAEMON_ASSET = "daemon/sevensinscoded"
         private const val DAEMON_SHA_ASSET = "daemon/sevensinscoded.sha256"
+        private const val SIDECAR_ASSET = "daemon/infinite-sidecar"
+        private const val SIDECAR_SHA_ASSET = "daemon/infinite-sidecar.sha256"
         private const val DAEMON_PORT_START = 8900
         private const val DAEMON_PORT_END = 8999
         private const val ANDROID_STORAGE_SRC = "/storage/emulated/0"
         private const val ANDROID_STORAGE_DEST = "/mnt/android"
         private const val SERVICE_NAME = "sevensinscode.service"
         private const val BIN_PATH = "/usr/local/bin/sevensinscoded"
+        private const val SIDECAR_LIB_DIR = "/usr/local/lib/sevensinscode"
+        private const val SIDECAR_BIN_PATH = "/usr/local/lib/sevensinscode/infinite-sidecar"
         private const val ENV_PATH = "/etc/sevensinscode/env"
         private const val TOKEN_PATH = "/etc/sevensinscode/token"
         private const val DATA_DIR = "/var/lib/sevensinscode"
@@ -136,6 +140,14 @@ class DroidspacesController(private val context: Context) {
 
     fun hasBundledDaemon(): Boolean = runCatching {
         context.assets.open(DAEMON_ASSET).use { true }
+    }.getOrDefault(false)
+
+    private fun bundledSidecarSha(): String = runCatching {
+        context.assets.open(SIDECAR_SHA_ASSET).bufferedReader().use { it.readText().trim() }
+    }.getOrDefault("")
+
+    private fun hasBundledSidecar(): Boolean = runCatching {
+        context.assets.open(SIDECAR_ASSET).use { true }
     }.getOrDefault(false)
 
     suspend fun probeHttpHealth(baseUrl: String): DaemonHealthInfo = withContext(Dispatchers.IO) {
@@ -625,6 +637,32 @@ class DroidspacesController(private val context: Context) {
                     }
                 } finally {
                     tmpFile.delete()
+                }
+            }
+        }
+
+        if (hasBundledSidecar()) {
+            val bundledSideSha = bundledSidecarSha()
+            val remoteSideSha = runSu(
+                "${q(bin)} --name=${q(containerName)} run -- sh -c 'sha256sum $SIDECAR_BIN_PATH 2>/dev/null | cut -d\" \" -f1 || true'",
+                10
+            ).stdout.trim()
+            if (remoteSideSha.isEmpty() || (bundledSideSha.isNotEmpty() && bundledSideSha != remoteSideSha)) {
+                onProgress("Deploying infinite-sidecar into $containerName…")
+                val tmpSide = File(context.cacheDir, "infinite-sidecar.bin")
+                try {
+                    context.assets.open(SIDECAR_ASSET).use { input ->
+                        FileOutputStream(tmpSide).use { output -> input.copyTo(output, 65536) }
+                    }
+                    tmpSide.setReadable(true, false)
+                    runSu(
+                        "cat ${q(tmpSide.absolutePath)} | ${q(bin)} --name=${q(containerName)} --stdin run -- sh -c " +
+                            "'mkdir -p $SIDECAR_LIB_DIR && " +
+                            "cat > ${SIDECAR_BIN_PATH}.tmp && test -s ${SIDECAR_BIN_PATH}.tmp && chmod 755 ${SIDECAR_BIN_PATH}.tmp && mv -f ${SIDECAR_BIN_PATH}.tmp $SIDECAR_BIN_PATH'",
+                        35
+                    )
+                } finally {
+                    tmpSide.delete()
                 }
             }
         }

@@ -95,6 +95,20 @@ jobs:
           sha256sum ../app/src/main/assets/daemon/sevensinscoded | awk '{print $1}' > ../app/src/main/assets/daemon/sevensinscoded.sha256
           ls -lh ../app/src/main/assets/daemon/
 
+      - name: Build static ARM64 infinite-sidecar (OpenCode Infinite)
+        run: |
+          set -euo pipefail
+          ulimit -n 8192 || true
+          git clone --depth 1 --branch main https://gitlab.com/jekooo/opencode-infinite.git "$RUNNER_TEMP/opencode-infinite"
+          SIDECAR_VER=$(python3 -c 'import json, os; print(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "opencode-infinite/plugin/package.json")))["version"])')
+          cd "$RUNNER_TEMP/opencode-infinite/plugin/sidecar"
+          cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets/daemon"
+          cp target/aarch64-unknown-linux-musl/release/infinite-sidecar "$GITHUB_WORKSPACE/app/src/main/assets/daemon/infinite-sidecar"
+          sha256sum "$GITHUB_WORKSPACE/app/src/main/assets/daemon/infinite-sidecar" | awk '{print $1}' > "$GITHUB_WORKSPACE/app/src/main/assets/daemon/infinite-sidecar.sha256"
+          printf '%s\n' "$SIDECAR_VER" > "$GITHUB_WORKSPACE/app/src/main/assets/daemon/infinite-sidecar.version"
+          ls -lh "$GITHUB_WORKSPACE/app/src/main/assets/daemon/"
+
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: 9.9.4

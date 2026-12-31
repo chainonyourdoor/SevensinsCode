@@ -81,6 +81,7 @@ async fn main() {
         bind_addr: bind.clone(),
         instance_id,
         tool_jobs: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        pkg_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         agy_oauth: crate::agy::AgyOAuthManager::default(),
     };
 

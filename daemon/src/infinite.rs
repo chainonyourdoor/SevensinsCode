@@ -1422,6 +1422,7 @@ async fn stage_wireproxy(
 async fn stage_tor(
     paths: &DaemonPaths,
     jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pkg_lock: &Arc<tokio::sync::Mutex<()>>,
     action: &str,
 ) {
     let target = tor_binary(paths);
@@ -1443,8 +1444,9 @@ async fn stage_tor(
         return;
     }
     update_job(jobs, action, "running", "Installing tor package...", 0.78, Some("apt-get install -y tor"), None);
+    let _guard = pkg_lock.lock().await;
     let _ = Command::new("sh")
-        .args(["-c", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && apt-get install -y --no-install-recommends tor"])
+        .args(["-c", "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends tor"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -1452,6 +1454,65 @@ async fn stage_tor(
     if let Some(sys) = find_sys() {
         let _ = copy_executable_atomic(&sys, &target);
     }
+}
+
+async fn cargo_supports_edition2024(cargo: &Path) -> bool {
+    let Ok(out) = Command::new(cargo).arg("--version").output().await else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    // e.g. "cargo 1.85.0 (..." -> require major > 1 || (major == 1 && minor >= 85)
+    let Some(ver) = s.split_whitespace().nth(1) else {
+        return false;
+    };
+    let mut parts = ver.split('.');
+    let major = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+    major > 1 || (major == 1 && minor >= 85)
+}
+
+async fn find_or_install_modern_cargo(
+    paths: &DaemonPaths,
+    jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    action: &str,
+) -> Option<PathBuf> {
+    let candidates = [
+        paths.home_dir.join(".cargo/bin/cargo"),
+        PathBuf::from("/root/.cargo/bin/cargo"),
+        PathBuf::from("/usr/local/cargo/bin/cargo"),
+        PathBuf::from("/usr/bin/cargo"),
+    ];
+    for c in &candidates {
+        if c.is_file() && cargo_supports_edition2024(c).await {
+            return Some(c.clone());
+        }
+    }
+    update_job(
+        jobs,
+        action,
+        "running",
+        "Installing modern Rust toolchain (rustup)...",
+        0.46,
+        Some("System cargo is missing or older than 1.85 (edition2024 required); installing stable rustup..."),
+        None,
+    );
+    let status = Command::new("sh")
+        .args(["-c", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"])
+        .env("HOME", &paths.home_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    if status.map(|s| s.success()).unwrap_or(false) {
+        let rustup_cargo = paths.home_dir.join(".cargo/bin/cargo");
+        if rustup_cargo.is_file() {
+            return Some(rustup_cargo);
+        }
+    }
+    None
 }
 
 async fn stage_sidecar(
@@ -1466,26 +1527,25 @@ async fn stage_sidecar(
         return Ok(());
     }
 
-    let cargo_bin = [
-        PathBuf::from("/root/.cargo/bin/cargo"),
-        PathBuf::from("/usr/local/cargo/bin/cargo"),
-        PathBuf::from("/usr/bin/cargo"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file());
+    let cargo_bin = find_or_install_modern_cargo(paths, jobs, action).await;
 
     if let Some(cargo) = cargo_bin {
         let sidecar_src = paths.opencode_infinite_plugin_dir().join("sidecar");
         let manifest = sidecar_src.join("Cargo.toml");
         if manifest.is_file() {
-            update_job(jobs, action, "running", "Building infinite-sidecar from source...", 0.48, Some("Running cargo build --release for infinite-sidecar..."), None);
-            let out = Command::new(cargo)
+            update_job(jobs, action, "running", "Building infinite-sidecar from source...", 0.50, Some("Running cargo build --release for infinite-sidecar..."), None);
+            let cargo_dir = cargo.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
+            let merged_path = if cargo_dir.is_empty() { base_path } else { format!("{cargo_dir}:{base_path}") };
+            let out = Command::new(&cargo)
                 .args([
                     "build",
                     "--release",
                     "--manifest-path",
                     &manifest.to_string_lossy(),
                 ])
+                .env("HOME", &paths.home_dir)
+                .env("PATH", merged_path)
                 .output()
                 .await
                 .map_err(|e| format!("Failed invoking cargo: {e}"))?;
@@ -1516,6 +1576,7 @@ pub async fn install_or_update(
     paths: &DaemonPaths,
     http: &Client,
     jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pkg_lock: &Arc<tokio::sync::Mutex<()>>,
     action: &str,
 ) -> Result<String, String> {
     let tmp_dir = std::env::temp_dir().join(format!("sevensinscode-inf-{}", uuid::Uuid::new_v4()));
@@ -1572,7 +1633,7 @@ pub async fn install_or_update(
 
     stage_sidecar(paths, jobs, action).await?;
     stage_wireproxy(paths, http, &tmp_dir, jobs, action).await?;
-    stage_tor(paths, jobs, action).await;
+    stage_tor(paths, jobs, pkg_lock, action).await;
     let _ = fs::remove_dir_all(&tmp_dir);
 
     let _ = ensure_opencode_binary(paths, jobs, action).await;

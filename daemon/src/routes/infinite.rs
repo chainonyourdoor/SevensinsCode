@@ -69,6 +69,7 @@ pub(super) async fn run_infinite_action(
     let paths = state.paths.clone();
     let http = state.http.clone();
     let jobs = state.tool_jobs.clone();
+    let pkg_lock = state.pkg_lock.clone();
     let engine = state.engine.clone();
     let action_bg = action.clone();
 
@@ -76,7 +77,7 @@ pub(super) async fn run_infinite_action(
         let res: Result<(), String> = if action_bg == "uninstall" {
             infinite::uninstall(&paths, &http, &jobs).await
         } else {
-            infinite::install_or_update(&paths, &http, &jobs, &action_bg)
+            infinite::install_or_update(&paths, &http, &jobs, &pkg_lock, &action_bg)
                 .await
                 .map(|_| ())
         };
