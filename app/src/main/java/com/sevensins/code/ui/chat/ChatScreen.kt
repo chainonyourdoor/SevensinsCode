@@ -1354,7 +1354,7 @@ private fun ModelPickerBottomSheet(
         val fromVal = curVal.substringBefore('/', "")
         if (fromVal in providersMap) fromVal else providersMap.keys.firstOrNull().orEmpty()
     }
-    var selectedProviderId by remember(currentProviderId, providersMap.keys.toList()) {
+    var selectedProviderId by remember(currentProviderId) {
         mutableStateOf(currentProviderId)
     }
     var modelSearch by remember(selectedProviderId) { mutableStateOf("") }

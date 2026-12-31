@@ -628,7 +628,10 @@ class DaemonClient(
             "POST",
             "/api/config",
             JSONObject().put("config_id", configId).put("value", value)
-        ).map { Unit }
+        ).map { obj ->
+            obj.optJSONObject("state")?.let(::applySnapshot)
+            Unit
+        }
 
     suspend fun createSession(cwd: String? = null): Result<String> {
         val body = JSONObject().apply { if (!cwd.isNullOrBlank()) put("cwd", cwd) }

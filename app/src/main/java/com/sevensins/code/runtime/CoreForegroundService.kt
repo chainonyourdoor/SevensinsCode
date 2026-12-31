@@ -10,11 +10,15 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.sevensins.code.MainActivity
 import com.sevensins.code.R
@@ -29,9 +33,13 @@ class CoreForegroundService : Service() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_BODY = "body"
         private const val EXTRA_BUSY = "busy"
+        private const val ACTION_STOP = "com.sevensins.code.STOP_FGS"
 
         private val lock = Any()
         private val activeReasons = LinkedHashMap<String, Pair<String, String>>()
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private var pendingStartRunnable: Runnable? = null
+        private var fgsRequested = false
 
         private fun canPostNotifications(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
@@ -151,30 +159,70 @@ class CoreForegroundService : Service() {
         }
 
         fun acquire(context: Context, reason: String, title: String, body: String, busy: Boolean) {
-            synchronized(lock) { activeReasons[reason] = title to body }
-            startOrUpdate(context, title, body, busy)
+            val appCtx = context.applicationContext
+            synchronized(lock) {
+                activeReasons[reason] = title to body
+                pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (fgsRequested) {
+                    // Already active; update notification immediately
+                    dispatchStart(appCtx, title, body, busy)
+                } else {
+                    // Debounce by 450ms so instant turn failures never spin up an FGS unnecessarily
+                    val task = Runnable {
+                        val current = synchronized(lock) {
+                            pendingStartRunnable = null
+                            val last = activeReasons.values.lastOrNull() ?: return@Runnable
+                            fgsRequested = true
+                            last
+                        }
+                        dispatchStart(appCtx, current.first, current.second, busy)
+                    }
+                    pendingStartRunnable = task
+                    mainHandler.postDelayed(task, 450L)
+                }
+            }
         }
 
         fun release(context: Context, reason: String) {
-            val remaining: Pair<String, String>? = synchronized(lock) {
+            val appCtx = context.applicationContext
+            val nextToStart: Pair<String, String>?
+            val shouldSendStop: Boolean
+            synchronized(lock) {
                 if (activeReasons.remove(reason) == null) return
-                activeReasons.values.lastOrNull()
+                val remaining = activeReasons.values.lastOrNull()
+                if (remaining != null) {
+                    nextToStart = if (fgsRequested) remaining else null
+                    shouldSendStop = false
+                } else {
+                    pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+                    pendingStartRunnable = null
+                    nextToStart = null
+                    shouldSendStop = fgsRequested
+                    fgsRequested = false
+                }
             }
-            if (remaining != null) {
-                startOrUpdate(context, remaining.first, remaining.second, true)
-            } else {
-                runCatching { context.stopService(Intent(context, CoreForegroundService::class.java)) }
+            if (nextToStart != null) {
+                dispatchStart(appCtx, nextToStart.first, nextToStart.second, true)
+            } else if (shouldSendStop) {
+                // Send ACTION_STOP instead of stopService() so onStartCommand always fulfills
+                // startForeground() before stopping (prevents ForegroundServiceDidNotStartInTimeException)
+                val stopIntent = Intent(appCtx, CoreForegroundService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                runCatching { appCtx.startService(stopIntent) }
             }
         }
 
-        private fun startOrUpdate(context: Context, title: String, body: String, busy: Boolean) {
+        private fun dispatchStart(context: Context, title: String, body: String, busy: Boolean) {
             val intent = Intent(context, CoreForegroundService::class.java).apply {
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_BODY, body)
                 putExtra(EXTRA_BUSY, busy)
             }
             runCatching { context.startForegroundService(intent) }
-                .onFailure { runCatching { context.startService(intent) } }
+                .onFailure {
+                    synchronized(lock) { fgsRequested = false }
+                }
         }
     }
 
@@ -194,12 +242,32 @@ class CoreForegroundService : Service() {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "SevensinsCode"
         val body = intent?.getStringExtra(EXTRA_BODY) ?: "Linux engine active"
         val busy = intent?.getBooleanExtra(EXTRA_BUSY, false) ?: false
+        val notif = buildNotification(title, body, busy)
+        runCatching {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIF_ID, notif, fgsType)
+        }.onFailure {
+            runCatching { startForeground(NOTIF_ID, notif) }
+        }
+
+        val shouldStop = intent?.action == ACTION_STOP || synchronized(lock) { activeReasons.isEmpty() }
+        if (shouldStop) {
+            updateWakeLock(false)
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
         updateWakeLock(busy)
-        startForeground(NOTIF_ID, buildNotification(title, body, busy))
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        synchronized(lock) { fgsRequested = false }
         updateWakeLock(false)
         super.onDestroy()
     }

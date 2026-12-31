@@ -598,8 +598,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setConfigOption(configId: String, value: String) {
         viewModelScope.launch {
+            if (!engineState.value.connected) {
+                daemonClient.ensureConnected()
+            }
             val r = daemonClient.setConfigOption(configId, value)
-            if (r.isFailure) showToast(r.exceptionOrNull()?.message ?: "Config update failed")
+            if (r.isFailure) {
+                showToast(r.exceptionOrNull()?.message ?: "Config update failed")
+            }
         }
     }
 

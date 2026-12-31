@@ -121,7 +121,10 @@ pub(super) async fn set_config_option(
     Json(body): Json<ConfigOptionBody>,
 ) -> impl IntoResponse {
     match state.engine.set_config_option(&body.config_id, &body.value).await {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => {
+            let snap = state.engine.build_snapshot().await;
+            Json(json!({ "ok": true, "state": snap })).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }

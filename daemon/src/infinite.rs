@@ -217,8 +217,107 @@ pub fn register_opencode_plugin(paths: &DaemonPaths) {
     }
 }
 
+async fn install_opencode_from_github(
+    paths: &DaemonPaths,
+    http: &Client,
+) -> Result<PathBuf, String> {
+    let want_arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        _ => "arm64",
+    };
+    let resp = http
+        .get("https://api.github.com/repos/anomalyco/opencode/releases/latest")
+        .header("User-Agent", "SevensinsCode")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("GitHub opencode release check failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub opencode API HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let url = val
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().find_map(|a| {
+                let name = a.get("name").and_then(Value::as_str).unwrap_or("");
+                let low = name.to_ascii_lowercase();
+                if low.contains("linux")
+                    && (low.contains(want_arch) || (want_arch == "arm64" && low.contains("aarch64")))
+                    && !low.contains("musl")
+                    && low.ends_with(".tar.gz")
+                {
+                    a.get("browser_download_url")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| "No compatible Linux opencode .tar.gz release asset found".to_string())?;
+
+    let tmp_dir = paths.data_dir.join("tmp");
+    let _ = fs::create_dir_all(&tmp_dir);
+    let archive = tmp_dir.join(format!("opencode-{}.tar.gz", uuid::Uuid::new_v4()));
+    let bytes = http
+        .get(&url)
+        .header("User-Agent", "SevensinsCode")
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await
+        .map_err(|e| format!("Failed downloading opencode archive: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("OpenCode archive HTTP error: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading opencode archive: {e}"))?;
+    fs::write(&archive, &bytes).map_err(|e| e.to_string())?;
+
+    let dest = paths.bin_dir.join("opencode");
+    let ok = extract_binary_from_tgz(&archive, "opencode", &dest)?;
+    let _ = fs::remove_file(&archive);
+    if !ok {
+        return Err("opencode binary not found inside release archive".to_string());
+    }
+    Ok(dest)
+}
+
+async fn install_opencode_binary_core(paths: &DaemonPaths, http: &Client) -> Result<PathBuf, String> {
+    if let Some(bin) = find_opencode_binary(paths) {
+        return Ok(bin);
+    }
+    // 1) Official bash installer (must run with bash, NOT POSIX sh/dash!)
+    let out = Command::new("bash")
+        .args([
+            "-c",
+            "curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path",
+        ])
+        .env("HOME", &paths.home_dir)
+        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    if let Ok(o) = out {
+        if o.status.success() {
+            if let Some(bin) = find_opencode_binary(paths) {
+                let target = paths.bin_dir.join("opencode");
+                if bin != target && !target.is_file() {
+                    let _ = copy_executable_atomic(&bin, &target);
+                }
+                return Ok(find_opencode_binary(paths).unwrap_or(bin));
+            }
+        }
+    }
+    // 2) Fallback: direct GitHub release binary extraction
+    install_opencode_from_github(paths, http).await
+}
+
 async fn ensure_opencode_binary(
     paths: &DaemonPaths,
+    http: &Client,
     jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
     action: &str,
 ) -> Result<PathBuf, String> {
@@ -234,18 +333,7 @@ async fn ensure_opencode_binary(
         Some("Installing OpenCode binary (required for free models)..."),
         None,
     );
-    let out = Command::new("sh")
-        .args(["-c", "curl -fsSL https://opencode.ai/v2/install | sh"])
-        .env("HOME", &paths.home_dir)
-        .output()
-        .await
-        .map_err(|e| format!("Failed installing opencode runtime: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("OpenCode runtime install failed: {}", err.chars().take(240).collect::<String>()));
-    }
-    find_opencode_binary(paths)
-        .ok_or_else(|| "OpenCode runtime installed but binary not found in PATH".to_string())
+    install_opencode_binary_core(paths, http).await
 }
 
 /// Ensures infinite-sidecar is running, auto-rotate options are ON, and mode is AUTO (WARP/Tor/Proxy).
@@ -430,10 +518,12 @@ pub async fn run_infinite_turn<F>(
 where
     F: FnMut(InfiniteStreamChunk) + Send,
 {
-    let bin = find_opencode_binary(paths).ok_or_else(|| {
-        "OpenCode runtime not found. Re-install OpenCode Infinite in Settings -> Models & Providers."
-            .to_string()
-    })?;
+    let bin = match find_opencode_binary(paths) {
+        Some(b) => b,
+        None => install_opencode_binary_core(paths, http).await.map_err(|e| {
+            format!("OpenCode runtime not found and auto-install failed: {e}")
+        })?,
+    };
     register_opencode_plugin(paths);
     let _ = ensure_auto_ready(paths, http).await;
 
@@ -1636,7 +1726,7 @@ pub async fn install_or_update(
     stage_tor(paths, jobs, pkg_lock, action).await;
     let _ = fs::remove_dir_all(&tmp_dir);
 
-    let _ = ensure_opencode_binary(paths, jobs, action).await;
+    ensure_opencode_binary(paths, http, jobs, action).await?;
     register_opencode_plugin(paths);
 
     update_job(jobs, action, "running", "Fetching OpenCode free models...", 0.86, Some("Querying OpenCode Zen free model catalog..."), None);
