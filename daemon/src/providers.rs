@@ -257,12 +257,16 @@ pub fn load_providers(paths: &DaemonPaths) -> ProvidersStore {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-/// Loads user Custom Providers plus the built-in OpenCode Infinite provider when installed.
+/// Loads Agy Account (if signed in), OpenCode Infinite (if installed), plus user Custom Providers.
 pub fn load_effective_providers(paths: &DaemonPaths) -> ProvidersStore {
     let mut store = load_providers(paths);
     if let Some(inf) = crate::infinite::build_virtual_provider(paths) {
         store.providers.retain(|p| p.id != inf.id);
         store.providers.insert(0, inf);
+    }
+    if let Some(agy_prov) = crate::agy::build_virtual_provider(paths) {
+        store.providers.retain(|p| p.id != agy_prov.id);
+        store.providers.insert(0, agy_prov);
     }
     store
 }

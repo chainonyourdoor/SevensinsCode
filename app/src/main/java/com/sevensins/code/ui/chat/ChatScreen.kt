@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -107,6 +108,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.ChatMessage
@@ -114,6 +116,7 @@ import com.sevensins.code.data.ConfigOptionGroup
 import com.sevensins.code.data.ConfigOptionItem
 import com.sevensins.code.data.EngineUiState
 import com.sevensins.code.data.MessageRole
+import com.sevensins.code.ui.settings.AgyQuotaBottomSheet
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
@@ -127,6 +130,7 @@ import kotlinx.coroutines.launch
 fun ChatScreen(
     state: EngineUiState,
     hasProviders: Boolean,
+    agyQuota: AgyQuotaData,
     containerName: String,
     chatDensity: ChatDensity,
     codeFontSizeSp: Float,
@@ -134,6 +138,7 @@ fun ChatScreen(
     improvingPrompt: Boolean,
     voiceDraftText: String?,
     onConsumeVoiceDraft: () -> Unit,
+    onCheckAgyUsage: () -> Unit,
     onImprovePrompt: (draft: String, mode: String, onImproved: (String) -> Unit) -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenInspector: () -> Unit,
@@ -175,6 +180,7 @@ fun ChatScreen(
     var showSubagentDeck by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     var showWebPreview by remember { mutableStateOf(false) }
+    var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var findOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -193,6 +199,9 @@ fun ChatScreen(
 
     val modelGroup = remember(state.configOptions) {
         state.configOptions.firstOrNull { it.id == "model" || it.category == "model" }
+    }
+    val isAgyModelActive = remember(modelGroup?.currentValue) {
+        modelGroup?.currentValue?.startsWith("agy/") == true
     }
     val thoughtGroup = remember(state.configOptions) {
         state.configOptions.firstOrNull { it.id == "thought_level" || it.id == "thinking" }
@@ -889,6 +898,23 @@ fun ChatScreen(
                             }
                         }
                     }
+                    if (isAgyModelActive) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                onCheckAgyUsage()
+                                showAgyQuotaSheet = true
+                            },
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = scheme.surfaceContainerHighest,
+                                contentColor = scheme.primary
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.DonutLarge, contentDescription = "Agy usage", modifier = Modifier.size(19.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
                     when {
                         state.busy && !canSend -> {
                             FilledTonalIconButton(
@@ -966,6 +992,14 @@ fun ChatScreen(
         SubagentDeckSheet(
             subagents = sessionSubagents,
             onDismiss = { showSubagentDeck = false }
+        )
+    }
+
+    if (showAgyQuotaSheet) {
+        AgyQuotaBottomSheet(
+            quota = agyQuota,
+            onRefresh = onCheckAgyUsage,
+            onDismiss = { showAgyQuotaSheet = false }
         )
     }
 }
@@ -1345,7 +1379,7 @@ private fun ModelPickerBottomSheet(
                         color = scheme.onSurface
                     )
                     Text(
-                        text = "Setup a Custom Provider or install OpenCode Infinite to select models.",
+                        text = "Sign in to Agy Account, add a Custom Provider, or install OpenCode Infinite to select models.",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

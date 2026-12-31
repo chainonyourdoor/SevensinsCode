@@ -72,6 +72,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val agyBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            vm.exportAgyVault { bytes ->
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("Could not open destination file")
+                }
+            }
+        }
+    }
+
+    private val agyRestoreLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
+                vm.importAgyVaultBytes(bytes)
+            }
+        }
+    }
+
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -121,6 +145,8 @@ class MainActivity : ComponentActivity() {
                     voiceDraftText = spokenText,
                     onConsumeVoiceDraft = { voiceDraft.value = null },
                     onPickAttachment = { attachLauncher.launch(arrayOf("*/*")) },
+                    onBackupAgyVault = { agyBackupLauncher.launch("sevensins-agy-accounts.zip") },
+                    onRestoreAgyVault = { agyRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                     onStartVoiceInput = { launchVoiceRecognition() },
                     onSpeakText = { text -> speakText(text, prefs.ttsSpeechRate) }
                 )
@@ -176,6 +202,8 @@ private fun SevensinsCodeApp(
     voiceDraftText: String?,
     onConsumeVoiceDraft: () -> Unit,
     onPickAttachment: () -> Unit,
+    onBackupAgyVault: () -> Unit,
+    onRestoreAgyVault: () -> Unit,
     onStartVoiceInput: () -> Unit,
     onSpeakText: (String) -> Unit
 ) {
@@ -185,6 +213,9 @@ private fun SevensinsCodeApp(
     val prefs by vm.prefs.collectAsState()
     val toastMessage by vm.toastMessage.collectAsState()
 
+    val agyOverview by vm.agyOverview.collectAsState()
+    val agyOAuth by vm.agyOAuth.collectAsState()
+    val agyQuota by vm.agyQuota.collectAsState()
     val providers by vm.providers.collectAsState()
     val fallbackModels by vm.fallbackModels.collectAsState()
     val infiniteOverview by vm.infiniteOverview.collectAsState()
@@ -346,7 +377,8 @@ private fun SevensinsCodeApp(
                     ) {
                         ChatScreen(
                             state = engineState,
-                            hasProviders = providers.isNotEmpty() || infiniteOverview.installed,
+                            hasProviders = providers.isNotEmpty() || infiniteOverview.installed || agyOverview.accounts.isNotEmpty(),
+                            agyQuota = agyQuota,
                             containerName = droidspacesStatus.selectedContainer,
                             chatDensity = prefs.chatDensity,
                             codeFontSizeSp = prefs.codeFontSizeSp,
@@ -354,6 +386,7 @@ private fun SevensinsCodeApp(
                             improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
                             onConsumeVoiceDraft = onConsumeVoiceDraft,
+                            onCheckAgyUsage = { vm.fetchAgyUsage(null) },
                             onImprovePrompt = vm::improvePrompt,
                             onOpenDrawer = {
                                 vm.refreshInspector()
@@ -524,6 +557,9 @@ private fun SevensinsCodeApp(
                 AppScreen.SETTINGS -> {
                     SettingsScreen(
                         initialPage = initialSettingsPage,
+                        agyOverview = agyOverview,
+                        agyOAuth = agyOAuth,
+                        agyQuota = agyQuota,
                         providers = providers,
                         fallbackModels = fallbackModels,
                         infiniteOverview = infiniteOverview,
@@ -572,6 +608,15 @@ private fun SevensinsCodeApp(
                         onTestProvider = vm::testProviderDirect,
                         onDiscoverModels = vm::discoverProviderModelsDirect,
                         onSaveFallbackModels = vm::saveFallbackModels,
+                        onRefreshAgy = vm::refreshAgyOverview,
+                        onSwitchAgyAccount = vm::switchAgyAccount,
+                        onLogoutAgyAccount = vm::logoutAgyAccount,
+                        onFetchAgyUsage = vm::fetchAgyUsage,
+                        onStartAgyOAuth = vm::startAgyOAuth,
+                        onSubmitAgyOAuthCode = vm::submitAgyOAuthCode,
+                        onCancelAgyOAuth = vm::cancelAgyOAuth,
+                        onBackupAgyVault = onBackupAgyVault,
+                        onRestoreAgyVault = onRestoreAgyVault,
                         onRefreshInfinite = vm::refreshInfiniteOverview,
                         onRunInfiniteAction = vm::runInfiniteAction,
                         onStartInfiniteSidecar = vm::startInfiniteSidecar,

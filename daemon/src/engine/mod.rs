@@ -225,6 +225,7 @@ impl NativeEngine {
             .cloned()
             .unwrap_or_else(|| "off".to_string());
         let config_options = build_config_options(
+            &self.paths,
             &store,
             &model_ref,
             &plan_model_ref,
@@ -422,7 +423,7 @@ impl NativeEngine {
                 rec.context_size = estimate_context_window(value);
                 let store = load_effective_providers(&self.paths);
                 let api_mode = resolve_target(&store, value).map(|t| t.provider.api_mode);
-                let allowed = thinking_options_for_model(value, api_mode);
+                let allowed = resolve_thinking_options(&self.paths, value, api_mode);
                 if !allowed.iter().any(|(v, _, _)| *v == rec.thought_level) {
                     rec.thought_level = allowed
                         .iter()
@@ -1836,7 +1837,32 @@ fn default_model_ref(store: &ProvidersStore) -> String {
     format!("{}/{model}", provider_prefix(&p.id))
 }
 
+fn resolve_thinking_options(
+    paths: &DaemonPaths,
+    model_ref: &str,
+    api_mode: Option<crate::providers::ApiMode>,
+) -> Vec<(&'static str, &'static str, &'static str)> {
+    if let Some(efforts) = crate::agy::agy_model_efforts(paths, model_ref) {
+        if efforts.is_empty() {
+            return vec![("off", "Default", "Model default reasoning")];
+        }
+        return efforts
+            .into_iter()
+            .filter_map(|e| match e.as_str() {
+                "low" => Some(("low", "Low", "Light reasoning for fast tasks")),
+                "medium" => Some(("medium", "Medium", "Balanced reasoning depth")),
+                "high" => Some(("high", "High", "Deep reasoning for complex tasks")),
+                "xhigh" => Some(("xhigh", "XHigh", "Extended high reasoning effort")),
+                "max" => Some(("max", "Max", "Maximum reasoning budget")),
+                _ => None,
+            })
+            .collect();
+    }
+    thinking_options_for_model(model_ref, api_mode)
+}
+
 fn build_config_options(
+    paths: &DaemonPaths,
     store: &ProvidersStore,
     current_model: &str,
     current_plan_model: &str,
@@ -1863,9 +1889,14 @@ fn build_config_options(
             if !seen.insert(m) {
                 continue;
             }
+            let display_name = if prefix == crate::agy::AGY_PROVIDER_ID {
+                crate::agy::agy_model_display_name(paths, m)
+            } else {
+                m.to_string()
+            };
             model_opts.push(json!({
                 "value": format!("{prefix}/{m}"),
-                "name": m,
+                "name": display_name,
                 "description": p.name,
                 "providerId": prefix,
                 "providerName": p.name
@@ -1884,7 +1915,7 @@ fn build_config_options(
     };
 
     let active_api_mode = resolve_target(store, &effective_model).map(|t| t.provider.api_mode);
-    let dynamic_thinking = thinking_options_for_model(&effective_model, active_api_mode);
+    let dynamic_thinking = resolve_thinking_options(paths, &effective_model, active_api_mode);
     let effective_thinking = if dynamic_thinking.iter().any(|(v, _, _)| *v == current_thinking) {
         current_thinking.to_string()
     } else {

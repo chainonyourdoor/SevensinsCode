@@ -1,5 +1,6 @@
 package com.sevensins.code.ui.settings
 
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,31 +19,42 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
@@ -54,12 +66,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -80,13 +95,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.AgyAccountItem
+import com.sevensins.code.data.AgyOAuthStateData
+import com.sevensins.code.data.AgyOverviewData
+import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.EnvToolJobData
 import com.sevensins.code.data.InfiniteOptionsData
@@ -111,21 +132,24 @@ import java.util.Locale
 
 internal enum class ModelsSubRoute {
     HUB,
+    AGY_ACCOUNTS,
     CUSTOM_PROVIDERS,
     PROVIDER_EDITOR,
     OPENCODE_INFINITE
 }
 
-// ─── Hub: Models & Providers (2 Separate Menus: Custom Provider + OpenCode Infinite) ─
+// ─── Hub: Models & Providers (Agy Account -> Custom Provider -> OpenCode Infinite) ─
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ModelsProvidersHubPage(
+    agyOverview: AgyOverviewData,
     providers: List<CustomProvider>,
     fallbackModels: List<String>,
     infinite: InfiniteOverviewData,
     infiniteJob: EnvToolJobData?,
     checkingInfiniteUpdates: Boolean,
+    onOpenAgyAccounts: () -> Unit,
     onOpenCustomProviders: () -> Unit,
     onOpenInfiniteSetup: () -> Unit,
     onCheckInfiniteUpdates: () -> Unit,
@@ -143,11 +167,29 @@ internal fun ModelsProvidersHubPage(
         onCheckInfiniteUpdates()
     }
 
-    ExpressiveSectionLabel("Providers")
+    val activeAgy = remember(agyOverview) {
+        agyOverview.accounts.firstOrNull { it.active } ?: agyOverview.accounts.firstOrNull()
+    }
+
+    ExpressiveSectionLabel("Accounts & Providers")
     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
         ExpressiveNavRow(
             index = 0,
-            count = 1,
+            count = 2,
+            title = "Agy Account",
+            subtitle = when {
+                !agyOverview.installed -> "Antigravity CLI (agy) not detected in container"
+                activeAgy != null -> "${activeAgy.email} · ${agyOverview.accounts.size} account(s)"
+                else -> "Sign in with Google or restore backup to use Antigravity models"
+            },
+            icon = Icons.Rounded.AccountCircle,
+            tone = BadgeTone.TERTIARY,
+            badgeText = if (agyOverview.accounts.isNotEmpty()) "${agyOverview.accounts.size}" else null,
+            onClick = onOpenAgyAccounts
+        )
+        ExpressiveNavRow(
+            index = 1,
+            count = 2,
             title = "Custom Provider",
             subtitle = if (providers.isEmpty()) "Add OpenAI, Anthropic, Gemini or compatible API endpoints"
             else "${providers.size} provider(s) configured",
@@ -1799,4 +1841,610 @@ private fun ModelSearchPickerDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+// ─── Sub-Page 0: Agy Account (Signed-in Segmented List + Usage + Logout + Add Dialog) ─
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun AgyAccountsPage(
+    overview: AgyOverviewData,
+    oauth: AgyOAuthStateData,
+    quota: AgyQuotaData,
+    showAddDialog: Boolean,
+    onDismissAddDialog: () -> Unit,
+    onOpenAddDialog: () -> Unit,
+    onRefresh: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onLogoutAccount: (String) -> Unit,
+    onFetchUsage: (String?) -> Unit,
+    onStartOAuth: () -> Unit,
+    onSubmitOAuthCode: (String) -> Unit,
+    onCancelOAuth: () -> Unit,
+    onBackupVault: () -> Unit,
+    onRestoreVault: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    var confirmLogout by remember { mutableStateOf<AgyAccountItem?>(null) }
+    var showQuotaSheet by remember { mutableStateOf(false) }
+    var quotaTargetProfileId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        onRefresh()
+    }
+
+    confirmLogout?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmLogout = null },
+            title = { Text("Logout Account?") },
+            text = { Text("Sign out ${target.email} from this container?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onLogoutAccount(target.id)
+                    confirmLogout = null
+                }) { Text("Logout", color = scheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddDialog) {
+        AddAgyAccountDialog(
+            oauth = oauth,
+            installed = overview.installed,
+            onStartOAuth = onStartOAuth,
+            onSubmitOAuthCode = onSubmitOAuthCode,
+            onCancelOAuth = onCancelOAuth,
+            onRestoreVault = {
+                onDismissAddDialog()
+                onRestoreVault()
+            },
+            onDismiss = {
+                if (oauth.active) onCancelOAuth()
+                onDismissAddDialog()
+            }
+        )
+    }
+
+    if (showQuotaSheet) {
+        AgyQuotaBottomSheet(
+            quota = quota,
+            onRefresh = { onFetchUsage(quotaTargetProfileId) },
+            onDismiss = { showQuotaSheet = false }
+        )
+    }
+
+    if (!overview.installed) {
+        ExpressiveCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = scheme.error)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Antigravity CLI (agy) not found", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                    Text(
+                        text = "Install the agy CLI inside this Linux container first to sign in and use Antigravity models.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (overview.accounts.isEmpty()) {
+        ExpressiveCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ExpressiveIconBadge(icon = Icons.Rounded.AccountCircle, tone = BadgeTone.TERTIARY, size = 48.dp)
+                Text("No Agy account signed in", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                Text(
+                    text = "Sign in with Google or restore an existing Agy backup ZIP to use Gemini Neon, Carbon, Helium, and Claude 5.5 models.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onOpenAddDialog,
+                        enabled = overview.installed,
+                        shapes = ButtonDefaults.shapes()
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Account")
+                    }
+                    OutlinedButton(onClick = onRestoreVault, shape = CircleShape) {
+                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Restore ZIP")
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    ExpressiveSectionLabel("Signed-In Accounts (${overview.accounts.size})")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        overview.accounts.forEachIndexed { idx, acct ->
+            ExpressiveSegment(
+                index = idx,
+                count = overview.accounts.size,
+                selected = acct.active,
+                onClick = { if (!acct.active) onSwitchAccount(acct.id) }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ExpressiveIconBadge(
+                            icon = Icons.Rounded.AccountCircle,
+                            tone = if (acct.active) BadgeTone.PRIMARY else BadgeTone.NEUTRAL
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = acct.email,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (acct.active) "Active account · ${overview.modelsCount} model(s) ready"
+                                else "Tap to switch active account",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (acct.active) statusColors.success else scheme.onSurfaceVariant
+                            )
+                        }
+                        if (acct.active) {
+                            Surface(
+                                shape = CircleShape,
+                                color = statusColors.success.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "Active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColors.success,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SmallActionPill(
+                            icon = Icons.Rounded.DonutLarge,
+                            label = "Usage",
+                            tint = scheme.primary,
+                            containerColor = scheme.surfaceContainerHigh
+                        ) {
+                            quotaTargetProfileId = acct.id
+                            onFetchUsage(acct.id)
+                            showQuotaSheet = true
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        SmallActionPill(
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            label = "Logout",
+                            tint = scheme.error,
+                            containerColor = scheme.surfaceContainerHigh
+                        ) {
+                            confirmLogout = acct
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    OutlinedButton(
+        onClick = onBackupVault,
+        modifier = Modifier.fillMaxWidth(),
+        shape = CircleShape
+    ) {
+        Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Backup Accounts (ZIP)")
+    }
+}
+
+@Composable
+private fun AddAgyAccountDialog(
+    oauth: AgyOAuthStateData,
+    installed: Boolean,
+    onStartOAuth: () -> Unit,
+    onSubmitOAuthCode: (String) -> Unit,
+    onCancelOAuth: () -> Unit,
+    onRestoreVault: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val clipboard = LocalClipboard.current
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    var codeInput by remember { mutableStateOf("") }
+    var startedOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(oauth.active, oauth.error) {
+        if (oauth.active) {
+            startedOnce = true
+        } else if (startedOnce && oauth.error.isNullOrBlank()) {
+            onDismiss()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Agy Account") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!oauth.active) {
+                    Text(
+                        text = "Sign in with Google to authorize Antigravity CLI, or restore a saved accounts backup ZIP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onStartOAuth,
+                        enabled = installed,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign in with Google")
+                    }
+                    HorizontalDivider()
+                    OutlinedButton(
+                        onClick = onRestoreVault,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Restore Backup ZIP")
+                    }
+                } else {
+                    if (oauth.authUrl.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = oauth.statusMessage.ifBlank { "Generating Google sign-in link…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "1. Open the link below and sign in with your Google account.\n2. Copy the authorization code (or full redirect URL) and paste it here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { runCatching { uriHandler.openUri(oauth.authUrl) } },
+                                modifier = Modifier.weight(1f),
+                                shape = CircleShape
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Browser")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("agy-oauth-url", oauth.authUrl)))
+                                    }
+                                },
+                                shape = CircleShape
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy link", modifier = Modifier.size(16.dp))
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = codeInput,
+                            onValueChange = { codeInput = it },
+                            label = { Text("Authorization code") },
+                            placeholder = { Text("Paste code or callback URL…") },
+                            singleLine = true,
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val pasted = clipboard.getClipEntry()?.clipData?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                            if (pasted.isNotBlank()) codeInput = pasted
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = scheme.primary)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = { onSubmitOAuthCode(codeInput) },
+                            enabled = codeInput.isNotBlank() && !oauth.verifying,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = CircleShape
+                        ) {
+                            if (oauth.verifying) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = scheme.onPrimary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Verifying…")
+                            } else {
+                                Text("Verify & Sign In")
+                            }
+                        }
+                    }
+
+                    if (oauth.statusMessage.isNotBlank() && !oauth.authUrl.isNullOrBlank()) {
+                        Text(
+                            text = oauth.statusMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (!oauth.error.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = scheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = oauth.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (oauth.active) {
+                TextButton(onClick = {
+                    onCancelOAuth()
+                    onDismiss()
+                }) { Text("Cancel Login") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AgyQuotaBottomSheet(
+    quota: AgyQuotaData,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = scheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Agy Usage", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface)
+                    val meta = listOfNotNull(
+                        quota.email?.takeIf { it.isNotBlank() },
+                        quota.tier?.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(onClick = onRefresh, enabled = !quota.loading) {
+                    if (quota.loading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh usage", tint = scheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            if (quota.loading && quota.rows.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Checking Agy quota…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                }
+            }
+
+            if (!quota.error.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = scheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = quota.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (!quota.loading && quota.rows.isEmpty() && quota.error.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No usage data returned yet. Tap refresh to check again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+
+            val grouped = remember(quota.rows) { quota.rows.groupBy { it.group } }
+            grouped.forEach { (groupName, rows) ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ExpressiveSectionLabel(groupName)
+                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                        rows.forEachIndexed { idx, row ->
+                            val pct = row.percent
+                            val barColor = when {
+                                row.disabled || (pct != null && pct <= 15) -> scheme.error
+                                pct != null && pct <= 35 -> statusColors.warning
+                                else -> scheme.primary
+                            }
+                            ExpressiveSegment(index = idx, count = rows.size) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 15.dp, vertical = 13.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = row.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = scheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = barColor.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = row.remaining,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = barColor,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (pct != null) {
+                                        LinearProgressIndicator(
+                                            progress = { (pct.coerceIn(0, 100) / 100f) },
+                                            color = barColor,
+                                            trackColor = scheme.surfaceContainerHighest,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    }
+
+                                    val resetInfo = row.resetAt?.takeIf { it.isNotBlank() }
+                                        ?: row.description?.takeIf { it.isNotBlank() }
+                                    if (!resetInfo.isNullOrBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = null,
+                                                tint = scheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = resetInfo,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = scheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (!row.description.isNullOrBlank() && !row.resetAt.isNullOrBlank() && row.description != row.resetAt) {
+                                        Text(
+                                            text = row.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

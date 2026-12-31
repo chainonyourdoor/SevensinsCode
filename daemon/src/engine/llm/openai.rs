@@ -128,6 +128,8 @@ pub async fn stream_chat_completions(
             || lower.contains("o3")
             || lower.contains("o4")
             || lower.contains("gpt-5")
+            || lower.contains("gpt-6")
+            || lower.contains("astra")
             || lower.contains("codex")
             || lower.contains("reason")
             || lower.contains("r1")

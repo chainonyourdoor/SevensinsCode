@@ -422,6 +422,47 @@ data class InfiniteOverviewData(
     val error: String? = null
 )
 
+data class AgyAccountItem(
+    val id: String,
+    val email: String,
+    val active: Boolean = false
+)
+
+data class AgyOverviewData(
+    val installed: Boolean = false,
+    val activeProfileId: String? = null,
+    val accounts: List<AgyAccountItem> = emptyList(),
+    val modelsCount: Int = 0
+)
+
+data class AgyOAuthStateData(
+    val active: Boolean = false,
+    val profileId: String = "",
+    val authUrl: String? = null,
+    val statusMessage: String = "",
+    val verifying: Boolean = false,
+    val error: String? = null
+)
+
+data class AgyQuotaRow(
+    val group: String,
+    val label: String,
+    val remaining: String,
+    val percent: Int? = null,
+    val resetAt: String? = null,
+    val description: String? = null,
+    val disabled: Boolean = false
+)
+
+data class AgyQuotaData(
+    val loading: Boolean = false,
+    val profileId: String? = null,
+    val email: String? = null,
+    val tier: String? = null,
+    val rows: List<AgyQuotaRow> = emptyList(),
+    val error: String? = null
+)
+
 data class ProviderTestResult(
     val ok: Boolean,
     val statusCode: Int = 0,

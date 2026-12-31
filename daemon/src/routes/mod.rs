@@ -1,3 +1,4 @@
+mod agy;
 mod chat;
 mod engine;
 mod infinite;
@@ -45,6 +46,7 @@ pub struct AppState {
     pub bind_addr: String,
     pub instance_id: String,
     pub tool_jobs: Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pub agy_oauth: crate::agy::AgyOAuthManager,
 }
 
 pub fn build_router(state: AppState, token: AuthToken) -> Router {
@@ -87,6 +89,18 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/infinite/proxy/fetch-list", post(infinite::infinite_fetch_proxy_list))
         .route("/api/infinite/diagnostics", get(infinite::get_infinite_diagnostics))
         .route("/api/infinite/refresh-models", post(infinite::refresh_infinite_models))
+        // Agy Account (Antigravity CLI OAuth, Vault Backup/Restore, Usage Quota)
+        .route("/api/agy/overview", get(agy::get_agy_overview))
+        .route("/api/agy/switch", post(agy::switch_agy_account))
+        .route("/api/agy/logout/{id}", post(agy::logout_agy_account))
+        .route("/api/agy/usage", get(agy::get_agy_usage))
+        .route("/api/agy/models/refresh", post(agy::refresh_agy_models))
+        .route("/api/agy/vault/export", get(agy::export_agy_vault))
+        .route("/api/agy/vault/import", post(agy::import_agy_vault))
+        .route("/api/agy/oauth", get(agy::get_agy_oauth_state))
+        .route("/api/agy/oauth/start", post(agy::start_agy_oauth))
+        .route("/api/agy/oauth/code", post(agy::submit_agy_oauth))
+        .route("/api/agy/oauth/cancel", post(agy::cancel_agy_oauth))
         // Native Engine (goals, context, checkpoints, queue, memories, codegraph, mcp, hooks, search, cron, telegram, debug)
         .route("/api/engine/goal", get(engine::get_goal))
         .route("/api/engine/goal/start", post(engine::start_goal))

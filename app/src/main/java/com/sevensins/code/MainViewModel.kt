@@ -3,6 +3,9 @@ package com.sevensins.code
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sevensins.code.data.AgyOAuthStateData
+import com.sevensins.code.data.AgyOverviewData
+import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.AndroidStorageMode
 import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.AutomationItemData
@@ -46,12 +49,14 @@ import com.sevensins.code.data.ThemePalette
 import com.sevensins.code.data.UsageStatsBundle
 import com.sevensins.code.data.UserPrefs
 import com.sevensins.code.data.WorkspaceExecResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppScreen {
     SETUP,
@@ -201,6 +206,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _checkingInfiniteUpdates = MutableStateFlow(false)
     val checkingInfiniteUpdates: StateFlow<Boolean> = _checkingInfiniteUpdates.asStateFlow()
 
+    private val _agyOverview = MutableStateFlow(AgyOverviewData())
+    val agyOverview: StateFlow<AgyOverviewData> = _agyOverview.asStateFlow()
+
+    private val _agyOAuth = MutableStateFlow(AgyOAuthStateData())
+    val agyOAuth: StateFlow<AgyOAuthStateData> = _agyOAuth.asStateFlow()
+
+    private val _agyQuota = MutableStateFlow(AgyQuotaData())
+    val agyQuota: StateFlow<AgyQuotaData> = _agyQuota.asStateFlow()
+
+    private var agyOAuthPollJob: Job? = null
+
     private val _terminalInitialCommand = MutableStateFlow<String?>(null)
     val terminalInitialCommand: StateFlow<String?> = _terminalInitialCommand.asStateFlow()
 
@@ -215,6 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activeScreen.value = AppScreen.CHAT
                 refreshProviders()
                 refreshInfiniteOverview(checkUpdates = false)
+                refreshAgyOverview()
             } else {
                 connectionManager.scanContainers()
             }
@@ -1035,6 +1052,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshAllSettings() {
         refreshProviders()
         refreshInfiniteOverview(checkUpdates = false)
+        refreshAgyOverview()
         viewModelScope.launch {
             daemonClient.getTelegramConfig().onSuccess { _telegramConfig.value = it }
             daemonClient.getSearchConfig().onSuccess { _searchConfig.value = it }
@@ -1257,6 +1275,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun fetchInfiniteProxyList(url: String): Result<String> = daemonClient.infiniteFetchProxyList(url)
 
     suspend fun loadInfiniteDiagnostics(): Result<String> = daemonClient.getInfiniteDiagnostics()
+
+    // ─── Agy Account (Antigravity CLI OAuth, Vault & Usage) ─────────────────
+
+    fun refreshAgyOverview() {
+        viewModelScope.launch {
+            daemonClient.getAgyOverview().onSuccess { _agyOverview.value = it }
+        }
+    }
+
+    fun switchAgyAccount(profileId: String) {
+        viewModelScope.launch {
+            daemonClient.switchAgyAccount(profileId)
+                .onSuccess {
+                    _agyOverview.value = it
+                    daemonClient.refreshState()
+                    showToast("Switched Agy account")
+                }
+                .onFailure { showToast(it.message ?: "Account switch failed") }
+        }
+    }
+
+    fun logoutAgyAccount(profileId: String) {
+        viewModelScope.launch {
+            daemonClient.logoutAgyAccount(profileId)
+                .onSuccess {
+                    _agyOverview.value = it
+                    daemonClient.refreshState()
+                    showToast("Signed out Agy account")
+                }
+                .onFailure { showToast(it.message ?: "Logout failed") }
+        }
+    }
+
+    fun fetchAgyUsage(profileId: String? = null) {
+        viewModelScope.launch {
+            _agyQuota.value = _agyQuota.value.copy(loading = true, profileId = profileId, error = null)
+            daemonClient.getAgyUsage(profileId)
+                .onSuccess { _agyQuota.value = it }
+                .onFailure {
+                    _agyQuota.value = AgyQuotaData(loading = false, profileId = profileId, error = it.message ?: "Usage check failed")
+                }
+        }
+    }
+
+    fun startAgyOAuth() {
+        viewModelScope.launch {
+            daemonClient.startAgyOAuth()
+                .onSuccess { st ->
+                    _agyOAuth.value = st
+                    startAgyOAuthPolling()
+                }
+                .onFailure {
+                    _agyOAuth.value = AgyOAuthStateData(active = true, error = it.message ?: "Failed starting login")
+                }
+        }
+    }
+
+    private fun startAgyOAuthPolling() {
+        agyOAuthPollJob?.cancel()
+        agyOAuthPollJob = viewModelScope.launch {
+            while (true) {
+                delay(900)
+                val st = daemonClient.getAgyOAuthState().getOrNull() ?: continue
+                val wasActive = _agyOAuth.value.active
+                _agyOAuth.value = st
+                if (!st.active) {
+                    if (wasActive) {
+                        refreshAgyOverview()
+                        daemonClient.refreshState()
+                        showToast("Agy account added")
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    fun submitAgyOAuthCode(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _agyOAuth.value = _agyOAuth.value.copy(verifying = true, error = null)
+            daemonClient.submitAgyOAuthCode(clean)
+                .onFailure {
+                    _agyOAuth.value = _agyOAuth.value.copy(verifying = false, error = it.message ?: "Code submit failed")
+                }
+        }
+    }
+
+    fun cancelAgyOAuth() {
+        agyOAuthPollJob?.cancel()
+        agyOAuthPollJob = null
+        viewModelScope.launch {
+            daemonClient.cancelAgyOAuth()
+            _agyOAuth.value = AgyOAuthStateData()
+        }
+    }
+
+    suspend fun exportAgyVaultBytes(): Result<ByteArray> = daemonClient.exportAgyVaultZip()
+
+    fun exportAgyVault(writeBytes: (ByteArray) -> Result<Unit>) {
+        viewModelScope.launch {
+            daemonClient.exportAgyVaultZip()
+                .onSuccess { bytes ->
+                    val written = withContext(Dispatchers.IO) { writeBytes(bytes) }
+                    written
+                        .onSuccess { showToast("Saved Agy accounts backup") }
+                        .onFailure { showToast(it.message ?: "Could not save backup file") }
+                }
+                .onFailure { showToast(it.message ?: "Backup export failed") }
+        }
+    }
+
+    fun importAgyVaultBytes(bytes: ByteArray) {
+        viewModelScope.launch {
+            daemonClient.importAgyVaultZip(bytes)
+                .onSuccess { (count, overview) ->
+                    _agyOverview.value = overview
+                    daemonClient.refreshState()
+                    showToast("Restored $count Agy account(s)")
+                }
+                .onFailure { showToast(it.message ?: "Restore backup failed") }
+        }
+    }
 
     fun deleteProvider(id: String) {
         viewModelScope.launch {

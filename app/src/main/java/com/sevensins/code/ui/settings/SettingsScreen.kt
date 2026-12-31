@@ -86,6 +86,9 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.AgyOAuthStateData
+import com.sevensins.code.data.AgyOverviewData
+import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.AndroidStorageMode
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
@@ -129,7 +132,7 @@ enum class SettingsPage(
     val icon: ImageVector,
     val keywords: String
 ) {
-    MODELS("Models & Providers", "Custom providers & OpenCode Infinite plugin", "AI Models", Icons.Rounded.AutoAwesome, "models providers api key openai anthropic gemini infinite warp tor fallback discover test"),
+    MODELS("Models & Providers", "Agy Account, Custom Providers & OpenCode Infinite", "AI Models", Icons.Rounded.AutoAwesome, "models providers agy antigravity account google oauth usage quota backup restore api key openai anthropic gemini infinite warp tor fallback discover test"),
     CODING("Coding & Agent", "Auto-approve, skills & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent skills hooks approval behavior auto approve"),
     CONFIG_EDITOR("Config & AGENTS.md", "Edit sevensinscode.json, AGENTS.md & mcp.json", "Your Assistant", Icons.Rounded.Description, "config json sevensinscode agents md mcp editor instructions"),
     CODE_INTEL("Code Intelligence", "Live repository symbol map for current workspace", "Your Assistant", Icons.Rounded.AccountTree, "codegraph repo map symbols index intelligence"),
@@ -151,6 +154,9 @@ enum class SettingsPage(
 @Composable
 fun SettingsScreen(
     initialPage: SettingsPage? = null,
+    agyOverview: AgyOverviewData,
+    agyOAuth: AgyOAuthStateData,
+    agyQuota: AgyQuotaData,
     providers: List<CustomProvider>,
     fallbackModels: List<String>,
     infiniteOverview: InfiniteOverviewData,
@@ -195,6 +201,15 @@ fun SettingsScreen(
     onTestProvider: suspend (String) -> ProviderTestResult,
     onDiscoverModels: suspend (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, headers: List<ProviderCustomHeader>) -> ProviderTestResult,
     onSaveFallbackModels: (String) -> Unit,
+    onRefreshAgy: () -> Unit,
+    onSwitchAgyAccount: (String) -> Unit,
+    onLogoutAgyAccount: (String) -> Unit,
+    onFetchAgyUsage: (String?) -> Unit,
+    onStartAgyOAuth: () -> Unit,
+    onSubmitAgyOAuthCode: (String) -> Unit,
+    onCancelAgyOAuth: () -> Unit,
+    onBackupAgyVault: () -> Unit,
+    onRestoreAgyVault: () -> Unit,
     onRefreshInfinite: (Boolean) -> Unit,
     onRunInfiniteAction: (String) -> Unit,
     onStartInfiniteSidecar: () -> Unit,
@@ -241,6 +256,7 @@ fun SettingsScreen(
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var modelsSubRoute by remember(initialPage) { mutableStateOf(ModelsSubRoute.HUB) }
     var editingProvider by remember { mutableStateOf<CustomProvider?>(null) }
+    var showAddAgyDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var importDraft by remember { mutableStateOf("") }
 
@@ -265,6 +281,7 @@ fun SettingsScreen(
     val topTitle = when {
         currentPage == SettingsPage.MODELS -> when (modelsSubRoute) {
             ModelsSubRoute.HUB -> "Models & Providers"
+            ModelsSubRoute.AGY_ACCOUNTS -> "Agy Account"
             ModelsSubRoute.CUSTOM_PROVIDERS -> "Custom Provider"
             ModelsSubRoute.PROVIDER_EDITOR -> if (editingProvider == null) "Add Provider" else "Edit Provider"
             ModelsSubRoute.OPENCODE_INFINITE -> "OpenCode Infinite"
@@ -291,7 +308,18 @@ fun SettingsScreen(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
             Text(topTitle, style = MaterialTheme.typography.titleLarge, color = scheme.onSurface, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.CUSTOM_PROVIDERS) {
+            if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.AGY_ACCOUNTS) {
+                Button(
+                    onClick = { showAddAgyDialog = true },
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add")
+                }
+            } else if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.CUSTOM_PROVIDERS) {
                 Button(
                     onClick = {
                         editingProvider = null
@@ -364,7 +392,9 @@ fun SettingsScreen(
                                 pages.forEachIndexed { idx, page ->
                                     val badge = when (page) {
                                         SettingsPage.MODELS -> {
-                                            val total = providers.size + if (infiniteOverview.installed) 1 else 0
+                                            val total = providers.size +
+                                                (if (infiniteOverview.installed) 1 else 0) +
+                                                (if (agyOverview.accounts.isNotEmpty()) 1 else 0)
                                             if (total > 0) "$total" else "Setup"
                                         }
                                         SettingsPage.MCP -> if (ecosystem.mcpServers.isNotEmpty()) "${ecosystem.mcpServers.size}" else null
@@ -405,16 +435,36 @@ fun SettingsScreen(
             when (currentPage) {
                 SettingsPage.MODELS -> when (modelsSubRoute) {
                     ModelsSubRoute.HUB -> ModelsProvidersHubPage(
+                        agyOverview = agyOverview,
                         providers = providers,
                         fallbackModels = fallbackModels,
                         infinite = infiniteOverview,
                         infiniteJob = envToolJobs["opencode-infinite"],
                         checkingInfiniteUpdates = checkingInfiniteUpdates,
+                        onOpenAgyAccounts = { modelsSubRoute = ModelsSubRoute.AGY_ACCOUNTS },
                         onOpenCustomProviders = { modelsSubRoute = ModelsSubRoute.CUSTOM_PROVIDERS },
                         onOpenInfiniteSetup = { modelsSubRoute = ModelsSubRoute.OPENCODE_INFINITE },
                         onCheckInfiniteUpdates = { onRefreshInfinite(true) },
                         onRunInfiniteAction = onRunInfiniteAction,
                         onSaveFallbackModels = onSaveFallbackModels
+                    )
+
+                    ModelsSubRoute.AGY_ACCOUNTS -> AgyAccountsPage(
+                        overview = agyOverview,
+                        oauth = agyOAuth,
+                        quota = agyQuota,
+                        showAddDialog = showAddAgyDialog,
+                        onDismissAddDialog = { showAddAgyDialog = false },
+                        onOpenAddDialog = { showAddAgyDialog = true },
+                        onRefresh = onRefreshAgy,
+                        onSwitchAccount = onSwitchAgyAccount,
+                        onLogoutAccount = onLogoutAgyAccount,
+                        onFetchUsage = onFetchAgyUsage,
+                        onStartOAuth = onStartAgyOAuth,
+                        onSubmitOAuthCode = onSubmitAgyOAuthCode,
+                        onCancelOAuth = onCancelAgyOAuth,
+                        onBackupVault = onBackupAgyVault,
+                        onRestoreVault = onRestoreAgyVault
                     )
 
                     ModelsSubRoute.CUSTOM_PROVIDERS -> CustomProvidersListPage(

@@ -791,6 +791,87 @@ class DaemonClient(
     suspend fun refreshInfiniteModels(): Result<List<String>> =
         apiRequest("POST", "/api/infinite/refresh-models").map { parseStringArray(it.optJSONArray("models")) }
 
+    // ─── Agy Account (Antigravity CLI OAuth, Vault & Usage Quota) ───────────
+
+    suspend fun getAgyOverview(): Result<AgyOverviewData> =
+        apiRequest("GET", "/api/agy/overview").map(::parseAgyOverview)
+
+    suspend fun switchAgyAccount(profileId: String): Result<AgyOverviewData> =
+        apiRequest("POST", "/api/agy/switch", JSONObject().put("profile_id", profileId)).map {
+            parseAgyOverview(it.optJSONObject("overview") ?: it)
+        }
+
+    suspend fun logoutAgyAccount(profileId: String): Result<AgyOverviewData> =
+        apiRequest("POST", "/api/agy/logout/${enc(profileId)}").map {
+            parseAgyOverview(it.optJSONObject("overview") ?: it)
+        }
+
+    suspend fun getAgyUsage(profileId: String? = null): Result<AgyQuotaData> {
+        val q = if (!profileId.isNullOrBlank()) "?profile_id=${enc(profileId)}" else ""
+        return apiRequest("GET", "/api/agy/usage$q").map(::parseAgyQuota)
+    }
+
+    suspend fun getAgyOAuthState(): Result<AgyOAuthStateData> =
+        apiRequest("GET", "/api/agy/oauth").map(::parseAgyOAuth)
+
+    suspend fun startAgyOAuth(): Result<AgyOAuthStateData> =
+        apiRequest("POST", "/api/agy/oauth/start").map(::parseAgyOAuth)
+
+    suspend fun submitAgyOAuthCode(code: String): Result<Unit> =
+        apiRequest("POST", "/api/agy/oauth/code", JSONObject().put("code", code)).map { Unit }
+
+    suspend fun cancelAgyOAuth(): Result<Unit> =
+        apiRequest("POST", "/api/agy/oauth/cancel").map { Unit }
+
+    suspend fun exportAgyVaultZip(): Result<ByteArray> = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty() || authToken.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Not connected"))
+        }
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/api/agy/vault/export")
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val txt = resp.body.string()
+                    val msg = runCatching { JSONObject(txt).optString("error", "Export HTTP ${resp.code}") }
+                        .getOrDefault("Export HTTP ${resp.code}")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(resp.body.bytes())
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importAgyVaultZip(bytes: ByteArray): Result<Pair<Int, AgyOverviewData>> = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty() || authToken.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Not connected"))
+        }
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/api/agy/vault/import")
+                .header("Authorization", "Bearer $authToken")
+                .post(bytes.toRequestBody("application/zip".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val txt = resp.body.string()
+                val obj = runCatching { JSONObject(txt) }.getOrElse { JSONObject() }
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(obj.optString("error", "Restore HTTP ${resp.code}")))
+                }
+                val count = obj.optInt("imported_count", 0)
+                val overview = parseAgyOverview(obj.optJSONObject("overview") ?: JSONObject())
+                Result.success(count to overview)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun setFallbackModels(models: List<String>): Result<List<String>> =
         apiRequest(
             "PUT",
@@ -1728,6 +1809,118 @@ class DaemonClient(
             status = status,
             job = job
         )
+    }
+
+    private fun parseAgyOverview(o: JSONObject): AgyOverviewData {
+        val arr = o.optJSONArray("accounts")
+        val accounts = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id", "").trim()
+                    if (id.isNotEmpty()) {
+                        add(
+                            AgyAccountItem(
+                                id = id,
+                                email = item.optString("email", "Account #$id"),
+                                active = item.optBoolean("active", false)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return AgyOverviewData(
+            installed = o.optBoolean("installed", false),
+            activeProfileId = o.optNullableString("active_profile_id"),
+            accounts = accounts,
+            modelsCount = o.optJSONArray("models")?.length() ?: 0
+        )
+    }
+
+    private fun parseAgyOAuth(o: JSONObject): AgyOAuthStateData = AgyOAuthStateData(
+        active = o.optBoolean("active", false),
+        profileId = o.optString("profile_id", ""),
+        authUrl = o.optNullableString("auth_url"),
+        statusMessage = o.optString("status_message", ""),
+        verifying = o.optBoolean("verifying", false),
+        error = o.optNullableString("error")
+    )
+
+    private fun parseAgyQuota(j: JSONObject): AgyQuotaData {
+        val err = j.optNullableString("error")
+        if (!err.isNullOrBlank()) {
+            return AgyQuotaData(loading = false, error = err)
+        }
+        val data = j.optJSONObject("command")?.optJSONObject("data") ?: j
+        val profileId = j.optNullableString("profile_id")
+        val email = j.optNullableString("email") ?: data.optNullableString("email")
+        val tier = data.optNullableString("plan") ?: data.optNullableString("tier")
+        val rows = mutableListOf<AgyQuotaRow>()
+        val groups = data.optJSONArray("groups")
+        if (groups != null) {
+            for (g in 0 until groups.length()) {
+                val grp = groups.optJSONObject(g) ?: continue
+                val gName = grp.optString("name", "Models")
+                val buckets = grp.optJSONArray("buckets") ?: continue
+                for (b in 0 until buckets.length()) {
+                    val bk = buckets.optJSONObject(b) ?: continue
+                    val disabled = bk.optBoolean("disabled", false)
+                    val pct: Int? = when {
+                        disabled -> null
+                        bk.has("remaining_fraction") && !bk.isNull("remaining_fraction") ->
+                            kotlin.math.round(bk.optDouble("remaining_fraction") * 100.0).toInt().coerceIn(0, 100)
+                        bk.has("remainingPercent") && !bk.isNull("remainingPercent") ->
+                            bk.optInt("remainingPercent").coerceIn(0, 100)
+                        else -> null
+                    }
+                    val remainingText = when {
+                        disabled -> "Disabled"
+                        !bk.optNullableString("remaining").isNullOrBlank() -> bk.optString("remaining")
+                        pct != null -> "$pct%"
+                        else -> "?"
+                    }
+                    val resetIso = bk.optNullableString("reset_time") ?: bk.optNullableString("resetTime")
+                    val desc = bk.optNullableString("description")
+                    rows.add(
+                        AgyQuotaRow(
+                            group = gName,
+                            label = bk.optString("name", bk.optString("id", "Limit")),
+                            remaining = remainingText,
+                            percent = pct,
+                            resetAt = formatQuotaReset(resetIso),
+                            description = desc,
+                            disabled = disabled
+                        )
+                    )
+                }
+            }
+        }
+        return AgyQuotaData(
+            loading = false,
+            profileId = profileId,
+            email = email,
+            tier = tier,
+            rows = rows,
+            error = null
+        )
+    }
+
+    private fun formatQuotaReset(iso: String?): String? {
+        if (iso.isNullOrBlank()) return null
+        return runCatching {
+            val instant = java.time.Instant.parse(iso.trim())
+            val zdt = instant.atZone(java.time.ZoneId.systemDefault())
+            val fmt = java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", java.util.Locale.getDefault())
+            val diffSec = java.time.Duration.between(java.time.Instant.now(), instant).seconds
+            val rel = when {
+                diffSec <= 0 -> "soon"
+                diffSec < 3600 -> "${(diffSec / 60).coerceAtLeast(1)}m"
+                diffSec < 86400 -> "${diffSec / 3600}h ${(diffSec % 3600) / 60}m"
+                else -> "${diffSec / 86400}d ${(diffSec % 86400) / 3600}h"
+            }
+            "Resets in $rel · ${fmt.format(zdt)}"
+        }.getOrElse { "Resets at $iso" }
     }
 
     private fun parseProviderTest(o: JSONObject): ProviderTestResult = ProviderTestResult(

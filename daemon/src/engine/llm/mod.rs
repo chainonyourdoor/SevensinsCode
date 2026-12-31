@@ -61,7 +61,9 @@ impl ThinkingLevel {
             Self::Medium => Some("medium"),
             Self::High => Some("high"),
             Self::XHigh | Self::Max => {
-                if lower.contains("gpt-5.2")
+                if lower.contains("gpt-6")
+                    || lower.contains("astra")
+                    || lower.contains("gpt-5.2")
                     || lower.contains("gpt-5.3")
                     || lower.contains("gpt-5.4")
                     || lower.contains("gpt-5-pro")
@@ -142,8 +144,10 @@ pub fn thinking_options_for_model(
         return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH];
     }
 
-    // OpenAI GPT-5.2+ / Codex / o3 / o4 -> supports xhigh
-    if raw_model.contains("gpt-5.2")
+    // OpenAI GPT-6 / Astra / GPT-5.2+ / Codex / o3 / o4 -> supports xhigh
+    if raw_model.contains("gpt-6")
+        || raw_model.contains("astra")
+        || raw_model.contains("gpt-5.2")
         || raw_model.contains("gpt-5.3")
         || raw_model.contains("gpt-5.4")
         || raw_model.contains("gpt-5-pro")
@@ -154,8 +158,18 @@ pub fn thinking_options_for_model(
         return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH, OPT_XHIGH];
     }
 
-    // Gemini 2.5 / 3 / 3.5 Pro & Flash
-    if raw_model.contains("gemini-3") || raw_model.contains("gemini-2.5") || api_mode == Some(ApiMode::GeminiCompatible) {
+    // Gemini 2.5 / 3 / 3.5 / 4 / Neon / Helium / Hydrogen / Carbon
+    if raw_model.contains("neon") || raw_model.contains("helium") || raw_model.contains("hydrogen") {
+        return vec![OPT_LOW, OPT_MED, OPT_HIGH, OPT_XHIGH];
+    }
+    if raw_model.contains("carbon") {
+        return vec![OPT_LOW, OPT_MED, OPT_HIGH];
+    }
+    if raw_model.contains("gemini-3")
+        || raw_model.contains("gemini-4")
+        || raw_model.contains("gemini-2.5")
+        || api_mode == Some(ApiMode::GeminiCompatible)
+    {
         if raw_model.contains("pro") || raw_model.contains("3.5") || raw_model.contains("ultra") {
             return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH, OPT_MAX];
         }
@@ -412,6 +426,12 @@ mod tests {
             .map(|(v, _, _)| v)
             .collect();
         assert_eq!(gpt54, vec!["off", "low", "medium", "high", "xhigh"]);
+
+        let astra: Vec<&str> = thinking_options_for_model("xingchiapi/gpt-6.3-astra", Some(ApiMode::OpenaiResponses))
+            .into_iter()
+            .map(|(v, _, _)| v)
+            .collect();
+        assert_eq!(astra, vec!["off", "low", "medium", "high", "xhigh"]);
 
         let gpt4o: Vec<&str> = thinking_options_for_model("openai/gpt-4o", Some(ApiMode::OpenaiCompatible))
             .into_iter()

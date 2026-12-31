@@ -1,3 +1,4 @@
+mod agy;
 mod auth;
 mod config;
 mod ecosystem;
@@ -78,6 +79,7 @@ async fn main() {
         bind_addr: bind.clone(),
         instance_id,
         tool_jobs: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        agy_oauth: crate::agy::AgyOAuthManager::default(),
     };
 
     let app = build_router(state, token);
