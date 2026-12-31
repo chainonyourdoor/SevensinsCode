@@ -29,16 +29,44 @@ const AGY_RELEASE_API_URL: &str =
 
 const AGY_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
 const VAULT_ENTRY_LIMIT: usize = 4 * 1024 * 1024;
-const AGY_AUTH_FILES: [&str; 8] = [
+const AGY_AUTH_FILES: [&str; 10] = [
     "antigravity-oauth-token-unified",
     "antigravity-oauth-token-unified-session",
     "installation_id",
     "jetski_state.pbtxt",
+    "antigravity_state.pbtxt",
+    "settings.json",
     "cache/default_project_id.txt",
     "cache/onboarding.json",
     "google_accounts.json",
     "oauth_creds.json",
 ];
+
+/// Applies the container-safe environment required by the Go-based `agy` binary:
+/// - `GODEBUG=netdns=cgo`: forces glibc DNS resolution inside Droidspaces Linux containers
+/// - `AGY_AUTO_UPDATE=0`: prevents background self-update stalls on every invocation
+/// - strips Gemini/Google API-key env vars so OAuth auth isn't hijacked
+pub(crate) fn configure_agy_cmd(cmd: &mut Command, home: &Path) {
+    let base_path = std::env::var("PATH").unwrap_or_default();
+    let path_val = if base_path.contains("/usr/local/bin") {
+        base_path
+    } else if base_path.is_empty() {
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string()
+    } else {
+        format!("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:{base_path}")
+    };
+    cmd.env("HOME", home)
+        .env("PATH", path_val)
+        .env("GODEBUG", "netdns=cgo")
+        .env("AGY_AUTO_UPDATE", "0")
+        .env("NO_COLOR", "1")
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .env_remove("GOOGLE_GEMINI_BASE_URL")
+        .kill_on_drop(true);
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgyCatalogModel {
@@ -510,16 +538,13 @@ pub async fn probe_profile_email(paths: &DaemonPaths, profile_id: &str) -> Optio
     } else {
         agy_profile_home(paths, profile_id)
     };
-    let out = tokio::time::timeout(
-        Duration::from_secs(12),
-        Command::new(bin)
-            .args(["login", "--status"])
-            .env("HOME", &home)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(["login", "--status"]).stdin(Stdio::null());
+    configure_agy_cmd(&mut cmd, &home);
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -657,14 +682,10 @@ pub async fn fetch_and_cache_agy_models(paths: &DaemonPaths) -> Vec<AgyCatalogMo
     if !has_agy_token(&agy_live_auth_dir(paths)) {
         return Vec::new();
     }
-    let out = tokio::time::timeout(
-        Duration::from_secs(20),
-        Command::new(bin)
-            .arg("models")
-            .env("HOME", &paths.home_dir)
-            .output(),
-    )
-    .await;
+    let mut cmd = Command::new(bin);
+    cmd.arg("models").stdin(Stdio::null());
+    configure_agy_cmd(&mut cmd, &paths.home_dir);
+    let out = tokio::time::timeout(Duration::from_secs(45), cmd.output()).await;
 
     if let Ok(Ok(o)) = out {
         let text = format!(
@@ -793,14 +814,10 @@ pub async fn fetch_agy_usage(paths: &DaemonPaths, profile_id: Option<&str>) -> V
         None => probe_profile_email(paths, &pid).await,
     };
 
-    let out = tokio::time::timeout(
-        Duration::from_secs(20),
-        Command::new(bin)
-            .args(["usage", "--json"])
-            .env("HOME", &home)
-            .output(),
-    )
-    .await;
+    let mut cmd = Command::new(bin);
+    cmd.args(["usage", "--json"]).stdin(Stdio::null());
+    configure_agy_cmd(&mut cmd, &home);
+    let out = tokio::time::timeout(Duration::from_secs(45), cmd.output()).await;
 
     match out {
         Ok(Ok(o)) => {
@@ -816,12 +833,19 @@ pub async fn fetch_agy_usage(paths: &DaemonPaths, profile_id: Option<&str>) -> V
                     return parsed;
                 }
             }
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            json!({
-                "error": if err.is_empty() { "Failed to parse agy usage output".to_string() } else { err }
-            })
+            let stderr_txt = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let stdout_txt = raw.trim().to_string();
+            let err = if !stderr_txt.is_empty() {
+                stderr_txt
+            } else if !stdout_txt.is_empty() {
+                stdout_txt
+            } else {
+                "Failed to parse agy usage output".to_string()
+            };
+            json!({ "error": err })
         }
-        _ => json!({ "error": "agy usage timed out" }),
+        Ok(Err(e)) => json!({ "error": format!("Failed running agy usage: {e}") }),
+        Err(_) => json!({ "error": "agy usage timed out (45s)" }),
     }
 }
 
@@ -842,15 +866,13 @@ fn normalize_version_str(raw: &str) -> Option<String> {
 
 pub async fn detect_installed_version(paths: &DaemonPaths) -> Option<String> {
     let bin = find_agy_binary(paths)?;
-    let out = tokio::time::timeout(
-        Duration::from_secs(4),
-        Command::new(&bin)
-            .arg("--version")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await;
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_agy_cmd(&mut cmd, &paths.home_dir);
+    let out = tokio::time::timeout(Duration::from_secs(6), cmd.output()).await;
     if let Ok(Ok(o)) = out {
         if o.status.success() {
             let stdout = String::from_utf8_lossy(&o.stdout);
@@ -1259,14 +1281,14 @@ impl AgyOAuthManager {
         let profile_home = agy_profile_home(&paths, &profile_id);
         fs::create_dir_all(&profile_home).map_err(|e| e.to_string())?;
 
-        let mut child = Command::new(bin)
-            .args(["login", "--no-browser"])
+        let mut cmd = Command::new(bin);
+        cmd.args(["login", "--no-browser"])
             .current_dir(&profile_home)
-            .env("HOME", &profile_home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
+            .stderr(Stdio::piped());
+        configure_agy_cmd(&mut cmd, &profile_home);
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed launching agy login: {e}"))?;
 
@@ -1522,14 +1544,13 @@ pub fn spawn_clean_agy_conversation(paths: DaemonPaths, conv_id: String) {
         let Some(bin) = find_agy_binary(&paths) else {
             return;
         };
-        let _ = Command::new(bin)
-            .args(["conversations", "clean", "-y", "--", &conv_id])
-            .env("HOME", &paths.home_dir)
+        let mut cmd = Command::new(bin);
+        cmd.args(["conversations", "clean", "-y", "--", &conv_id])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        configure_agy_cmd(&mut cmd, &paths.home_dir);
+        let _ = cmd.status().await;
     });
 }
 
@@ -1607,10 +1628,10 @@ where
     if cwd.is_dir() {
         cmd.current_dir(cwd);
     }
-    cmd.env("HOME", &paths.home_dir)
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    configure_agy_cmd(&mut cmd, &paths.home_dir);
 
     let mut child = cmd
         .spawn()

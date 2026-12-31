@@ -218,14 +218,10 @@ impl AgyAcpClient {
         let mut cmd = Command::new(&bin);
         cmd.arg("acp")
             .current_dir(&effective_cwd)
-            .env("HOME", &self.paths.home_dir)
-            .env_remove("GEMINI_API_KEY")
-            .env_remove("GOOGLE_API_KEY")
-            .env_remove("GOOGLE_GEMINI_BASE_URL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stderr(Stdio::null());
+        crate::agy::configure_agy_cmd(&mut cmd, &self.paths.home_dir);
 
         let mut child = cmd
             .spawn()
