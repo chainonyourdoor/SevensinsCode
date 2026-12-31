@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +87,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.AgentProfileDetail
 import com.sevensins.code.data.AgyOAuthStateData
 import com.sevensins.code.data.AgyOverviewData
 import com.sevensins.code.data.AgyQuotaData
@@ -105,6 +107,7 @@ import com.sevensins.code.data.EnvToolJobData
 import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.InfiniteOptionsData
 import com.sevensins.code.data.InfiniteOverviewData
+import com.sevensins.code.data.ProfilesOverviewData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
@@ -136,6 +139,7 @@ enum class SettingsPage(
     val keywords: String
 ) {
     MODELS("Models & Providers", "Agy Account, Custom Providers & OpenCode Infinite", "AI Models", Icons.Rounded.AutoAwesome, "models providers agy antigravity account google oauth usage quota backup restore api key openai anthropic gemini infinite warp tor fallback discover test"),
+    AGENT_PROFILES("Agent Profiles", "SOUL.md, AGENTS.md, profile memory & self-learned skills", "Your Assistant", Icons.Rounded.SmartToy, "agent profile soul md agents md memory skills learn persona hermes"),
     CODING("Coding & Agent", "Auto-approve, skills & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent skills hooks approval behavior auto approve"),
     CONFIG_EDITOR("Config & AGENTS.md", "Edit sevensinscode.json, AGENTS.md & mcp.json", "Your Assistant", Icons.Rounded.Description, "config json sevensinscode agents md mcp editor instructions"),
     CODE_INTEL("Code Intelligence", "Live repository symbol map for current workspace", "Your Assistant", Icons.Rounded.AccountTree, "codegraph repo map symbols index intelligence"),
@@ -160,6 +164,8 @@ fun SettingsScreen(
     agyOverview: AgyOverviewData,
     agyOAuth: AgyOAuthStateData,
     agyQuota: AgyQuotaData,
+    profilesOverview: ProfilesOverviewData,
+    selectedProfileDetail: AgentProfileDetail?,
     providers: List<CustomProvider>,
     fallbackModels: List<String>,
     infiniteOverview: InfiniteOverviewData,
@@ -217,6 +223,20 @@ fun SettingsScreen(
     onCancelAgyOAuth: () -> Unit,
     onBackupAgyVault: () -> Unit,
     onRestoreAgyVault: () -> Unit,
+    onRefreshProfiles: () -> Unit,
+    onOpenProfileDetail: (String) -> Unit,
+    onCloseProfileDetail: () -> Unit,
+    onCreateProfile: (name: String, description: String, autoLearnSkills: Boolean) -> Unit,
+    onUpdateProfileMeta: (id: String, name: String, description: String, autoLearnSkills: Boolean) -> Unit,
+    onActivateProfile: (String) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onSaveProfileFile: (id: String, target: String, content: String) -> Unit,
+    onAddProfileMemory: (id: String, content: String) -> Unit,
+    onDeleteProfileMemory: (id: String, memId: String) -> Unit,
+    onUpsertProfileSkill: (id: String, slug: String?, name: String, description: String, content: String) -> Unit,
+    onDeleteProfileSkill: (id: String, slug: String) -> Unit,
+    onApprovePendingSkill: (String) -> Unit,
+    onDismissPendingSkill: (String) -> Unit,
     onRefreshInfinite: (Boolean) -> Unit,
     onRunInfiniteAction: (String) -> Unit,
     onStartInfiniteSidecar: () -> Unit,
@@ -265,10 +285,13 @@ fun SettingsScreen(
     var modelsSubRoute by remember(initialPage) { mutableStateOf(ModelsSubRoute.HUB) }
     var editingProvider by remember { mutableStateOf<CustomProvider?>(null) }
     var showAddAgyDialog by remember { mutableStateOf(false) }
+    var showCreateProfileDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     fun navigateBackOneStep() {
-        if (currentPage == SettingsPage.MODELS && modelsSubRoute != ModelsSubRoute.HUB) {
+        if (currentPage == SettingsPage.AGENT_PROFILES && selectedProfileDetail != null) {
+            onCloseProfileDetail()
+        } else if (currentPage == SettingsPage.MODELS && modelsSubRoute != ModelsSubRoute.HUB) {
             modelsSubRoute = when (modelsSubRoute) {
                 ModelsSubRoute.PROVIDER_EDITOR -> ModelsSubRoute.CUSTOM_PROVIDERS
                 else -> ModelsSubRoute.HUB
@@ -286,6 +309,7 @@ fun SettingsScreen(
     }
 
     val topTitle = when {
+        currentPage == SettingsPage.AGENT_PROFILES && selectedProfileDetail != null -> selectedProfileDetail.name
         currentPage == SettingsPage.MODELS -> when (modelsSubRoute) {
             ModelsSubRoute.HUB -> "Models & Providers"
             ModelsSubRoute.AGY_ACCOUNTS -> "Agy Account"
@@ -315,7 +339,18 @@ fun SettingsScreen(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
             Text(topTitle, style = MaterialTheme.typography.titleLarge, color = scheme.onSurface, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.AGY_ACCOUNTS) {
+            if (currentPage == SettingsPage.AGENT_PROFILES && selectedProfileDetail == null) {
+                Button(
+                    onClick = { showCreateProfileDialog = true },
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New")
+                }
+            } else if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.AGY_ACCOUNTS) {
                 Button(
                     onClick = { showAddAgyDialog = true },
                     shapes = ButtonDefaults.shapes(),
@@ -403,6 +438,13 @@ fun SettingsScreen(
                                                 (if (infiniteOverview.installed) 1 else 0) +
                                                 (if (agyOverview.accounts.isNotEmpty()) 1 else 0)
                                             if (total > 0) "$total" else "Setup"
+                                        }
+                                        SettingsPage.AGENT_PROFILES -> {
+                                            if (profilesOverview.pendingSkills.isNotEmpty()) {
+                                                "${profilesOverview.pendingSkills.size} new"
+                                            } else {
+                                                profilesOverview.active.name.take(14).ifBlank { null }
+                                            }
                                         }
                                         SettingsPage.MCP -> if (ecosystem.mcpServers.isNotEmpty()) "${ecosystem.mcpServers.size}" else null
                                         SettingsPage.MEMORY -> if (memories.isNotEmpty()) "${memories.size}" else null
@@ -531,6 +573,36 @@ fun SettingsScreen(
                         onFetchProxyList = onFetchInfiniteProxyList,
                         onLoadDiagnostics = onLoadInfiniteDiagnostics
                     )
+                }
+
+                SettingsPage.AGENT_PROFILES -> {
+                    if (selectedProfileDetail != null) {
+                        AgentProfileEditorPage(
+                            detail = selectedProfileDetail,
+                            pendingSkills = profilesOverview.pendingSkills,
+                            onUpdateMeta = onUpdateProfileMeta,
+                            onSaveFile = onSaveProfileFile,
+                            onAddMemory = onAddProfileMemory,
+                            onDeleteMemory = onDeleteProfileMemory,
+                            onUpsertSkill = onUpsertProfileSkill,
+                            onDeleteSkill = onDeleteProfileSkill,
+                            onApproveSkill = onApprovePendingSkill,
+                            onDismissSkill = onDismissPendingSkill
+                        )
+                    } else {
+                        AgentProfilesHubPage(
+                            overview = profilesOverview,
+                            showCreateDialog = showCreateProfileDialog,
+                            onDismissCreateDialog = { showCreateProfileDialog = false },
+                            onRefresh = onRefreshProfiles,
+                            onCreateProfile = onCreateProfile,
+                            onActivateProfile = onActivateProfile,
+                            onEditProfile = onOpenProfileDetail,
+                            onDeleteProfile = onDeleteProfile,
+                            onApproveSkill = onApprovePendingSkill,
+                            onDismissSkill = onDismissPendingSkill
+                        )
+                    }
                 }
 
                 SettingsPage.CODING -> {

@@ -1015,40 +1015,122 @@ impl AgyOAuthManager {
 // Agy Headless Streaming Execution (`agy --output-format stream-json`)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MappedExternalSession {
+    pub external_id: String,
+    #[serde(default)]
+    pub last_synced_msg_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum StoredSessionEntry {
+    Legacy(String),
+    Full(MappedExternalSession),
+}
+
 fn agy_sessions_file(paths: &DaemonPaths) -> PathBuf {
     paths.data_dir.join("agy_sessions.json")
 }
 
-fn load_mapped_agy_conv(paths: &DaemonPaths, local_sid: &str) -> Option<String> {
-    let raw = fs::read_to_string(agy_sessions_file(paths)).ok()?;
-    let map: HashMap<String, String> = serde_json::from_str(&raw).ok()?;
-    map.get(local_sid).cloned().filter(|s| !s.trim().is_empty())
+fn read_agy_session_map(paths: &DaemonPaths) -> HashMap<String, MappedExternalSession> {
+    let Ok(raw) = fs::read_to_string(agy_sessions_file(paths)) else {
+        return HashMap::new();
+    };
+    let Ok(raw_map) = serde_json::from_str::<HashMap<String, StoredSessionEntry>>(&raw) else {
+        return HashMap::new();
+    };
+    raw_map
+        .into_iter()
+        .filter_map(|(k, v)| match v {
+            StoredSessionEntry::Legacy(id) if !id.trim().is_empty() => Some((
+                k,
+                MappedExternalSession {
+                    external_id: id,
+                    last_synced_msg_count: 0,
+                },
+            )),
+            StoredSessionEntry::Full(entry) if !entry.external_id.trim().is_empty() => {
+                Some((k, entry))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
-fn save_mapped_agy_conv(paths: &DaemonPaths, local_sid: &str, conv_id: &str) {
+pub fn load_mapped_agy_session(paths: &DaemonPaths, local_sid: &str) -> Option<MappedExternalSession> {
+    read_agy_session_map(paths).remove(local_sid)
+}
+
+pub fn save_mapped_agy_session(
+    paths: &DaemonPaths,
+    local_sid: &str,
+    conv_id: &str,
+    last_synced_msg_count: usize,
+) {
     let _ = paths.ensure_dirs();
-    let mut map: HashMap<String, String> = fs::read_to_string(agy_sessions_file(paths))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    map.insert(local_sid.to_string(), conv_id.to_string());
+    let mut map = read_agy_session_map(paths);
+    map.insert(
+        local_sid.to_string(),
+        MappedExternalSession {
+            external_id: conv_id.to_string(),
+            last_synced_msg_count,
+        },
+    );
     if let Ok(json) = serde_json::to_string_pretty(&map) {
         let _ = atomic_write(&agy_sessions_file(paths), json.as_bytes(), 0o600);
     }
 }
 
-pub fn forget_mapped_agy_conv(paths: &DaemonPaths, local_sid: &str) {
-    let Some(mut map) = fs::read_to_string(agy_sessions_file(paths))
-        .ok()
-        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
-    else {
-        return;
-    };
-    if map.remove(local_sid).is_some() {
+pub fn update_mapped_agy_sync_count(paths: &DaemonPaths, local_sid: &str, count: usize) {
+    let mut map = read_agy_session_map(paths);
+    if let Some(entry) = map.get_mut(local_sid) {
+        entry.last_synced_msg_count = count;
         if let Ok(json) = serde_json::to_string_pretty(&map) {
             let _ = atomic_write(&agy_sessions_file(paths), json.as_bytes(), 0o600);
         }
     }
+}
+
+fn load_mapped_agy_conv(paths: &DaemonPaths, local_sid: &str) -> Option<String> {
+    load_mapped_agy_session(paths, local_sid).map(|e| e.external_id)
+}
+
+fn save_mapped_agy_conv(paths: &DaemonPaths, local_sid: &str, conv_id: &str) {
+    let prev = load_mapped_agy_session(paths, local_sid)
+        .map(|e| e.last_synced_msg_count)
+        .unwrap_or(0);
+    save_mapped_agy_session(paths, local_sid, conv_id, prev);
+}
+
+pub fn forget_mapped_agy_conv(paths: &DaemonPaths, local_sid: &str) -> Option<String> {
+    let mut map = read_agy_session_map(paths);
+    let removed = map.remove(local_sid);
+    if removed.is_some() {
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = atomic_write(&agy_sessions_file(paths), json.as_bytes(), 0o600);
+        }
+    }
+    removed.map(|e| e.external_id)
+}
+
+pub fn spawn_clean_agy_conversation(paths: DaemonPaths, conv_id: String) {
+    if conv_id.trim().is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        let Some(bin) = find_agy_binary(&paths) else {
+            return;
+        };
+        let _ = Command::new(bin)
+            .args(["conversations", "clean", "-y", "--", &conv_id])
+            .env("HOME", &paths.home_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    });
 }
 
 #[derive(Debug, Clone, Default)]

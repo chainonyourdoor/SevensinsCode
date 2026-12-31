@@ -109,6 +109,7 @@ pub struct RunParams {
     pub db: Arc<EngineDb>,
     pub mcp: Arc<McpHub>,
     pub device_bridge: Arc<DeviceBridge>,
+    pub agy_acp: Arc<crate::agy_acp::AgyAcpClient>,
     pub http: Client,
     pub events: broadcast::Sender<Value>,
     pub active_session_id: Arc<Mutex<Option<String>>>,
@@ -164,20 +165,45 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     }
     let _ = params.db.upsert_message(&sid, assistant_seq, &assistant_msg);
 
-    // Route Agy Account models through local Antigravity CLI (`agy --output-format stream-json`)
+    // Route Agy Account models through persistent `agy acp` (with shared profile, memory,
+    // cross-model handoff, multimodal attachments, interactive permissions & undo checkpoints!)
     if effective_model_ref.starts_with(&format!("{}/", crate::agy::AGY_PROVIDER_ID)) {
         let is_auto = *params.auto_approve.lock().unwrap()
             || matches!(perm_mode, PermissionMode::FullAuto | PermissionMode::FullAccess);
-        let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
+        let latest_attachments: Vec<AttachmentRef> = initial_ui_msgs
+            .iter()
+            .rev()
+            .find(|m| m.role == "USER")
+            .map(|m| m.attachments.clone())
+            .unwrap_or_default();
+
+        let last_synced = crate::agy::load_mapped_agy_session(&params.paths, &sid)
+            .map(|m| m.last_synced_msg_count)
+            .unwrap_or(0);
+        let enriched_prompt = build_external_prompt_with_handoff(
+            &params.paths,
+            &params.db,
+            &session,
+            &cwd_path,
+            &initial_ui_msgs,
+            last_synced,
+            &latest_user_text,
+        );
+        let before_snap = snapshot_workspace_files(&cwd_path);
+
         let events_c = params.events.clone();
+        let active_sid_c = Arc::clone(&params.active_session_id);
+        let sid_c = sid.clone();
         let run_c = Arc::clone(&params.run);
         let aid_c = assistant_id.clone();
+        let agy_acp_c = Arc::clone(&params.agy_acp);
 
-        let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<crate::agy::AgyStreamChunk>();
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel::<crate::agy_acp::AgyAcpEvent>();
         let forwarder = tokio::spawn(async move {
-            while let Some(ch) = chunk_rx.recv().await {
-                match ch {
-                    crate::agy::AgyStreamChunk::Thought(t) => {
+            while let Some(ev) = acp_rx.recv().await {
+                let is_viewed = active_sid_c.lock().await.as_deref() == Some(sid_c.as_str());
+                match ev {
+                    crate::agy_acp::AgyAcpEvent::Thought(t) => {
                         {
                             let mut live = run_c.live_messages.lock().await;
                             if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
@@ -194,7 +220,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             }));
                         }
                     }
-                    crate::agy::AgyStreamChunk::Text(t) => {
+                    crate::agy_acp::AgyAcpEvent::Text(t) => {
                         {
                             let mut live = run_c.live_messages.lock().await;
                             if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
@@ -211,11 +237,12 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             }));
                         }
                     }
-                    crate::agy::AgyStreamChunk::Tool {
+                    crate::agy_acp::AgyAcpEvent::Tool {
                         id,
                         name,
                         title,
                         status,
+                        kind,
                         raw_input,
                         raw_output,
                     } => {
@@ -224,7 +251,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             name: name.clone(),
                             title: title.clone(),
                             status: status.clone(),
-                            kind: "tool".to_string(),
+                            kind: kind.clone(),
                             raw_input: raw_input.clone(),
                             raw_output: raw_output.clone(),
                         };
@@ -247,33 +274,217 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                                     "name": name,
                                     "title": title,
                                     "status": status,
-                                    "kind": "tool",
+                                    "kind": kind,
                                     "rawInput": raw_input,
                                     "rawOutput": raw_output
                                 }
                             }));
                         }
                     }
+                    crate::agy_acp::AgyAcpEvent::Plan(entries) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.plan = entries.clone();
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "plan",
+                                    "entries": entries
+                                }
+                            }));
+                        }
+                    }
+                    crate::agy_acp::AgyAcpEvent::Usage { used, size } => {
+                        if is_viewed && size > 0 {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "usage_update",
+                                    "used": used,
+                                    "size": size
+                                }
+                            }));
+                        }
+                    }
+                    crate::agy_acp::AgyAcpEvent::PermissionRequest {
+                        rpc_id,
+                        rpc_id_str,
+                        title,
+                        name,
+                        detail,
+                        options,
+                    } => {
+                        let perm = PendingPermission {
+                            rpc_id: rpc_id.clone(),
+                            rpc_id_str: rpc_id_str.clone(),
+                            session_id: sid_c.clone(),
+                            tool_title: title,
+                            tool_name: name,
+                            tool_detail: detail,
+                            options,
+                            created_at: chrono::Utc::now().timestamp_millis(),
+                        };
+                        let (tx, rx) = oneshot::channel::<String>();
+                        run_c
+                            .pending_permissions
+                            .lock()
+                            .await
+                            .insert(rpc_id_str.clone(), perm.clone());
+                        run_c
+                            .permission_waiters
+                            .lock()
+                            .await
+                            .insert(rpc_id_str.clone(), tx);
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "permission_request",
+                                "permission": perm
+                            }));
+                        }
+                        let agy_acp_reply = Arc::clone(&agy_acp_c);
+                        let ev_reply = events_c.clone();
+                        let rid_reply = rpc_id_str.clone();
+                        tokio::spawn(async move {
+                            let chosen = rx.await.unwrap_or_else(|_| "reject".to_string());
+                            let _ = agy_acp_reply.respond_permission(rpc_id, &chosen).await;
+                            let _ = ev_reply.send(json!({
+                                "type": "permission_resolved",
+                                "rpc_id": rid_reply
+                            }));
+                        });
+                    }
                 }
             }
         });
 
-        let agy_res = crate::agy::run_agy_turn(
-            &params.paths,
-            &sid,
-            &cwd_path,
-            &effective_model_ref,
-            thinking.as_str(),
-            &session.mode,
-            &latest_user_text,
-            is_auto,
-            params.cancel_rx.clone(),
-            move |ch| {
-                let _ = chunk_tx.send(ch);
-            },
-        )
-        .await;
+        let acp_res = params
+            .agy_acp
+            .run_turn(
+                &sid,
+                &cwd_path,
+                &effective_model_ref,
+                thinking.as_str(),
+                &session.mode,
+                &enriched_prompt,
+                &latest_attachments,
+                is_auto,
+                params.cancel_rx.clone(),
+                acp_tx,
+            )
+            .await;
         let _ = forwarder.await;
+
+        // Clean up any dangling ACP permission prompts on turn exit/cancel
+        {
+            params.run.pending_permissions.lock().await.clear();
+            params.run.permission_waiters.lock().await.clear();
+        }
+
+        // Transparent fallback to headless stream-json ONLY if persistent ACP failed before streaming
+        let agy_res = match acp_res {
+            Ok(out) => Ok(out),
+            Err(acp_err) if !acp_err.eq_ignore_ascii_case("Cancelled") => {
+                let already_streamed = {
+                    let live = params.run.live_messages.lock().await;
+                    live.iter()
+                        .find(|m| m.id == assistant_id)
+                        .is_some_and(|m| !m.text.is_empty() || !m.tools.is_empty())
+                };
+                if already_streamed {
+                    Err(acp_err)
+                } else {
+                    let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
+                    let events_fb = params.events.clone();
+                    let run_fb = Arc::clone(&params.run);
+                    let aid_fb = assistant_id.clone();
+                    let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<crate::agy::AgyStreamChunk>();
+                    let fb_fwd = tokio::spawn(async move {
+                        while let Some(ch) = chunk_rx.recv().await {
+                            match ch {
+                                crate::agy::AgyStreamChunk::Thought(t) => {
+                                    {
+                                        let mut live = run_fb.live_messages.lock().await;
+                                        if let Some(m) = live.iter_mut().find(|m| m.id == aid_fb) {
+                                            m.thought.push_str(&t);
+                                        }
+                                    }
+                                    if is_viewed {
+                                        let _ = events_fb.send(json!({
+                                            "type": "update",
+                                            "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }
+                                        }));
+                                    }
+                                }
+                                crate::agy::AgyStreamChunk::Text(t) => {
+                                    {
+                                        let mut live = run_fb.live_messages.lock().await;
+                                        if let Some(m) = live.iter_mut().find(|m| m.id == aid_fb) {
+                                            m.text.push_str(&t);
+                                        }
+                                    }
+                                    if is_viewed {
+                                        let _ = events_fb.send(json!({
+                                            "type": "update",
+                                            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }
+                                        }));
+                                    }
+                                }
+                                crate::agy::AgyStreamChunk::Tool { id, name, title, status, raw_input, raw_output } => {
+                                    let tc = ToolCallState {
+                                        tool_call_id: id.clone(), name: name.clone(), title: title.clone(),
+                                        status: status.clone(), kind: "tool".to_string(),
+                                        raw_input: raw_input.clone(), raw_output: raw_output.clone(),
+                                    };
+                                    {
+                                        let mut live = run_fb.live_messages.lock().await;
+                                        if let Some(m) = live.iter_mut().find(|m| m.id == aid_fb) {
+                                            if let Some(slot) = m.tools.iter_mut().find(|x| x.tool_call_id == id) {
+                                                *slot = tc;
+                                            } else {
+                                                m.tools.push(tc);
+                                            }
+                                        }
+                                    }
+                                    if is_viewed {
+                                        let _ = events_fb.send(json!({
+                                            "type": "update",
+                                            "update": {
+                                                "sessionUpdate": "tool_call_update",
+                                                "toolCallId": id, "name": name, "title": title,
+                                                "status": status, "kind": "tool",
+                                                "rawInput": raw_input, "rawOutput": raw_output
+                                            }
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    let fb_res = crate::agy::run_agy_turn(
+                        &params.paths,
+                        &sid,
+                        &cwd_path,
+                        &effective_model_ref,
+                        thinking.as_str(),
+                        &session.mode,
+                        &enriched_prompt,
+                        is_auto,
+                        params.cancel_rx.clone(),
+                        move |ch| {
+                            let _ = chunk_tx.send(ch);
+                        },
+                    )
+                    .await;
+                    let _ = fb_fwd.await;
+                    fb_res
+                }
+            }
+            Err(cancelled) => Err(cancelled),
+        };
 
         let turn_error = match agy_res {
             Ok(out) => {
@@ -296,10 +507,25 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                     status: "ok".to_string(),
                     created_at: chrono::Utc::now().timestamp_millis(),
                 });
+                crate::agy::update_mapped_agy_sync_count(
+                    &params.paths,
+                    &sid,
+                    initial_ui_msgs.len() + 1,
+                );
                 None
             }
             Err(e) => Some(e),
         };
+
+        record_external_checkpoints(&params.db, &sid, &assistant_id, &cwd_path, &before_snap);
+        finalize_turn_skill_proposals(
+            &params.paths,
+            &sid,
+            &params.run,
+            &assistant_id,
+            &params.events,
+        )
+        .await;
 
         {
             let mut live = params.run.live_messages.lock().await;
@@ -321,6 +547,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     }
 
     // Route OpenCode Infinite free models through the local OpenCode + infinite-sidecar gate
+    // (with shared Agent Profile, Memory, Rules, Cross-Model Handoff & Undo Checkpoints!)
     if effective_model_ref.starts_with(&format!("{}/", crate::infinite::INFINITE_PROVIDER_ID)) {
         let att_paths: Vec<String> = initial_ui_msgs
             .iter()
@@ -330,6 +557,19 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             .unwrap_or_default();
         let is_auto = *params.auto_approve.lock().unwrap()
             || matches!(perm_mode, PermissionMode::FullAuto | PermissionMode::FullAccess);
+        let last_synced = crate::infinite::load_mapped_infinite_session(&params.paths, &sid)
+            .map(|m| m.last_synced_msg_count)
+            .unwrap_or(0);
+        let enriched_prompt = build_external_prompt_with_handoff(
+            &params.paths,
+            &params.db,
+            &session,
+            &cwd_path,
+            &initial_ui_msgs,
+            last_synced,
+            &latest_user_text,
+        );
+        let before_snap = snapshot_workspace_files(&cwd_path);
         let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
         let events_c = params.events.clone();
         let run_c = Arc::clone(&params.run);
@@ -427,7 +667,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             &cwd_path,
             &effective_model_ref,
             thinking.as_str(),
-            &latest_user_text,
+            &enriched_prompt,
             &att_paths,
             is_auto,
             params.cancel_rx.clone(),
@@ -459,10 +699,25 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                     status: "ok".to_string(),
                     created_at: chrono::Utc::now().timestamp_millis(),
                 });
+                crate::infinite::update_mapped_infinite_sync_count(
+                    &params.paths,
+                    &sid,
+                    initial_ui_msgs.len() + 1,
+                );
                 None
             }
             Err(e) => Some(e),
         };
+
+        record_external_checkpoints(&params.db, &sid, &assistant_id, &cwd_path, &before_snap);
+        finalize_turn_skill_proposals(
+            &params.paths,
+            &sid,
+            &params.run,
+            &assistant_id,
+            &params.events,
+        )
+        .await;
 
         {
             let mut live = params.run.live_messages.lock().await;
@@ -1111,6 +1366,16 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         }
     }
 
+    // Extract any <skill_proposal> tags and broadcast pending skill updates
+    finalize_turn_skill_proposals(
+        &params.paths,
+        &sid,
+        &params.run,
+        &assistant_id,
+        &params.events,
+    )
+    .await;
+
     // Finalize assistant message
     {
         let mut live = params.run.live_messages.lock().await;
@@ -1535,6 +1800,12 @@ pub fn build_system_prompt(
         _ => {}
     }
 
+    // Inject Active Agent Profile (SOUL.md, AGENTS.md, profile memory, profile skills & self-learning)
+    let profile_block = crate::profiles::build_profile_prompt_block(paths, latest_user_text);
+    if !profile_block.is_empty() {
+        prompt.push_str(&profile_block);
+    }
+
     // Load project instructions (AGENTS.md / CLAUDE.md) if present
     for fname in ["AGENTS.md", "CLAUDE.md"] {
         let p = cwd.join(fname);
@@ -1799,4 +2070,270 @@ pub fn compact_history_extractive(
         joined = joined[boundary..].to_string();
     }
     Ok(joined)
+}
+
+/// Builds a compact shared context envelope for external backends (`agy acp` and `opencode-infinite`)
+/// so Active Agent Profile (SOUL.md, AGENTS.md, profile memory/skills), global/project memories,
+/// pinned session rules, caveman style, and cross-model handoff turns from other models are shared seamlessly.
+fn build_external_prompt_with_handoff(
+    paths: &DaemonPaths,
+    db: &Arc<EngineDb>,
+    session: &NativeSessionRecord,
+    cwd: &Path,
+    initial_ui_msgs: &[ChatMessage],
+    last_synced_msg_count: usize,
+    latest_user_text: &str,
+) -> String {
+    let mut ctx = String::new();
+
+    // 1) Active Agent Profile (SOUL.md, AGENTS.md, profile memory & skills + self-learning rule)
+    let profile_block = crate::profiles::build_profile_prompt_block(paths, latest_user_text);
+    if !profile_block.trim().is_empty() {
+        ctx.push_str(profile_block.trim());
+        ctx.push('\n');
+    }
+
+    // 2) Caveman output style
+    let ext_prefs = crate::config::load_daemon_prefs(paths);
+    let caveman_mode = ext_prefs
+        .last_config
+        .get("caveman")
+        .map(|s| s.as_str())
+        .unwrap_or("off");
+    match caveman_mode {
+        "lite" => ctx.push_str("\n[Output style: Caveman Lite — tight, direct, zero filler.]\n"),
+        "full" => ctx.push_str("\n[Output style: Caveman Full — terse, high-signal fragments, exact code/paths.]\n"),
+        "ultra" => ctx.push_str("\n[Output style: Caveman Ultra — telegraphic shorthand, exact code/commands only.]\n"),
+        _ => {}
+    }
+
+    // 3) Workspace AGENTS.md
+    let ws_agents = cwd.join("AGENTS.md");
+    if ws_agents.is_file() {
+        if let Ok(raw) = fs::read_to_string(&ws_agents) {
+            let clipped: String = raw.trim().chars().take(3500).collect();
+            if !clipped.is_empty() {
+                ctx.push_str(&format!("\n### Workspace AGENTS.md\n{clipped}\n"));
+            }
+        }
+    }
+
+    // 4) Structured Memories (global + project)
+    if let Ok(structured) = db.list_memories(Some(&cwd.to_string_lossy())) {
+        let query_lower = latest_user_text.to_ascii_lowercase();
+        let active_mems: Vec<_> = structured
+            .into_iter()
+            .filter(|m| {
+                if !m.only_when_triggered || m.pinned {
+                    return true;
+                }
+                m.triggers
+                    .iter()
+                    .any(|t| !t.is_empty() && query_lower.contains(&t.to_ascii_lowercase()))
+            })
+            .take(16)
+            .collect();
+        if !active_mems.is_empty() {
+            ctx.push_str("\n### Shared Memories\n");
+            for m in active_mems {
+                ctx.push_str(&format!("- [{}|{}] {}\n", m.folder, m.scope, m.content));
+            }
+        }
+    }
+
+    // 5) Pinned session instructions & compaction summary
+    if !session.pinned_instructions.trim().is_empty() {
+        ctx.push_str(&format!(
+            "\n### Pinned Session Instructions\n{}\n",
+            session.pinned_instructions.trim()
+        ));
+    }
+    if !session.summary.trim().is_empty() {
+        ctx.push_str(&format!(
+            "\n### Conversation Summary\n{}\n",
+            session.summary.trim()
+        ));
+    }
+
+    // 6) Cross-Model Handoff: prior turns completed by other models since last_synced_msg_count
+    let prior_end = initial_ui_msgs.len().saturating_sub(1);
+    if prior_end > last_synced_msg_count {
+        let missed = &initial_ui_msgs[last_synced_msg_count..prior_end];
+        if !missed.is_empty() {
+            ctx.push_str("\n### Cross-Model Session Handoff (completed by another model in this same chat)\n");
+            for msg in missed.iter().rev().take(12).rev() {
+                let role = if msg.role == "USER" { "User" } else { "Assistant" };
+                let body: String = msg.text.trim().chars().take(700).collect();
+                if !body.is_empty() {
+                    ctx.push_str(&format!("- **{role}**: {body}\n"));
+                } else if !msg.tools.is_empty() {
+                    let tnames: Vec<&str> = msg.tools.iter().take(6).map(|t| t.name.as_str()).collect();
+                    ctx.push_str(&format!("- **{role} ran tools**: {}\n", tnames.join(", ")));
+                }
+            }
+        }
+    }
+
+    if ctx.trim().is_empty() {
+        latest_user_text.to_string()
+    } else {
+        format!(
+            "<sevensinscode_shared_context>\n{}\n</sevensinscode_shared_context>\n\n{}",
+            ctx.trim(),
+            latest_user_text
+        )
+    }
+}
+
+/// Snapshots currently modified git-tracked files before an external turn (`agy` / `opencode`)
+/// so any edits made by the external agent can be recorded into SevensinsCode's Undo checkpoints.
+fn snapshot_workspace_files(cwd: &Path) -> HashMap<String, Option<Vec<u8>>> {
+    let mut snap = HashMap::new();
+    if !cwd.is_dir() {
+        return snap;
+    }
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(cwd)
+        .output();
+    let Ok(out) = out else {
+        return snap;
+    };
+    if !out.status.success() {
+        return snap;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines().take(64) {
+        if line.len() < 4 {
+            continue;
+        }
+        let rel = line[3..].trim().trim_matches('"');
+        if rel.is_empty() || rel.contains(" -> ") {
+            continue;
+        }
+        let full = cwd.join(rel);
+        if full.is_file() {
+            if let Ok(meta) = fs::metadata(&full) {
+                if meta.len() <= 2 * 1024 * 1024 {
+                    snap.insert(rel.to_string(), fs::read(&full).ok());
+                }
+            }
+        } else {
+            snap.insert(rel.to_string(), None);
+        }
+    }
+    snap
+}
+
+fn record_external_checkpoints(
+    db: &Arc<EngineDb>,
+    sid: &str,
+    assistant_id: &str,
+    cwd: &Path,
+    before_snap: &HashMap<String, Option<Vec<u8>>>,
+) {
+    if !cwd.is_dir() {
+        return;
+    }
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(cwd)
+        .output();
+    let Ok(out) = out else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+
+    for line in String::from_utf8_lossy(&out.stdout).lines().take(32) {
+        if line.len() < 4 {
+            continue;
+        }
+        let status = &line[..2];
+        let rel = line[3..].trim().trim_matches('"');
+        if rel.is_empty() || rel.contains(" -> ") {
+            continue;
+        }
+        let full = cwd.join(rel);
+        let after_bytes = if full.is_file() {
+            fs::metadata(&full)
+                .ok()
+                .filter(|m| m.len() <= 2 * 1024 * 1024)
+                .and_then(|_| fs::read(&full).ok())
+        } else {
+            None
+        };
+
+        let before_bytes: Option<Vec<u8>> = if let Some(prev) = before_snap.get(rel) {
+            if prev.as_deref() == after_bytes.as_deref() {
+                continue;
+            }
+            prev.clone()
+        } else if status == "??" {
+            None
+        } else {
+            // File was clean at HEAD before this turn — read HEAD version for Undo restore!
+            std::process::Command::new("git")
+                .args(["show", &format!("HEAD:{rel}")])
+                .current_dir(cwd)
+                .output()
+                .ok()
+                .filter(|o| o.status.success() && o.stdout.len() <= 2 * 1024 * 1024)
+                .map(|o| o.stdout)
+        };
+
+        if before_bytes.as_deref() == after_bytes.as_deref() {
+            continue;
+        }
+        let before_lines = before_bytes
+            .as_deref()
+            .map(|b| String::from_utf8_lossy(b).lines().count() as u32)
+            .unwrap_or(0);
+        let after_lines = after_bytes
+            .as_deref()
+            .map(|b| String::from_utf8_lossy(b).lines().count() as u32)
+            .unwrap_or(0);
+        let added = after_lines.saturating_sub(before_lines).max(if after_bytes.is_some() { 1 } else { 0 });
+        let deleted = before_lines.saturating_sub(after_lines);
+        let _ = db.record_checkpoint(
+            sid,
+            assistant_id,
+            "external_edit",
+            &full.to_string_lossy(),
+            before_bytes.as_deref(),
+            after_bytes.as_deref(),
+            added,
+            deleted,
+        );
+    }
+}
+
+async fn finalize_turn_skill_proposals(
+    paths: &DaemonPaths,
+    sid: &str,
+    run: &Arc<SessionRun>,
+    assistant_id: &str,
+    events: &broadcast::Sender<Value>,
+) {
+    let mut created_any = false;
+    {
+        let mut live = run.live_messages.lock().await;
+        if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+            if m.text.contains("<skill_proposal") {
+                let (clean, proposals) =
+                    crate::profiles::extract_skill_proposals_from_text(paths, sid, &m.text);
+                m.text = clean;
+                if !proposals.is_empty() {
+                    created_any = true;
+                }
+            }
+        }
+    }
+    let pending = crate::profiles::load_pending_skills(paths);
+    if created_any || !pending.is_empty() {
+        let _ = events.send(json!({
+            "type": "pending_skills_update",
+            "pending_skills": pending
+        }));
+    }
 }

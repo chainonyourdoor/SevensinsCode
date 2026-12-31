@@ -576,6 +576,19 @@ pub fn all_tool_defs(read_only_only: bool) -> Vec<LlmToolDef> {
             }),
         },
         LlmToolDef {
+            name: "propose_skill".into(),
+            description: "Propose a newly learned reusable skill for user approval before saving it to the active Agent Profile. Use only for genuinely useful non-trivial workflows, build fixes, or project conventions.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Short descriptive skill name" },
+                    "description": { "type": "string", "description": "One-sentence explanation of what the skill teaches and when to use it" },
+                    "content": { "type": "string", "description": "Concise step-by-step reusable Markdown instructions" }
+                },
+                "required": ["name", "description", "content"]
+            }),
+        },
+        LlmToolDef {
             name: "android_device_info".into(),
             description: "Query live Android host telemetry from the connected phone (model, Android version, battery, RAM, ABIs).".into(),
             parameters: json!({ "type": "object", "properties": {} }),
@@ -781,9 +794,42 @@ pub async fn execute_tool(name: &str, args: &Value, ctx: &ToolContext) -> ToolEx
         "browser_inspect" => web::browser_inspect(args, ctx).await,
         "load_skill" => {
             let sname = args.get("name").and_then(Value::as_str).unwrap_or("");
-            match crate::engine::hooks::load_skill_markdown(&ctx.paths, &ctx.cwd, sname) {
-                Ok(md) => ToolExecResult::ok("read", format!("Skill {sname}"), md),
-                Err(e) => ToolExecResult::err("read", format!("Skill {sname}"), e),
+            let active = crate::profiles::active_profile_meta(&ctx.paths);
+            let prof_hit = crate::profiles::load_profile_skills(&ctx.paths, &active.id)
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case(sname) || s.slug.eq_ignore_ascii_case(sname));
+            if let Some(sk) = prof_hit {
+                ToolExecResult::ok(
+                    "read",
+                    format!("Skill {}", sk.name),
+                    format!("# {}\n{}\n\n{}", sk.name, sk.description, sk.content),
+                )
+            } else {
+                match crate::engine::hooks::load_skill_markdown(&ctx.paths, &ctx.cwd, sname) {
+                    Ok(md) => ToolExecResult::ok("read", format!("Skill {sname}"), md),
+                    Err(e) => ToolExecResult::err("read", format!("Skill {sname}"), e),
+                }
+            }
+        }
+        "propose_skill" => {
+            let sname = args.get("name").and_then(Value::as_str).unwrap_or("");
+            let desc = args.get("description").and_then(Value::as_str).unwrap_or("");
+            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+            match crate::profiles::queue_skill_proposal(&ctx.paths, &ctx.session_id, sname, desc, content) {
+                Ok(Some(prop)) => ToolExecResult::ok(
+                    "skill",
+                    format!("Proposed skill: {}", prop.name),
+                    format!(
+                        "Queued skill '{}' for user approval (id: {}). Do not assume it is installed until the user clicks Add.",
+                        prop.name, prop.id
+                    ),
+                ),
+                Ok(None) => ToolExecResult::ok(
+                    "skill",
+                    "Skill proposal skipped",
+                    "Skill was skipped (auto-learn disabled, already installed, or duplicate pending proposal).",
+                ),
+                Err(e) => ToolExecResult::err("skill", "Skill proposal failed", e),
             }
         }
         "automation" => crate::engine::scheduler::run_automation_tool(

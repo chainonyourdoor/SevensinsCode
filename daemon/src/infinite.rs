@@ -297,35 +297,88 @@ pub async fn ensure_auto_ready(paths: &DaemonPaths, http: &Client) -> Result<Val
     Ok(sidecar_status_if_alive(paths, http).await.unwrap_or(status))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MappedInfiniteSession {
+    pub external_id: String,
+    #[serde(default)]
+    pub last_synced_msg_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum StoredInfiniteSession {
+    Legacy(String),
+    Full(MappedInfiniteSession),
+}
+
 fn infinite_sessions_file(paths: &DaemonPaths) -> PathBuf {
     paths.data_dir.join("infinite_sessions.json")
 }
 
+fn read_infinite_session_map(paths: &DaemonPaths) -> HashMap<String, MappedInfiniteSession> {
+    let Ok(raw) = fs::read_to_string(infinite_sessions_file(paths)) else {
+        return HashMap::new();
+    };
+    let Ok(raw_map) = serde_json::from_str::<HashMap<String, StoredInfiniteSession>>(&raw) else {
+        return HashMap::new();
+    };
+    raw_map
+        .into_iter()
+        .filter_map(|(k, v)| match v {
+            StoredInfiniteSession::Legacy(id) if !id.trim().is_empty() => Some((
+                k,
+                MappedInfiniteSession {
+                    external_id: id,
+                    last_synced_msg_count: 0,
+                },
+            )),
+            StoredInfiniteSession::Full(entry) if !entry.external_id.trim().is_empty() => {
+                Some((k, entry))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn load_mapped_infinite_session(
+    paths: &DaemonPaths,
+    local_sid: &str,
+) -> Option<MappedInfiniteSession> {
+    read_infinite_session_map(paths).remove(local_sid)
+}
+
+pub fn update_mapped_infinite_sync_count(paths: &DaemonPaths, local_sid: &str, count: usize) {
+    let mut map = read_infinite_session_map(paths);
+    if let Some(entry) = map.get_mut(local_sid) {
+        entry.last_synced_msg_count = count;
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = atomic_write(&infinite_sessions_file(paths), json.as_bytes(), 0o600);
+        }
+    }
+}
+
 fn load_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str) -> Option<String> {
-    let raw = fs::read_to_string(infinite_sessions_file(paths)).ok()?;
-    let map: HashMap<String, String> = serde_json::from_str(&raw).ok()?;
-    map.get(local_sid).cloned().filter(|s| !s.trim().is_empty())
+    load_mapped_infinite_session(paths, local_sid).map(|e| e.external_id)
 }
 
 fn save_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str, oc_sid: &str) {
     let _ = paths.ensure_dirs();
-    let mut map: HashMap<String, String> = fs::read_to_string(infinite_sessions_file(paths))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    map.insert(local_sid.to_string(), oc_sid.to_string());
+    let mut map = read_infinite_session_map(paths);
+    let prev = map.get(local_sid).map(|e| e.last_synced_msg_count).unwrap_or(0);
+    map.insert(
+        local_sid.to_string(),
+        MappedInfiniteSession {
+            external_id: oc_sid.to_string(),
+            last_synced_msg_count: prev,
+        },
+    );
     if let Ok(json) = serde_json::to_string_pretty(&map) {
         let _ = atomic_write(&infinite_sessions_file(paths), json.as_bytes(), 0o600);
     }
 }
 
 pub fn forget_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str) {
-    let Some(mut map) = fs::read_to_string(infinite_sessions_file(paths))
-        .ok()
-        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
-    else {
-        return;
-    };
+    let mut map = read_infinite_session_map(paths);
     if map.remove(local_sid).is_some() {
         if let Ok(json) = serde_json::to_string_pretty(&map) {
             let _ = atomic_write(&infinite_sessions_file(paths), json.as_bytes(), 0o600);

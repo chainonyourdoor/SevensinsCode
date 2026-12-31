@@ -2,6 +2,7 @@ mod agy;
 mod chat;
 mod engine;
 mod infinite;
+mod profiles;
 mod providers;
 mod terminal;
 mod workspace;
@@ -101,6 +102,17 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/agy/oauth/start", post(agy::start_agy_oauth))
         .route("/api/agy/oauth/code", post(agy::submit_agy_oauth))
         .route("/api/agy/oauth/cancel", post(agy::cancel_agy_oauth))
+        // Agent Profiles (SOUL.md, AGENTS.md, profile Memory & approval-gated self-learned Skills)
+        .route("/api/profiles", get(profiles::get_profiles_overview).post(profiles::create_profile_route))
+        .route("/api/profiles/{id}", get(profiles::get_profile_detail).put(profiles::update_profile_route).delete(profiles::delete_profile_route))
+        .route("/api/profiles/{id}/activate", post(profiles::activate_profile_route))
+        .route("/api/profiles/{id}/file", put(profiles::save_profile_file_route))
+        .route("/api/profiles/{id}/memories", post(profiles::add_profile_memory_route))
+        .route("/api/profiles/{id}/memories/{mem_id}", delete(profiles::delete_profile_memory_route))
+        .route("/api/profiles/{id}/skills", post(profiles::upsert_profile_skill_route))
+        .route("/api/profiles/{id}/skills/{slug}", delete(profiles::delete_profile_skill_route))
+        .route("/api/profiles/skills/pending/{proposal_id}/approve", post(profiles::approve_pending_skill_route))
+        .route("/api/profiles/skills/pending/{proposal_id}/dismiss", post(profiles::dismiss_pending_skill_route))
         // Native Engine (goals, context, checkpoints, queue, memories, codegraph, mcp, hooks, search, cron, telegram, debug)
         .route("/api/engine/goal", get(engine::get_goal))
         .route("/api/engine/goal/start", post(engine::start_goal))

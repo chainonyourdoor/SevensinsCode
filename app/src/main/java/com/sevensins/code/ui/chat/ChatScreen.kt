@@ -161,6 +161,8 @@ fun ChatScreen(
     onSendPrompt: (String) -> Unit,
     onCancelTurn: () -> Unit,
     onResolvePermission: (rpcId: String, optionId: String, autoApprove: Boolean) -> Unit,
+    onApproveSkill: (String) -> Unit,
+    onDismissSkill: (String) -> Unit,
     onSetConfigOption: (configId: String, value: String) -> Unit,
     onForkSession: () -> Unit,
     onStopGoal: () -> Unit,
@@ -721,6 +723,21 @@ fun ChatScreen(
                             color = scheme.onSecondaryContainer
                         )
                     }
+                }
+            }
+        }
+
+        if (state.pendingSkills.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                state.pendingSkills.take(2).forEach { prop ->
+                    LearnedSkillApprovalCard(
+                        proposal = prop,
+                        onAdd = { onApproveSkill(prop.id) },
+                        onDismiss = { onDismissSkill(prop.id) }
+                    )
                 }
             }
         }

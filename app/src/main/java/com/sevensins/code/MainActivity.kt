@@ -218,6 +218,8 @@ private fun SevensinsCodeApp(
     val agyOverview by vm.agyOverview.collectAsState()
     val agyOAuth by vm.agyOAuth.collectAsState()
     val agyQuota by vm.agyQuota.collectAsState()
+    val profilesOverview by vm.profilesOverview.collectAsState()
+    val selectedProfileDetail by vm.selectedProfileDetail.collectAsState()
     val providers by vm.providers.collectAsState()
     val fallbackModels by vm.fallbackModels.collectAsState()
     val infiniteOverview by vm.infiniteOverview.collectAsState()
@@ -437,6 +439,8 @@ private fun SevensinsCodeApp(
                             onSendPrompt = vm::sendPrompt,
                             onCancelTurn = vm::cancelTurn,
                             onResolvePermission = vm::resolvePermission,
+                            onApproveSkill = vm::approvePendingSkill,
+                            onDismissSkill = vm::dismissPendingSkill,
                             onSetConfigOption = vm::setConfigOption,
                             onForkSession = vm::forkSession,
                             onStopGoal = vm::stopGoal,
@@ -563,6 +567,8 @@ private fun SevensinsCodeApp(
                         agyOverview = agyOverview,
                         agyOAuth = agyOAuth,
                         agyQuota = agyQuota,
+                        profilesOverview = profilesOverview,
+                        selectedProfileDetail = selectedProfileDetail,
                         providers = providers,
                         fallbackModels = fallbackModels,
                         infiniteOverview = infiniteOverview,
@@ -624,6 +630,20 @@ private fun SevensinsCodeApp(
                         onCancelAgyOAuth = vm::cancelAgyOAuth,
                         onBackupAgyVault = onBackupAgyVault,
                         onRestoreAgyVault = onRestoreAgyVault,
+                        onRefreshProfiles = vm::refreshProfiles,
+                        onOpenProfileDetail = vm::openProfileDetail,
+                        onCloseProfileDetail = vm::closeProfileDetail,
+                        onCreateProfile = vm::createAgentProfile,
+                        onUpdateProfileMeta = vm::updateAgentProfileMeta,
+                        onActivateProfile = vm::activateAgentProfile,
+                        onDeleteProfile = vm::deleteAgentProfile,
+                        onSaveProfileFile = vm::saveAgentProfileFile,
+                        onAddProfileMemory = vm::addAgentProfileMemory,
+                        onDeleteProfileMemory = vm::deleteAgentProfileMemory,
+                        onUpsertProfileSkill = vm::upsertAgentProfileSkill,
+                        onDeleteProfileSkill = vm::deleteAgentProfileSkill,
+                        onApprovePendingSkill = vm::approvePendingSkill,
+                        onDismissPendingSkill = vm::dismissPendingSkill,
                         onRefreshInfinite = vm::refreshInfiniteOverview,
                         onRunInfiniteAction = vm::runInfiniteAction,
                         onStartInfiniteSidecar = vm::startInfiniteSidecar,

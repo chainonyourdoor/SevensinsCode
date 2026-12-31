@@ -113,4 +113,8 @@ pub struct HubStateSnapshot {
     pub queue_count: usize,
     #[serde(default)]
     pub device_bridge_connected: bool,
+    #[serde(default)]
+    pub active_profile_name: String,
+    #[serde(default)]
+    pub pending_skills: Vec<crate::profiles::PendingSkillProposal>,
 }

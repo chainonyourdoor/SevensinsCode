@@ -3,6 +3,7 @@ package com.sevensins.code
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sevensins.code.data.AgentProfileDetail
 import com.sevensins.code.data.AgyOAuthStateData
 import com.sevensins.code.data.AgyOverviewData
 import com.sevensins.code.data.AgyQuotaData
@@ -35,6 +36,7 @@ import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.InfiniteOptionsData
 import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.PrefsStore
+import com.sevensins.code.data.ProfilesOverviewData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
@@ -168,6 +170,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _repoMap = MutableStateFlow(RepoMapData())
     val repoMap: StateFlow<RepoMapData> = _repoMap.asStateFlow()
+
+    private val _profilesOverview = MutableStateFlow(ProfilesOverviewData())
+    val profilesOverview: StateFlow<ProfilesOverviewData> = _profilesOverview.asStateFlow()
+
+    private val _selectedProfileDetail = MutableStateFlow<AgentProfileDetail?>(null)
+    val selectedProfileDetail: StateFlow<AgentProfileDetail?> = _selectedProfileDetail.asStateFlow()
 
     private val _hooks = MutableStateFlow<List<HookItemData>>(emptyList())
     val hooks: StateFlow<List<HookItemData>> = _hooks.asStateFlow()
@@ -1084,6 +1092,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshProviders()
         refreshInfiniteOverview(checkUpdates = false)
         refreshAgyOverview()
+        refreshProfiles()
         viewModelScope.launch {
             daemonClient.getTelegramConfig().onSuccess { _telegramConfig.value = it }
             daemonClient.getSearchConfig().onSuccess { _searchConfig.value = it }
@@ -1518,6 +1527,168 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 daemonClient.listStructuredMemories(engineState.value.cwd.ifBlank { null })
                     .onSuccess { _memories.value = it }
             }
+        }
+    }
+
+    // ─── Agent Profiles & Approval-Gated Learned Skills ─────────────────────
+
+    fun refreshProfiles() {
+        viewModelScope.launch {
+            daemonClient.getProfilesOverview().onSuccess { ov ->
+                _profilesOverview.value = ov
+                val cur = _selectedProfileDetail.value
+                if (cur != null && cur.id == ov.active.id) {
+                    _selectedProfileDetail.value = ov.active
+                }
+            }
+        }
+    }
+
+    fun openProfileDetail(id: String) {
+        viewModelScope.launch {
+            daemonClient.getProfileDetail(id)
+                .onSuccess { _selectedProfileDetail.value = it }
+                .onFailure { showToast(it.message ?: "Failed loading profile") }
+        }
+    }
+
+    fun closeProfileDetail() {
+        _selectedProfileDetail.value = null
+    }
+
+    fun createAgentProfile(name: String, description: String, autoLearnSkills: Boolean) {
+        viewModelScope.launch {
+            daemonClient.createProfile(name, description, autoLearnSkills)
+                .onSuccess { ov ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = ov.active
+                    showToast("Created profile ${ov.active.name}")
+                }
+                .onFailure { showToast(it.message ?: "Create profile failed") }
+        }
+    }
+
+    fun updateAgentProfileMeta(id: String, name: String, description: String, autoLearnSkills: Boolean) {
+        viewModelScope.launch {
+            daemonClient.updateProfileMeta(id, name, description, autoLearnSkills)
+                .onSuccess { ov ->
+                    _profilesOverview.value = ov
+                    if (_selectedProfileDetail.value?.id == id) {
+                        daemonClient.getProfileDetail(id).onSuccess { _selectedProfileDetail.value = it }
+                    }
+                    showToast("Profile updated")
+                }
+                .onFailure { showToast(it.message ?: "Update failed") }
+        }
+    }
+
+    fun activateAgentProfile(id: String) {
+        viewModelScope.launch {
+            daemonClient.activateProfile(id)
+                .onSuccess { ov ->
+                    _profilesOverview.value = ov
+                    showToast("Active profile: ${ov.active.name}")
+                }
+                .onFailure { showToast(it.message ?: "Switch profile failed") }
+        }
+    }
+
+    fun deleteAgentProfile(id: String) {
+        viewModelScope.launch {
+            daemonClient.deleteProfile(id)
+                .onSuccess { ov ->
+                    _profilesOverview.value = ov
+                    if (_selectedProfileDetail.value?.id == id) {
+                        _selectedProfileDetail.value = null
+                    }
+                    showToast("Deleted profile")
+                }
+                .onFailure { showToast(it.message ?: "Delete profile failed") }
+        }
+    }
+
+    fun saveAgentProfileFile(id: String, target: String, content: String) {
+        viewModelScope.launch {
+            daemonClient.saveProfileFile(id, target, content)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                    showToast("Saved ${if (target == "soul") "SOUL.md" else "AGENTS.md"}")
+                }
+                .onFailure { showToast(it.message ?: "Save failed") }
+        }
+    }
+
+    fun addAgentProfileMemory(id: String, content: String) {
+        viewModelScope.launch {
+            daemonClient.addProfileMemory(id, content)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                    showToast("Memory added")
+                }
+                .onFailure { showToast(it.message ?: "Add memory failed") }
+        }
+    }
+
+    fun deleteAgentProfileMemory(id: String, memId: String) {
+        viewModelScope.launch {
+            daemonClient.deleteProfileMemory(id, memId)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                }
+                .onFailure { showToast(it.message ?: "Delete memory failed") }
+        }
+    }
+
+    fun upsertAgentProfileSkill(id: String, slug: String?, name: String, description: String, content: String) {
+        viewModelScope.launch {
+            daemonClient.upsertProfileSkill(id, slug, name, description, content)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                    showToast("Saved skill $name")
+                }
+                .onFailure { showToast(it.message ?: "Save skill failed") }
+        }
+    }
+
+    fun deleteAgentProfileSkill(id: String, slug: String) {
+        viewModelScope.launch {
+            daemonClient.deleteProfileSkill(id, slug)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                    showToast("Removed skill")
+                }
+                .onFailure { showToast(it.message ?: "Remove skill failed") }
+        }
+    }
+
+    fun approvePendingSkill(proposalId: String) {
+        viewModelScope.launch {
+            daemonClient.approvePendingSkill(proposalId)
+                .onSuccess { ov ->
+                    _profilesOverview.value = ov
+                    val cur = _selectedProfileDetail.value
+                    if (cur != null) {
+                        daemonClient.getProfileDetail(cur.id).onSuccess { _selectedProfileDetail.value = it }
+                    }
+                    showToast("Skill added to profile")
+                }
+                .onFailure { showToast(it.message ?: "Could not add skill") }
+        }
+    }
+
+    fun dismissPendingSkill(proposalId: String) {
+        viewModelScope.launch {
+            daemonClient.dismissPendingSkill(proposalId)
+                .onSuccess { ov ->
+                    _profilesOverview.value = ov
+                    showToast("Skill dismissed")
+                }
+                .onFailure { showToast(it.message ?: "Dismiss failed") }
         }
     }
 

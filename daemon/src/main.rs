@@ -1,9 +1,11 @@
 mod agy;
+mod agy_acp;
 mod auth;
 mod config;
 mod ecosystem;
 mod engine;
 mod infinite;
+mod profiles;
 mod providers;
 mod pty;
 mod routes;

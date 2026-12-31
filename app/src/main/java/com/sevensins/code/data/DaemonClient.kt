@@ -278,6 +278,10 @@ class DaemonClient(
                         }
                     }
                 }
+                "pending_skills_update" -> {
+                    val list = parsePendingSkills(obj.optJSONArray("pending_skills"))
+                    _state.update { it.copy(pendingSkills = list) }
+                }
                 "device_rpc_request" -> {
                     val callId = obj.optString("call_id", "")
                     val method = obj.optString("method", "").ifBlank { obj.optString("tool", "") }
@@ -467,7 +471,9 @@ class DaemonClient(
                 lastError = s.optNullableString("last_error"),
                 activeGoal = goal,
                 queueCount = s.optInt("queue_count", 0),
-                deviceBridgeConnected = s.optBoolean("device_bridge_connected", false)
+                deviceBridgeConnected = s.optBoolean("device_bridge_connected", false),
+                activeProfileName = s.optString("active_profile_name", ""),
+                pendingSkills = parsePendingSkills(s.optJSONArray("pending_skills"))
             )
         }
     }
@@ -1517,6 +1523,104 @@ class DaemonClient(
 
     suspend fun reloadMcpTools(): Result<Unit> = apiRequest("POST", "/api/engine/mcp/reload").map { Unit }
 
+    // ─── Agent Profiles (SOUL.md, AGENTS.md, Memory & Self-Learned Skills) ──
+
+    suspend fun getProfilesOverview(): Result<ProfilesOverviewData> =
+        apiRequest("GET", "/api/profiles").map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun getProfileDetail(id: String): Result<AgentProfileDetail> =
+        apiRequest("GET", "/api/profiles/${enc(id)}").map { parseProfileDetail(it.optJSONObject("profile") ?: it) }
+
+    suspend fun createProfile(name: String, description: String, autoLearnSkills: Boolean): Result<ProfilesOverviewData> =
+        apiRequest(
+            "POST",
+            "/api/profiles",
+            JSONObject()
+                .put("name", name)
+                .put("description", description)
+                .put("auto_learn_skills", autoLearnSkills)
+        ).map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun updateProfileMeta(
+        id: String,
+        name: String?,
+        description: String?,
+        autoLearnSkills: Boolean?
+    ): Result<ProfilesOverviewData> {
+        val body = JSONObject()
+        if (name != null) body.put("name", name)
+        if (description != null) body.put("description", description)
+        if (autoLearnSkills != null) body.put("auto_learn_skills", autoLearnSkills)
+        return apiRequest("PUT", "/api/profiles/${enc(id)}", body)
+            .map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+    }
+
+    suspend fun activateProfile(id: String): Result<ProfilesOverviewData> =
+        apiRequest("POST", "/api/profiles/${enc(id)}/activate")
+            .map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun deleteProfile(id: String): Result<ProfilesOverviewData> =
+        apiRequest("DELETE", "/api/profiles/${enc(id)}")
+            .map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun saveProfileFile(id: String, target: String, content: String): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
+        apiRequest(
+            "PUT",
+            "/api/profiles/${enc(id)}/file",
+            JSONObject().put("target", target).put("content", content)
+        ).map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
+
+    suspend fun addProfileMemory(id: String, content: String): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
+        apiRequest(
+            "POST",
+            "/api/profiles/${enc(id)}/memories",
+            JSONObject().put("content", content)
+        ).map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
+
+    suspend fun deleteProfileMemory(id: String, memId: String): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
+        apiRequest("DELETE", "/api/profiles/${enc(id)}/memories/${enc(memId)}").map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
+
+    suspend fun upsertProfileSkill(
+        id: String,
+        slug: String?,
+        name: String,
+        description: String,
+        content: String
+    ): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> {
+        val body = JSONObject()
+            .put("name", name)
+            .put("description", description)
+            .put("content", content)
+        if (!slug.isNullOrBlank()) body.put("slug", slug)
+        return apiRequest("POST", "/api/profiles/${enc(id)}/skills", body).map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
+    }
+
+    suspend fun deleteProfileSkill(id: String, slug: String): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
+        apiRequest("DELETE", "/api/profiles/${enc(id)}/skills/${enc(slug)}").map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
+
+    suspend fun approvePendingSkill(proposalId: String): Result<ProfilesOverviewData> =
+        apiRequest("POST", "/api/profiles/skills/pending/${enc(proposalId)}/approve")
+            .map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun dismissPendingSkill(proposalId: String): Result<ProfilesOverviewData> =
+        apiRequest("POST", "/api/profiles/skills/pending/${enc(proposalId)}/dismiss")
+            .map { parseProfilesOverview(it.optJSONObject("overview") ?: it) }
+
     // ─── Linux PTY Terminal ─────────────────────────────────────────────────
 
     suspend fun startTerminal(cwd: String? = null, cols: Int = 80, rows: Int = 28): Result<TerminalSnapshotData> {
@@ -2039,6 +2143,110 @@ class DaemonClient(
         rows = o.optInt("rows", 28),
         output = o.optString("output", "")
     )
+
+    private fun parsePendingSkills(arr: JSONArray?): List<PendingSkillProposal> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                val name = o.optString("name", "")
+                if (id.isNotEmpty() && name.isNotEmpty()) {
+                    add(
+                        PendingSkillProposal(
+                            id = id,
+                            profileId = o.optString("profile_id", "default"),
+                            profileName = o.optString("profile_name", ""),
+                            sessionId = o.optString("session_id", ""),
+                            slug = o.optString("slug", ""),
+                            name = name,
+                            description = o.optString("description", ""),
+                            content = o.optString("content", ""),
+                            createdAt = o.optLong("created_at", 0L)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun parseProfileDetail(o: JSONObject): AgentProfileDetail {
+        val memArr = o.optJSONArray("memories")
+        val mems = buildList {
+            if (memArr != null) {
+                for (i in 0 until memArr.length()) {
+                    val m = memArr.optJSONObject(i) ?: continue
+                    add(
+                        ProfileMemoryItem(
+                            id = m.optString("id", ""),
+                            content = m.optString("content", ""),
+                            createdAt = m.optLong("created_at", 0L)
+                        )
+                    )
+                }
+            }
+        }
+        val skArr = o.optJSONArray("skills")
+        val skills = buildList {
+            if (skArr != null) {
+                for (i in 0 until skArr.length()) {
+                    val s = skArr.optJSONObject(i) ?: continue
+                    add(
+                        ProfileSkillItem(
+                            slug = s.optString("slug", ""),
+                            name = s.optString("name", ""),
+                            description = s.optString("description", ""),
+                            content = s.optString("content", ""),
+                            learnedFrom = s.optString("learned_from", ""),
+                            createdAt = s.optLong("created_at", 0L),
+                            updatedAt = s.optLong("updated_at", 0L)
+                        )
+                    )
+                }
+            }
+        }
+        return AgentProfileDetail(
+            id = o.optString("id", "default"),
+            name = o.optString("name", "Default Agent"),
+            description = o.optString("description", ""),
+            autoLearnSkills = o.optBoolean("auto_learn_skills", true),
+            soul = o.optString("soul", ""),
+            agents = o.optString("agents", ""),
+            memories = mems,
+            skills = skills
+        )
+    }
+
+    private fun parseProfilesOverview(o: JSONObject): ProfilesOverviewData {
+        val pArr = o.optJSONArray("profiles")
+        val summaries = buildList {
+            if (pArr != null) {
+                for (i in 0 until pArr.length()) {
+                    val p = pArr.optJSONObject(i) ?: continue
+                    add(
+                        AgentProfileSummary(
+                            id = p.optString("id", ""),
+                            name = p.optString("name", ""),
+                            description = p.optString("description", ""),
+                            autoLearnSkills = p.optBoolean("auto_learn_skills", true),
+                            active = p.optBoolean("active", false),
+                            memoriesCount = p.optInt("memories_count", 0),
+                            skillsCount = p.optInt("skills_count", 0),
+                            createdAt = p.optLong("created_at", 0L),
+                            updatedAt = p.optLong("updated_at", 0L)
+                        )
+                    )
+                }
+            }
+        }
+        val activeObj = o.optJSONObject("active")
+        return ProfilesOverviewData(
+            activeProfileId = o.optString("active_profile_id", "default"),
+            profiles = summaries,
+            active = activeObj?.let(::parseProfileDetail) ?: AgentProfileDetail(),
+            pendingSkills = parsePendingSkills(o.optJSONArray("pending_skills"))
+        )
+    }
 
     private fun parseStringArray(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()

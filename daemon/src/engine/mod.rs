@@ -52,6 +52,7 @@ pub struct NativeEngine {
     pub db: Arc<EngineDb>,
     pub mcp: Arc<McpHub>,
     pub device_bridge: Arc<DeviceBridge>,
+    pub agy_acp: Arc<crate::agy_acp::AgyAcpClient>,
     pub http: Client,
     pub events: broadcast::Sender<Value>,
     active_session_id: Arc<Mutex<Option<String>>>,
@@ -71,12 +72,15 @@ impl NativeEngine {
         let db = Arc::new(EngineDb::open(&paths.engine_db_file())?);
         let mcp = Arc::new(McpHub::new(paths.clone(), http.clone()));
         let device_bridge = Arc::new(DeviceBridge::new(events.clone()));
+        let agy_acp = crate::agy_acp::AgyAcpClient::new(paths.clone());
         let prefs = load_daemon_prefs(&paths);
+        let _ = crate::profiles::ensure_profiles_store(&paths);
         Ok(Arc::new(Self {
             paths,
             db,
             mcp,
             device_bridge,
+            agy_acp,
             http,
             events,
             active_session_id: Arc::new(Mutex::new(None)),
@@ -254,6 +258,8 @@ impl NativeEngine {
             active_goal,
             queue_count,
             device_bridge_connected: self.device_bridge.connected_count() > 0,
+            active_profile_name: crate::profiles::active_profile_meta(&self.paths).name,
+            pending_skills: crate::profiles::load_pending_skills(&self.paths),
         }
     }
 
@@ -401,7 +407,9 @@ impl NativeEngine {
         if !self.db.delete_session(id)? {
             return Err("Session not found".to_string());
         }
-        crate::agy::forget_mapped_agy_conv(&self.paths, id);
+        if let Some(conv_id) = crate::agy::forget_mapped_agy_conv(&self.paths, id) {
+            crate::agy::spawn_clean_agy_conversation(self.paths.clone(), conv_id);
+        }
         crate::infinite::forget_mapped_opencode_session(&self.paths, id);
         {
             let mut active = self.active_session_id.lock().await;
@@ -765,6 +773,7 @@ impl NativeEngine {
             db: Arc::clone(&self.db),
             mcp: Arc::clone(&self.mcp),
             device_bridge: Arc::clone(&self.device_bridge),
+            agy_acp: Arc::clone(&self.agy_acp),
             http: self.http.clone(),
             events: self.events.clone(),
             active_session_id: Arc::clone(&self.active_session_id),
@@ -855,6 +864,7 @@ impl NativeEngine {
             db: Arc::clone(&self.db),
             mcp: Arc::clone(&self.mcp),
             device_bridge: Arc::clone(&self.device_bridge),
+            agy_acp: Arc::clone(&self.agy_acp),
             http: self.http.clone(),
             events: self.events.clone(),
             active_session_id: Arc::clone(&self.active_session_id),

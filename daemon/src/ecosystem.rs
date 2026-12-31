@@ -148,7 +148,9 @@ pub fn upsert_mcp_server(paths: &DaemonPaths, req: UpsertMcpRequest) -> Result<(
     root["mcpServers"][name] = entry;
     let body = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     atomic_write(&path, body.as_bytes(), 0o600)
-        .map_err(|e| format!("Failed saving MCP config: {e}"))
+        .map_err(|e| format!("Failed saving MCP config: {e}"))?;
+    sync_mcp_to_external_backends(paths);
+    Ok(())
 }
 
 pub fn delete_mcp_server(paths: &DaemonPaths, name: &str) -> Result<(), String> {
@@ -162,11 +164,88 @@ pub fn delete_mcp_server(paths: &DaemonPaths, name: &str) -> Result<(), String> 
     }
     let body = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     atomic_write(&path, body.as_bytes(), 0o600)
-        .map_err(|e| format!("Failed saving MCP config: {e}"))
+        .map_err(|e| format!("Failed saving MCP config: {e}"))?;
+    sync_mcp_to_external_backends(paths);
+    Ok(())
+}
+
+/// Converts SevensinsCode's enabled MCP servers into ACP `mcpServers` array format
+/// so `agy acp` sessions inherit the exact same MCP servers as Custom Providers.
+pub fn acp_mcp_servers_json(paths: &DaemonPaths) -> Value {
+    let servers = load_mcp_servers(&paths.native_mcp_config_file());
+    let arr: Vec<Value> = servers
+        .into_iter()
+        .filter(|s| s.enabled)
+        .map(|s| {
+            if s.transport == "http" && !s.url.is_empty() {
+                json!({
+                    "name": s.name,
+                    "type": "http",
+                    "url": s.url,
+                    "headers": []
+                })
+            } else {
+                json!({
+                    "name": s.name,
+                    "command": s.command,
+                    "args": s.args,
+                    "env": []
+                })
+            }
+        })
+        .collect();
+    Value::Array(arr)
+}
+
+/// Best-effort sync of enabled SevensinsCode MCP servers into OpenCode's opencode.json
+/// so OpenCode Infinite turns share the same MCP servers.
+pub fn sync_mcp_to_external_backends(paths: &DaemonPaths) {
+    let oc_cfg = paths.home_dir.join(".config").join("opencode").join("opencode.json");
+    if !oc_cfg.is_file() {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(&oc_cfg) else {
+        return;
+    };
+    let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let servers = load_mcp_servers(&paths.native_mcp_config_file());
+    let mut mcp_map = serde_json::Map::new();
+    for s in servers.into_iter().filter(|s| s.enabled) {
+        if s.transport == "http" && !s.url.is_empty() {
+            mcp_map.insert(
+                s.name,
+                json!({
+                    "type": "remote",
+                    "url": s.url,
+                    "enabled": true
+                }),
+            );
+        } else if !s.command.is_empty() {
+            let mut cmd_vec = vec![s.command];
+            cmd_vec.extend(s.args);
+            mcp_map.insert(
+                s.name,
+                json!({
+                    "type": "local",
+                    "command": cmd_vec,
+                    "enabled": true
+                }),
+            );
+        }
+    }
+    doc["mcp"] = Value::Object(mcp_map);
+    if let Ok(pretty) = serde_json::to_string_pretty(&doc) {
+        let _ = atomic_write(&oc_cfg, pretty.as_bytes(), 0o600);
+    }
 }
 
 fn discover_skills(paths: &DaemonPaths, workspace_cwd: Option<&Path>) -> Vec<SkillItem> {
     let mut found: BTreeMap<String, SkillItem> = BTreeMap::new();
+    for sk in crate::profiles::list_active_profile_skill_items(paths) {
+        found.insert(sk.name.clone(), sk);
+    }
     let mut dirs = vec![
         ("user", paths.user_config_dir().join("skills")),
         ("claude", paths.claude_dir().join("skills")),

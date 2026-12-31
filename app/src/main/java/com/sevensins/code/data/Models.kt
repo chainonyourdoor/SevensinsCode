@@ -365,7 +365,9 @@ data class EngineUiState(
     val lastError: String? = null,
     val activeGoal: GoalSummaryData? = null,
     val queueCount: Int = 0,
-    val deviceBridgeConnected: Boolean = false
+    val deviceBridgeConnected: Boolean = false,
+    val activeProfileName: String = "",
+    val pendingSkills: List<PendingSkillProposal> = emptyList()
 )
 
 enum class ProviderApiMode(val wireName: String, val label: String) {
@@ -656,4 +658,62 @@ data class StructuredMemoryData(
     val content: String = "",
     val triggers: List<String> = emptyList(),
     val pinned: Boolean = false
+)
+
+data class ProfileMemoryItem(
+    val id: String,
+    val content: String,
+    val createdAt: Long = 0L
+)
+
+data class ProfileSkillItem(
+    val slug: String,
+    val name: String,
+    val description: String = "",
+    val content: String = "",
+    val learnedFrom: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+data class PendingSkillProposal(
+    val id: String,
+    val profileId: String,
+    val profileName: String = "",
+    val sessionId: String = "",
+    val slug: String = "",
+    val name: String,
+    val description: String = "",
+    val content: String = "",
+    val createdAt: Long = 0L
+)
+
+data class AgentProfileSummary(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val autoLearnSkills: Boolean = true,
+    val active: Boolean = false,
+    val memoriesCount: Int = 0,
+    val skillsCount: Int = 0,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+data class AgentProfileDetail(
+    val id: String = "default",
+    val name: String = "Default Agent",
+    val description: String = "",
+    val autoLearnSkills: Boolean = true,
+    val soul: String = "",
+    val agents: String = "",
+    val memories: List<ProfileMemoryItem> = emptyList(),
+    val skills: List<ProfileSkillItem> = emptyList()
+)
+
+data class ProfilesOverviewData(
+    val activeProfileId: String = "default",
+    val profiles: List<AgentProfileSummary> = emptyList(),
+    val active: AgentProfileDetail = AgentProfileDetail(),
+    val pendingSkills: List<PendingSkillProposal> = emptyList()
 )
