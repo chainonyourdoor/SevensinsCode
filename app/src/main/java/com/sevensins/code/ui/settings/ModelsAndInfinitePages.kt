@@ -1999,7 +1999,7 @@ internal fun AgyAccountsPage(
                     ) {
                         ExpressiveIconBadge(
                             icon = Icons.Rounded.AccountCircle,
-                            tone = if (acct.active) BadgeTone.PRIMARY else BadgeTone.NEUTRAL
+                            tone = if (acct.active) BadgeTone.PRIMARY else BadgeTone.SECONDARY
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
