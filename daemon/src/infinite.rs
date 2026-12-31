@@ -547,8 +547,18 @@ where
     let _ = thinking_level; // thinking flag enabled below
 
     let gate = gate_proxy_url();
-    let max_attempts = 4usize;
+    let max_attempts = 8usize;
     let mut last_err = String::new();
+    let mut route_limit_hits = 0usize;
+    let mut active_route = sidecar_status_if_alive(paths, http)
+        .await
+        .and_then(|s| {
+            s.get("active")
+                .or_else(|| s.get("mode"))
+                .and_then(Value::as_str)
+                .map(|v| v.to_ascii_uppercase())
+        })
+        .unwrap_or_else(|| "WARP".to_string());
 
     for attempt in 0..max_attempts {
         if *cancel_rx.borrow() {
@@ -592,8 +602,10 @@ where
             .env("http_proxy", &gate)
             .env("https_proxy", &gate)
             .env("all_proxy", &gate)
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .env("no_proxy", "127.0.0.1,localhost")
+            .env("NO_PROXY", "127.0.0.1,localhost,::1")
+            .env("no_proxy", "127.0.0.1,localhost,::1")
+            .env("OPENCODE_DISABLE_CHANNEL_DB", "1")
+            .env("OPENCODE_INFINITE_FREE_RETRY", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -765,7 +777,9 @@ where
                                 .unwrap_or("OpenCode Infinite error");
                             let low = msg.to_ascii_lowercase();
                             if err_type.contains("free-limit")
+                                || err_type.contains("quota")
                                 || low.contains("free usage limit")
+                                || low.contains("quotaexceeded")
                                 || low.contains("free-limit")
                                 || low.contains("rate limit")
                                 || low.contains("429")
@@ -820,15 +834,40 @@ where
             if hit_transport_err {
                 let _ = ensure_auto_ready(paths, http).await;
             }
-            let _ = sidecar_request(
-                paths,
-                http,
-                Method::POST,
-                "/new-ip",
-                Some(json!({})),
-                60,
-            )
-            .await;
+            route_limit_hits += 1;
+            // Escalate across routes when a route is burned (e.g., WARP's 4 shared Cloudflare IPs)
+            let next_route = if route_limit_hits >= 2 {
+                match active_route.as_str() {
+                    "WARP" | "AUTO" | "NONE" => Some("TOR"),
+                    "TOR" => Some("PROXY"),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(target_mode) = next_route {
+                route_limit_hits = 0;
+                active_route = target_mode.to_string();
+                let _ = sidecar_request(
+                    paths,
+                    http,
+                    Method::POST,
+                    "/mode",
+                    Some(json!({ "mode": target_mode })),
+                    60,
+                )
+                .await;
+            } else {
+                let _ = sidecar_request(
+                    paths,
+                    http,
+                    Method::POST,
+                    "/new-ip",
+                    Some(json!({})),
+                    60,
+                )
+                .await;
+            }
             continue;
         }
 
