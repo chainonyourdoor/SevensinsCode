@@ -37,8 +37,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.AndroidStorageMode
+import com.sevensins.code.data.AppFontFamily
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
+import com.sevensins.code.data.CodeFontFamily
 import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
@@ -483,14 +485,21 @@ internal fun AppearanceSettingsPage(
     themeMode: ThemeMode,
     dynamicColor: Boolean,
     themePalette: ThemePalette,
+    appFontFamily: AppFontFamily,
+    codeFontFamily: CodeFontFamily,
     chatDensity: ChatDensity,
+    chatFontSizeSp: Float,
     codeFontSizeSp: Float,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetThemePalette: (ThemePalette) -> Unit,
+    onSetAppFontFamily: (AppFontFamily) -> Unit,
+    onSetCodeFontFamily: (CodeFontFamily) -> Unit,
     onSetChatDensity: (ChatDensity) -> Unit,
+    onSetChatFontSize: (Float) -> Unit,
     onSetCodeFontSize: (Float) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     FormList {
         section("Theme mode") {
             FormSegmentBar(ThemeMode.entries.map { it to it.label }, themeMode, onSetThemeMode)
@@ -506,8 +515,26 @@ internal fun AppearanceSettingsPage(
                 FormChoiceChips(ThemePalette.entries.map { it to it.label }, themePalette, onSetThemePalette)
             }
         }
+        section("App font") {
+            FormChoiceChips(AppFontFamily.entries.map { it to it.label }, appFontFamily, onSetAppFontFamily)
+            Text(
+                text = if (appFontFamily == AppFontFamily.SYSTEM) {
+                    "Uses your Android system font across menus and chat."
+                } else {
+                    "The quick brown fox jumps over the lazy dog · 0123456789"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant
+            )
+        }
+        section("Code font") {
+            FormSegmentBar(CodeFontFamily.entries.map { it to it.label }, codeFontFamily, onSetCodeFontFamily)
+        }
         section("Chat density") {
             FormSegmentBar(ChatDensity.entries.map { it to it.label }, chatDensity, onSetChatDensity)
+        }
+        section("Chat text size: ${chatFontSizeSp.toInt()}sp") {
+            Slider(value = chatFontSizeSp, onValueChange = onSetChatFontSize, valueRange = 13f..19f)
         }
         section("Code block font size: ${codeFontSizeSp.toInt()}sp") {
             Slider(value = codeFontSizeSp, onValueChange = onSetCodeFontSize, valueRange = 10f..16f)

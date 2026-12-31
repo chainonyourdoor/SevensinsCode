@@ -86,6 +86,29 @@ enum class ChatDensity(val wireName: String, val label: String) {
     }
 }
 
+enum class AppFontFamily(val wireName: String, val label: String) {
+    SYSTEM("system", "System"),
+    APP("app", "App Default"),
+    SANS("sans", "Sans-Serif"),
+    SERIF("serif", "Serif"),
+    MONO("mono", "Monospace");
+
+    companion object {
+        fun fromWire(v: String?): AppFontFamily =
+            entries.firstOrNull { it.wireName.equals(v, ignoreCase = true) } ?: APP
+    }
+}
+
+enum class CodeFontFamily(val wireName: String, val label: String) {
+    JETBRAINS("jetbrains", "JetBrains Mono"),
+    SYSTEM_MONO("system_mono", "System Mono");
+
+    companion object {
+        fun fromWire(v: String?): CodeFontFamily =
+            entries.firstOrNull { it.wireName.equals(v, ignoreCase = true) } ?: JETBRAINS
+    }
+}
+
 data class SavedAnswerItem(
     val id: String,
     val sessionId: String,
@@ -216,7 +239,10 @@ data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
     val themePalette: ThemePalette = ThemePalette.BLUE,
+    val appFontFamily: AppFontFamily = AppFontFamily.APP,
+    val codeFontFamily: CodeFontFamily = CodeFontFamily.JETBRAINS,
     val chatDensity: ChatDensity = ChatDensity.COMFORTABLE,
+    val chatFontSizeSp: Float = 15f,
     val codeFontSizeSp: Float = 12f,
     val hideScreenPreview: Boolean = false,
     val ttsAutoSpeak: Boolean = false,

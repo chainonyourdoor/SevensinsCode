@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -25,18 +25,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,8 +46,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sevensins.code.data.DirListingData
 import com.sevensins.code.data.SshHostData
+import com.sevensins.code.ui.theme.ExpressiveCard
+import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.FormFieldTitle
+import com.sevensins.code.ui.theme.FormPrimaryButton
+import com.sevensins.code.ui.theme.FormSegmentBar
+import com.sevensins.code.ui.theme.FormTextField
+import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
-import com.sevensins.code.ui.theme.expressivePanelBorder
+import com.sevensins.code.ui.theme.SettingsSegmentGap
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,41 +127,35 @@ fun WorkspaceSwitcherSheet(
                 }
             }
 
-            PrimaryTabRow(selectedTabIndex = tab, containerColor = scheme.surfaceContainerLow) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Local (${localDirs.size})") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("SSH Remotes (${sshHosts.size})") })
-            }
+            FormSegmentBar(
+                options = listOf(0 to "Local (${localDirs.size})", 1 to "SSH Remotes (${sshHosts.size})"),
+                selected = tab,
+                onSelect = { tab = it }
+            )
 
             if (tab == 0) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilledTonalButton(
-                        onClick = { showCreateFolder = true },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New workspace")
-                    }
-                    OutlinedButton(
+                    FormPrimaryButton(
+                        label = "New workspace",
+                        icon = Icons.Rounded.CreateNewFolder,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showCreateFolder = true }
+                    )
+                    FormTonalButton(
+                        label = "Root",
+                        modifier = Modifier.width(88.dp),
                         onClick = {
                             onSwitchWorkspace("/root/workspace")
                             onDismiss()
                         }
-                    ) {
-                        Text("Root")
-                    }
+                    )
                 }
 
                 if (localDirs.isEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.surfaceContainer,
-                        border = expressivePanelBorder(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    ExpressiveCard {
                         Text(
                             text = "No project folders in /root/workspace yet. Create one or clone a repository from Git & GitHub.",
                             style = MaterialTheme.typography.bodySmall,
@@ -172,22 +166,21 @@ fun WorkspaceSwitcherSheet(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)
                     ) {
-                        items(localDirs, key = { it.path }) { entry ->
+                        itemsIndexed(localDirs, key = { _, e -> e.path }) { idx, entry ->
                             val isActive = currentCwd.trimEnd('/') == entry.path.trimEnd('/')
-                            Surface(
+                            ExpressiveSegment(
+                                index = idx,
+                                count = localDirs.size,
+                                selected = isActive,
                                 onClick = {
                                     onSwitchWorkspace(entry.path)
                                     onDismiss()
-                                },
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (isActive) scheme.secondaryContainer else scheme.surfaceContainer,
-                                border = expressivePanelBorder(),
-                                modifier = Modifier.fillMaxWidth()
+                                }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
@@ -195,7 +188,7 @@ fun WorkspaceSwitcherSheet(
                                         imageVector = if (isActive) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
                                         contentDescription = null,
                                         tint = if (isActive) scheme.primary else scheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -229,22 +222,14 @@ fun WorkspaceSwitcherSheet(
                     }
                 }
             } else {
-                Button(
-                    onClick = { showAddSsh = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add SSH remote host")
-                }
+                FormPrimaryButton(
+                    label = "Add SSH remote host",
+                    icon = Icons.Rounded.Add,
+                    onClick = { showAddSsh = true }
+                )
 
                 if (sshHosts.isEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.surfaceContainer,
-                        border = expressivePanelBorder(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    ExpressiveCard {
                         Text(
                             text = "No SSH hosts saved. Add a remote Linux server or VPS to test connectivity and launch interactive SSH inside the terminal.",
                             style = MaterialTheme.typography.bodySmall,
@@ -255,18 +240,13 @@ fun WorkspaceSwitcherSheet(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)
                     ) {
-                        items(sshHosts, key = { it.id }) { host ->
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = scheme.surfaceContainer,
-                                border = expressivePanelBorder(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                        itemsIndexed(sshHosts, key = { _, h -> h.id }) { idx, host ->
+                            ExpressiveSegment(index = idx, count = sshHosts.size) {
                                 Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier.padding(15.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -296,29 +276,25 @@ fun WorkspaceSwitcherSheet(
                                             )
                                         }
                                         IconButton(onClick = { onDeleteSshHost(host.id) }, modifier = Modifier.size(30.dp)) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            onClick = { onTestSshHost(host.id) },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Test")
-                                        }
-                                        FilledTonalButton(
+                                        FormTonalButton(
+                                            label = "Test",
+                                            icon = Icons.Rounded.PlayArrow,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onTestSshHost(host.id) }
+                                        )
+                                        FormPrimaryButton(
+                                            label = "Terminal",
+                                            icon = Icons.Rounded.Terminal,
+                                            modifier = Modifier.weight(1f),
                                             onClick = {
                                                 onDismiss()
                                                 onOpenSshTerminal(host)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Terminal")
-                                        }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -335,12 +311,10 @@ fun WorkspaceSwitcherSheet(
             onDismissRequest = { showCreateFolder = false },
             title = { Text("Create workspace") },
             text = {
-                OutlinedTextField(
-                    value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    label = { Text("Folder name inside /root/workspace") },
-                    singleLine = true
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FormFieldTitle("Folder name inside /root/workspace")
+                    FormTextField(value = newFolderName, placeholder = "my-project", mono = true) { newFolderName = it }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -365,26 +339,24 @@ fun WorkspaceSwitcherSheet(
             title = { Text("Add SSH remote") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = sshName, onValueChange = { sshName = it }, label = { Text("Display name") }, singleLine = true)
-                    OutlinedTextField(value = sshHost, onValueChange = { sshHost = it }, label = { Text("Host / IP") }, singleLine = true)
+                    FormTextField(value = sshName, placeholder = "Display name") { sshName = it }
+                    FormTextField(value = sshHost, placeholder = "Host / IP", mono = true) { sshHost = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        FormTextField(
                             value = sshUser,
-                            onValueChange = { sshUser = it },
-                            label = { Text("User") },
-                            singleLine = true,
+                            placeholder = "User",
+                            mono = true,
                             modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
+                        ) { sshUser = it }
+                        FormTextField(
                             value = sshPort,
-                            onValueChange = { sshPort = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Port") },
-                            singleLine = true,
+                            placeholder = "22",
+                            mono = true,
                             modifier = Modifier.width(88.dp)
-                        )
+                        ) { sshPort = it.filter { ch -> ch.isDigit() } }
                     }
-                    OutlinedTextField(value = sshRemotePath, onValueChange = { sshRemotePath = it }, label = { Text("Remote path (optional)") }, singleLine = true)
-                    OutlinedTextField(value = sshIdentityFile, onValueChange = { sshIdentityFile = it }, label = { Text("Identity file path (optional)") }, singleLine = true)
+                    FormTextField(value = sshRemotePath, placeholder = "Remote path (optional)", mono = true) { sshRemotePath = it }
+                    FormTextField(value = sshIdentityFile, placeholder = "Identity file path (optional)", mono = true) { sshIdentityFile = it }
                 }
             },
             confirmButton = {

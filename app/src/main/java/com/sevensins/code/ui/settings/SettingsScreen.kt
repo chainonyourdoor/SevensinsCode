@@ -90,8 +90,10 @@ import com.sevensins.code.data.AgyOAuthStateData
 import com.sevensins.code.data.AgyOverviewData
 import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.AndroidStorageMode
+import com.sevensins.code.data.AppFontFamily
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
+import com.sevensins.code.data.CodeFontFamily
 import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.DeviceBridgeStatusData
@@ -119,6 +121,7 @@ import com.sevensins.code.ui.theme.ExpressiveNavRow
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.ExpressiveSwitchRow
+import com.sevensins.code.ui.theme.FormList
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
@@ -142,7 +145,7 @@ enum class SettingsPage(
     MCP("MCP Servers", "Connect stdio and HTTP Model Context Protocol tools", "Integrations", Icons.Rounded.Extension, "mcp servers tools stdio http integrations"),
     TELEGRAM("Telegram Bot", "Remote control your Linux agent from Telegram", "Integrations", Icons.AutoMirrored.Rounded.Send, "telegram bot token chat ids gateway"),
     AUTOMATIONS("Scheduled Tasks", "Recurring daily and interval autonomous prompts", "Integrations", Icons.Rounded.Schedule, "cron scheduled tasks automations timer"),
-    APPEARANCE("Appearance", "Theme mode, Material You, palette, density & code size", "Look & Feel", Icons.Rounded.Palette, "theme dark light amoled dynamic color wallpaper palette density font"),
+    APPEARANCE("Appearance", "Theme, palette, system/custom fonts, density & text size", "Look & Feel", Icons.Rounded.Palette, "theme dark light amoled dynamic color wallpaper palette font family system serif mono density size"),
     PRIVACY("Privacy & Security", "Hide app preview in Android Recents (FLAG_SECURE)", "Device & Privacy", Icons.Rounded.Lock, "privacy security flag secure screenshot recents"),
     BACKUP("Backup & Export", "Export or restore local settings & saved answers JSON", "Device & Privacy", Icons.Rounded.Backup, "backup export import json transfer restore"),
     CONTAINER("Container Setup", "Active container, storage mount, start & stop containers", "Linux Engine & Device", Icons.Rounded.Dns, "droidspaces container setup linux storage mount port root"),
@@ -179,7 +182,10 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     dynamicColor: Boolean,
     themePalette: ThemePalette,
+    appFontFamily: AppFontFamily,
+    codeFontFamily: CodeFontFamily,
     chatDensity: ChatDensity,
+    chatFontSizeSp: Float,
     codeFontSizeSp: Float,
     hideScreenPreview: Boolean,
     ttsAutoSpeak: Boolean,
@@ -241,7 +247,10 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetThemePalette: (ThemePalette) -> Unit,
+    onSetAppFontFamily: (AppFontFamily) -> Unit,
+    onSetCodeFontFamily: (CodeFontFamily) -> Unit,
     onSetChatDensity: (ChatDensity) -> Unit,
+    onSetChatFontSize: (Float) -> Unit,
     onSetCodeFontSize: (Float) -> Unit,
     onSetHideScreenPreview: (Boolean) -> Unit,
     onSetTtsAutoSpeak: (Boolean) -> Unit,
@@ -525,8 +534,8 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.CODING -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
-                        ExpressiveSwitchRow(0, 1, "Auto-approve tool calls", "Skip confirmation prompts for shell, file edits, and git actions", autoApprove, onSetAutoApprove)
+                    FormList {
+                        switchRow("Auto-approve tool calls", "Skip confirmation prompts for shell, file edits, and git actions", autoApprove, onSetAutoApprove)
                     }
                     ExpressiveSectionLabel("Discovered Skills (${ecosystem.skills.size})")
                     if (ecosystem.skills.isEmpty()) {
@@ -534,9 +543,9 @@ fun SettingsScreen(
                             Text("Place SKILL.md files in ~/.sevensinscode/skills or project .skills/ to extend workflows.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                         }
                     } else {
-                        ecosystem.skills.forEach { sk ->
-                            ExpressiveCard {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FormList {
+                            ecosystem.skills.forEach { sk ->
+                                section {
                                     Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall)
                                     if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                                 }
@@ -549,9 +558,9 @@ fun SettingsScreen(
                             Text("Configure pre/post tool hooks in ~/.sevensinscode/hooks.json or .sevensinscode/hooks.json.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                         }
                     } else {
-                        hooks.forEach { h ->
-                            ExpressiveCard {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        FormList {
+                            hooks.forEach { h ->
+                                section {
                                     Text("${h.event} (${h.matcher.ifBlank { "*" }})", style = MaterialTheme.typography.titleSmall)
                                     Text(h.command, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = scheme.onSurfaceVariant)
                                 }
@@ -561,11 +570,14 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.CODE_INTEL -> {
-                    ExpressiveCard {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Repository Symbol Map", style = MaterialTheme.typography.titleMedium)
+                    FormList {
+                        section("Repository Symbol Map") {
                             Text(repoMap.cwd.ifBlank { "/root/workspace" }, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.primary)
-                            Surface(shape = RoundedCornerShape(14.dp), color = scheme.surfaceContainerLowest, modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = scheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 SelectionContainer {
                                     Text(
                                         text = repoMap.repoMap.ifBlank { "Tap refresh to index symbols in current Linux workspace." },
@@ -594,12 +606,18 @@ fun SettingsScreen(
                     themeMode = themeMode,
                     dynamicColor = dynamicColor,
                     themePalette = themePalette,
+                    appFontFamily = appFontFamily,
+                    codeFontFamily = codeFontFamily,
                     chatDensity = chatDensity,
+                    chatFontSizeSp = chatFontSizeSp,
                     codeFontSizeSp = codeFontSizeSp,
                     onSetThemeMode = onSetThemeMode,
                     onSetDynamicColor = onSetDynamicColor,
                     onSetThemePalette = onSetThemePalette,
+                    onSetAppFontFamily = onSetAppFontFamily,
+                    onSetCodeFontFamily = onSetCodeFontFamily,
                     onSetChatDensity = onSetChatDensity,
+                    onSetChatFontSize = onSetChatFontSize,
                     onSetCodeFontSize = onSetCodeFontSize
                 )
 

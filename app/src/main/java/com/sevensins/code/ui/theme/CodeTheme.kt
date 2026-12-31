@@ -18,6 +18,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.sevensins.code.R
+import com.sevensins.code.data.AppFontFamily
+import com.sevensins.code.data.CodeFontFamily
 import com.sevensins.code.data.ThemeMode
 import com.sevensins.code.data.ThemePalette
 
@@ -50,6 +53,7 @@ internal val StatusDark = StatusColors(
 )
 
 val LocalStatusColors = staticCompositionLocalOf { StatusDark }
+val LocalCodeFontFamily = staticCompositionLocalOf<FontFamily> { JetBrainsMonoFamily }
 
 val AppTextFamily = FontFamily(
     Font(R.font.app_text, FontWeight.Normal),
@@ -170,13 +174,13 @@ private fun ThemePalette.toColorScheme(dark: Boolean): ColorScheme = when (this)
 private fun ColorScheme.amoledSurfaces(): ColorScheme = copy(
     background = Color.Black,
     surface = Color.Black,
-    surfaceVariant = Color(0xFF1B1B1F),
-    surfaceContainerLowest = Color.Black,
-    surfaceContainerLow = Color(0xFF0A0A0C),
-    surfaceContainer = Color(0xFF101014),
-    surfaceContainerHigh = Color(0xFF16161A),
-    surfaceContainerHighest = Color(0xFF1D1D22),
-    outlineVariant = Color(0xFF2C2C31)
+    surfaceVariant = Color(0xFF1D1D22),
+    surfaceContainerLowest = Color(0xFF0C0C10),
+    surfaceContainerLow = Color(0xFF121217),
+    surfaceContainer = Color(0xFF17171D),
+    surfaceContainerHigh = Color(0xFF202028),
+    surfaceContainerHighest = Color(0xFF2A2A34),
+    outlineVariant = Color(0xFF363642)
 )
 
 // Official MD3 Expressive corner scale (4 / 8 / 12 / 16 / 28dp)
@@ -188,8 +192,18 @@ private val ExpressiveShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
-// Passing fontFamily enables proper emphasized weights across all 15 MD3 Expressive styles
-private val ExpressiveTypography = Typography(fontFamily = AppTextFamily)
+private fun AppFontFamily.resolve(): FontFamily = when (this) {
+    AppFontFamily.SYSTEM -> FontFamily.Default
+    AppFontFamily.APP -> AppTextFamily
+    AppFontFamily.SANS -> FontFamily.SansSerif
+    AppFontFamily.SERIF -> FontFamily.Serif
+    AppFontFamily.MONO -> JetBrainsMonoFamily
+}
+
+private fun CodeFontFamily.resolve(): FontFamily = when (this) {
+    CodeFontFamily.JETBRAINS -> JetBrainsMonoFamily
+    CodeFontFamily.SYSTEM_MONO -> FontFamily.Monospace
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -197,6 +211,8 @@ fun SevensinsCodeTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     palette: ThemePalette = ThemePalette.BLUE,
+    appFontFamily: AppFontFamily = AppFontFamily.APP,
+    codeFontFamily: CodeFontFamily = CodeFontFamily.JETBRAINS,
     content: @Composable () -> Unit
 ) {
     val dark = when (themeMode) {
@@ -211,6 +227,8 @@ fun SevensinsCodeTheme(
         else -> palette.toColorScheme(dark)
     }
     val colorScheme = if (themeMode == ThemeMode.AMOLED) base.amoledSurfaces() else base
+    val typography = remember(appFontFamily) { Typography(fontFamily = appFontFamily.resolve()) }
+    val resolvedCodeFont = remember(codeFontFamily) { codeFontFamily.resolve() }
 
     val view = LocalView.current
     DisposableEffect(dark, view) {
@@ -223,12 +241,13 @@ fun SevensinsCodeTheme(
     }
 
     CompositionLocalProvider(
-        LocalStatusColors provides if (dark) StatusDark else StatusLight
+        LocalStatusColors provides if (dark) StatusDark else StatusLight,
+        LocalCodeFontFamily provides resolvedCodeFont
     ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),
-            typography = ExpressiveTypography,
+            typography = typography,
             shapes = ExpressiveShapes,
             content = content
         )

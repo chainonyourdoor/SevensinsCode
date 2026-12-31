@@ -1,5 +1,6 @@
 package com.sevensins.code.ui.buildtest
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,13 +26,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.DirListingData
@@ -49,7 +46,11 @@ import com.sevensins.code.data.WorkspaceExecResult
 import com.sevensins.code.ui.chat.StatusBadge
 import com.sevensins.code.ui.theme.ExpressiveCard
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.FormList
+import com.sevensins.code.ui.theme.FormPrimaryButton
+import com.sevensins.code.ui.theme.FormTextField
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.LocalCodeFontFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -65,6 +66,7 @@ fun BuildTestScreen(
 ) {
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
+    val codeFont = LocalCodeFontFamily.current
     var customCmd by remember { mutableStateOf("") }
 
     val fileNames = remember(dirListing.entries) { dirListing.entries.map { it.name }.toSet() }
@@ -128,52 +130,44 @@ fun BuildTestScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            ExpressiveSectionLabel("Detected Presets")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                presets.forEach { (label, cmd) ->
-                    FilledTonalButton(
-                        onClick = { onRunCommand(cmd) },
-                        enabled = !running,
-                        shape = CircleShape
+            FormList {
+                section("Detected presets") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(label)
-                    }
-                }
-            }
-
-            ExpressiveCard {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Custom command", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(
-                        value = customCmd,
-                        onValueChange = { customCmd = it },
-                        placeholder = { Text("e.g. cargo test --release") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { if (customCmd.isNotBlank()) onRunCommand(customCmd.trim()) },
-                        enabled = !running && customCmd.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = CircleShape
-                    ) {
-                        if (running) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = scheme.onPrimary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Running…")
-                        } else {
-                            Text("Run in Linux workspace")
+                        presets.forEach { (label, cmd) ->
+                            FilledTonalButton(
+                                onClick = { onRunCommand(cmd) },
+                                enabled = !running,
+                                shape = CircleShape
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(label)
+                            }
                         }
                     }
+                }
+                section("Custom command") {
+                    FormTextField(
+                        value = customCmd,
+                        placeholder = "e.g. cargo test --release",
+                        mono = true
+                    ) { customCmd = it }
+                }
+                footer {
+                    FormPrimaryButton(
+                        label = if (running) "Running…" else "Run in Linux workspace",
+                        icon = Icons.Rounded.PlayArrow,
+                        enabled = !running && customCmd.isNotBlank(),
+                        onClick = { onRunCommand(customCmd.trim()) }
+                    )
                 }
             }
 
             if (result != null) {
+                ExpressiveSectionLabel("Output")
                 ExpressiveCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -187,7 +181,7 @@ fun BuildTestScreen(
                                     color = if (result.ok) statusColors.success else scheme.error,
                                     bg = if (result.ok) statusColors.success.copy(alpha = 0.16f) else scheme.errorContainer
                                 )
-                                Text("${result.durationMs}ms", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                                Text("${result.durationMs}ms", fontFamily = codeFont, fontSize = 11.sp, color = scheme.onSurfaceVariant)
                             }
                             if (!result.ok) {
                                 FilledTonalButton(
@@ -215,12 +209,13 @@ fun BuildTestScreen(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
-                            color = scheme.surfaceContainerLowest
+                            color = scheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f))
                         ) {
                             SelectionContainer {
                                 Text(
                                     text = output,
-                                    fontFamily = JetBrainsMonoFamily,
+                                    fontFamily = codeFont,
                                     fontSize = 11.5.sp,
                                     lineHeight = 16.5.sp,
                                     color = scheme.onSurface,

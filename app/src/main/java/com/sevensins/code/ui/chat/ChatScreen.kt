@@ -133,6 +133,7 @@ fun ChatScreen(
     agyQuota: AgyQuotaData,
     containerName: String,
     chatDensity: ChatDensity,
+    chatFontSizeSp: Float,
     codeFontSizeSp: Float,
     pendingAttachments: List<AttachmentItem>,
     improvingPrompt: Boolean,
@@ -668,6 +669,7 @@ fun ChatScreen(
             items(displayedMessages, key = { it.id }) { msg ->
                 ChatMessageEntry(
                     msg = msg,
+                    chatFontSizeSp = chatFontSizeSp,
                     codeFontSizeSp = codeFontSizeSp,
                     onOpenFilePath = onOpenFilePath,
                     onSaveAnswer = onSaveAnswer,
@@ -1130,6 +1132,7 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
 @Composable
 private fun ChatMessageEntry(
     msg: ChatMessage,
+    chatFontSizeSp: Float,
     codeFontSizeSp: Float,
     onOpenFilePath: (String) -> Unit,
     onSaveAnswer: (String) -> Unit,
@@ -1141,7 +1144,7 @@ private fun ChatMessageEntry(
     val scope = rememberCoroutineScope()
 
     when (msg.role) {
-        MessageRole.USER -> UserMessageBubble(msg.text)
+        MessageRole.USER -> UserMessageBubble(msg.text, chatFontSizeSp = chatFontSizeSp)
         MessageRole.SYSTEM -> {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -1172,7 +1175,7 @@ private fun ChatMessageEntry(
                     ToolExecutionTimeline(msg.tools, onOpenFile = onOpenFilePath)
                 }
                 if (msg.text.isNotBlank()) {
-                    MarkdownTextBlock(msg.text, codeFontSizeSp = codeFontSizeSp)
+                    MarkdownTextBlock(msg.text, chatFontSizeSp = chatFontSizeSp, codeFontSizeSp = codeFontSizeSp)
                     if (!msg.streaming) {
                         Row(
                             modifier = Modifier.padding(top = 2.dp),

@@ -14,7 +14,10 @@ class PrefsStore(context: Context) {
         themeMode = ThemeMode.fromWire(prefs.getString("theme_mode", "system")),
         dynamicColor = prefs.getBoolean("dynamic_color", true),
         themePalette = ThemePalette.fromWire(prefs.getString("theme_palette", "blue")),
+        appFontFamily = AppFontFamily.fromWire(prefs.getString("app_font_family", "app")),
+        codeFontFamily = CodeFontFamily.fromWire(prefs.getString("code_font_family", "jetbrains")),
         chatDensity = ChatDensity.fromWire(prefs.getString("chat_density", "comfortable")),
+        chatFontSizeSp = prefs.getFloat("chat_font_sp", 15f),
         codeFontSizeSp = prefs.getFloat("code_font_sp", 12f),
         hideScreenPreview = prefs.getBoolean("hide_screen_preview", false),
         ttsAutoSpeak = prefs.getBoolean("tts_auto_speak", false),
@@ -31,7 +34,10 @@ class PrefsStore(context: Context) {
             .putString("theme_mode", p.themeMode.wireName)
             .putBoolean("dynamic_color", p.dynamicColor)
             .putString("theme_palette", p.themePalette.wireName)
+            .putString("app_font_family", p.appFontFamily.wireName)
+            .putString("code_font_family", p.codeFontFamily.wireName)
             .putString("chat_density", p.chatDensity.wireName)
+            .putFloat("chat_font_sp", p.chatFontSizeSp)
             .putFloat("code_font_sp", p.codeFontSizeSp)
             .putBoolean("hide_screen_preview", p.hideScreenPreview)
             .putBoolean("tts_auto_speak", p.ttsAutoSpeak)
@@ -97,7 +103,10 @@ class PrefsStore(context: Context) {
             .put("themeMode", p.themeMode.wireName)
             .put("dynamicColor", p.dynamicColor)
             .put("themePalette", p.themePalette.wireName)
+            .put("appFontFamily", p.appFontFamily.wireName)
+            .put("codeFontFamily", p.codeFontFamily.wireName)
             .put("chatDensity", p.chatDensity.wireName)
+            .put("chatFontSizeSp", p.chatFontSizeSp.toDouble())
             .put("codeFontSizeSp", p.codeFontSizeSp.toDouble())
             .put("hideScreenPreview", p.hideScreenPreview)
             .put("ttsAutoSpeak", p.ttsAutoSpeak)
@@ -114,7 +123,10 @@ class PrefsStore(context: Context) {
             themeMode = ThemeMode.fromWire(obj.optString("themeMode", cur.themeMode.wireName)),
             dynamicColor = obj.optBoolean("dynamicColor", cur.dynamicColor),
             themePalette = ThemePalette.fromWire(obj.optString("themePalette", cur.themePalette.wireName)),
+            appFontFamily = AppFontFamily.fromWire(obj.optString("appFontFamily", cur.appFontFamily.wireName)),
+            codeFontFamily = CodeFontFamily.fromWire(obj.optString("codeFontFamily", cur.codeFontFamily.wireName)),
             chatDensity = ChatDensity.fromWire(obj.optString("chatDensity", cur.chatDensity.wireName)),
+            chatFontSizeSp = obj.optDouble("chatFontSizeSp", cur.chatFontSizeSp.toDouble()).toFloat().coerceIn(13f, 19f),
             codeFontSizeSp = obj.optDouble("codeFontSizeSp", cur.codeFontSizeSp.toDouble()).toFloat().coerceIn(10f, 16f),
             hideScreenPreview = obj.optBoolean("hideScreenPreview", cur.hideScreenPreview),
             ttsAutoSpeak = obj.optBoolean("ttsAutoSpeak", cur.ttsAutoSpeak),

@@ -123,8 +123,10 @@ import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.ExpressiveSwitchRow
 import com.sevensins.code.ui.theme.FormFieldTitle
+import com.sevensins.code.ui.theme.FormList
 import com.sevensins.code.ui.theme.FormSegmentBar
 import com.sevensins.code.ui.theme.FormTextField
+import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
@@ -431,20 +433,19 @@ internal fun ModelsProvidersHubPage(
     }
 
     ExpressiveSectionLabel("Fallback Chain (Optional)")
-    ExpressiveCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
+    FormList {
+        section("Fallback models") {
+            FormTextField(
                 value = fallbackDraft,
-                onValueChange = { fallbackDraft = it },
-                label = { Text("provider_id/model_id (one per line)") },
+                placeholder = "provider_id/model_id (one per line)",
+                mono = true,
+                singleLine = false,
                 minLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedButton(
-                onClick = { onSaveFallbackModels(fallbackDraft) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = CircleShape
-            ) { Text("Save fallback chain") }
+                maxLines = 6
+            ) { fallbackDraft = it }
+        }
+        footer {
+            FormTonalButton(label = "Save fallback chain", onClick = { onSaveFallbackModels(fallbackDraft) })
         }
     }
 }
@@ -1532,10 +1533,10 @@ internal fun OpenCodeInfiniteSetupPage(
             ExpressiveSwitchRow(5, 6, "Chain proxies via WARP", "Route HTTP proxies through WARP tunnel", optChainProxies) { optChainProxies = it }
         }
 
-        ExpressiveCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FormList {
+            section("Rotation attempts") {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Rotation attempts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text("Attempts before giving up", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface, modifier = Modifier.weight(1f))
                     IconButton(onClick = { optAttempts = (optAttempts - 5).coerceAtLeast(5) }) {
                         Icon(Icons.Rounded.Remove, contentDescription = "Decrease")
                     }
@@ -1544,19 +1545,32 @@ internal fun OpenCodeInfiniteSetupPage(
                         Icon(Icons.Rounded.Add, contentDescription = "Increase")
                     }
                 }
-                OutlinedTextField(value = optCountry, onValueChange = { optCountry = it }, label = { Text("Country code (optional, e.g. US, SG)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = optSocks, onValueChange = { optSocks = it }, label = { Text("SOCKS5 proxy (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = optRotateUrl, onValueChange = { optRotateUrl = it }, label = { Text("Proxy rotate webhook URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = optCustomProxies, onValueChange = { optCustomProxies = it }, label = { Text("Custom HTTP proxies (one per line)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-
+            }
+            section("Country code (optional)") {
+                FormTextField(value = optCountry, placeholder = "e.g. US, SG", mono = true) { optCountry = it }
+            }
+            section("SOCKS5 proxy (optional)") {
+                FormTextField(value = optSocks, placeholder = "socks5://127.0.0.1:1080", mono = true) { optSocks = it }
+            }
+            section("Proxy rotate webhook URL (optional)") {
+                FormTextField(value = optRotateUrl, placeholder = "https://…", mono = true) { optRotateUrl = it }
+            }
+            section("Custom HTTP proxies") {
+                FormTextField(
+                    value = optCustomProxies,
+                    placeholder = "One proxy per line",
+                    mono = true,
+                    singleLine = false,
+                    minLines = 3,
+                    maxLines = 8
+                ) { optCustomProxies = it }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    FormTextField(
                         value = proxyFetchUrl,
-                        onValueChange = { proxyFetchUrl = it },
-                        label = { Text("Fetch proxy list URL") },
-                        singleLine = true,
+                        placeholder = "Fetch proxy list URL",
+                        mono = true,
                         modifier = Modifier.weight(1f)
-                    )
+                    ) { proxyFetchUrl = it }
                     FilledTonalButton(
                         onClick = {
                             if (proxyFetchUrl.isNotBlank() && !fetchingProxies) {
@@ -1580,7 +1594,8 @@ internal fun OpenCodeInfiniteSetupPage(
                 if (!proxyFetchError.isNullOrBlank()) {
                     Text(proxyFetchError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = scheme.error)
                 }
-
+            }
+            footer {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
@@ -1714,6 +1729,11 @@ private fun ModelSearchPickerDialog(
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
                     shape = CircleShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = scheme.surfaceContainerHigh,
+                        focusedContainerColor = scheme.surfaceContainerHigh,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
@@ -2097,26 +2117,24 @@ private fun AddAgyAccountDialog(
                             }
                         }
 
-                        OutlinedTextField(
-                            value = codeInput,
-                            onValueChange = { codeInput = it },
-                            label = { Text("Authorization code") },
-                            placeholder = { Text("Paste code or callback URL…") },
-                            singleLine = true,
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val pasted = clipboard.getClipEntry()?.clipData?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                            if (pasted.isNotBlank()) codeInput = pasted
-                                        }
+                        FormFieldTitle("Authorization code") {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        val pasted = clipboard.getClipEntry()?.clipData?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                        if (pasted.isNotBlank()) codeInput = pasted
                                     }
-                                ) {
-                                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = scheme.primary)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = scheme.primary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        FormTextField(
+                            value = codeInput,
+                            placeholder = "Paste code or callback URL…",
+                            mono = true
+                        ) { codeInput = it }
 
                         Button(
                             onClick = { onSubmitOAuthCode(codeInput) },

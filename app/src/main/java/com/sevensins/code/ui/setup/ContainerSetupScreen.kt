@@ -27,12 +27,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +49,10 @@ import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.ui.theme.ExpressiveCard
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.FormList
+import com.sevensins.code.ui.theme.FormSegmentBar
+import com.sevensins.code.ui.theme.FormTextField
+import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
@@ -109,22 +110,17 @@ fun ContainerSetupScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        ExpressiveCard {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Android storage mount (/mnt/android)", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
+        FormList {
+            section("Android storage mount (/mnt/android)") {
+                FormSegmentBar(
+                    options = listOf(
                         AndroidStorageMode.READ_ONLY to "Read-Only",
                         AndroidStorageMode.READ_WRITE to "Read-Write",
                         AndroidStorageMode.OFF to "Off"
-                    ).forEach { (mode, label) ->
-                        FilterChip(
-                            selected = storageMode == mode,
-                            onClick = { onStorageModeChange(mode) },
-                            label = { Text(label) }
-                        )
-                    }
-                }
+                    ),
+                    selected = storageMode,
+                    onSelect = onStorageModeChange
+                )
             }
         }
 
@@ -243,16 +239,19 @@ fun ContainerSetupScreen(
                     modifier = Modifier.clickable { showManual = !showManual }.padding(vertical = 6.dp, horizontal = 8.dp)
                 )
                 if (showManual) {
-                    ExpressiveCard {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(value = manualUrl, onValueChange = { manualUrl = it }, label = { Text("Daemon URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = manualToken, onValueChange = { manualToken = it }, label = { Text("Bearer Token (/etc/sevensinscode/token)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(
-                                onClick = { onConnectManual(manualUrl, manualToken) },
+                    FormList {
+                        section("Daemon URL") {
+                            FormTextField(value = manualUrl, placeholder = "http://127.0.0.1:8900", mono = true) { manualUrl = it }
+                        }
+                        section("Bearer Token (/etc/sevensinscode/token)") {
+                            FormTextField(value = manualToken, placeholder = "Paste token", mono = true, password = true) { manualToken = it }
+                        }
+                        footer {
+                            FormTonalButton(
+                                label = "Connect manually",
                                 enabled = !status.busy && manualUrl.isNotBlank() && manualToken.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = CircleShape
-                            ) { Text("Connect manually") }
+                                onClick = { onConnectManual(manualUrl, manualToken) }
+                            )
                         }
                     }
                 }

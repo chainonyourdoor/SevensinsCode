@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.DirListingData
 import com.sevensins.code.data.FilePreviewData
+import com.sevensins.code.ui.theme.FormTextField
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 
 @Composable
@@ -272,12 +273,11 @@ fun FilesEditorScreen(
             onDismissRequest = { createDialogMode = null },
             title = { Text(if (isDir) "New folder" else "New file") },
             text = {
-                OutlinedTextField(
+                FormTextField(
                     value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                    placeholder = { Text(if (isDir) "folder-name" else "file.kt") }
-                )
+                    placeholder = if (isDir) "folder-name" else "file.kt",
+                    mono = true
+                ) { newName = it }
             },
             confirmButton = {
                 TextButton(onClick = {

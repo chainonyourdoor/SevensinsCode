@@ -11,30 +11,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,9 +46,16 @@ import com.sevensins.code.data.GitDiffData
 import com.sevensins.code.data.GitStatusData
 import com.sevensins.code.ui.chat.DiffPill
 import com.sevensins.code.ui.chat.UnifiedDiffView
+import com.sevensins.code.ui.theme.ExpressiveCard
+import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.FormList
+import com.sevensins.code.ui.theme.FormPrimaryButton
+import com.sevensins.code.ui.theme.FormSegmentBar
+import com.sevensins.code.ui.theme.FormTextField
+import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
-import com.sevensins.code.ui.theme.expressivePanelBorder
+import com.sevensins.code.ui.theme.SettingsSegmentGap
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,21 +138,16 @@ fun GitHubSheet(
                 }
             }
 
-            PrimaryTabRow(selectedTabIndex = tab, containerColor = scheme.surfaceContainerLow) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Changes (${gitStatus.files.size})") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("History") })
-                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Clone") })
-            }
+            FormSegmentBar(
+                options = listOf(0 to "Changes (${gitStatus.files.size})", 1 to "History", 2 to "Clone"),
+                selected = tab,
+                onSelect = { tab = it }
+            )
 
             when (tab) {
                 0 -> {
                     if (!gitStatus.isGit) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = scheme.surfaceContainer,
-                            border = expressivePanelBorder(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        ExpressiveCard {
                             Text(
                                 text = "Open a Git repository workspace or switch to the Clone tab to clone a repo into /root/workspace.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -165,25 +160,12 @@ fun GitHubSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(onClick = onPull, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Pull")
-                            }
-                            FilledTonalButton(onClick = onPush, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Push")
-                            }
+                            FormTonalButton(label = "Pull", icon = Icons.Rounded.Download, modifier = Modifier.weight(1f), onClick = onPull)
+                            FormPrimaryButton(label = "Push", icon = Icons.Rounded.CloudUpload, modifier = Modifier.weight(1f), onClick = onPush)
                         }
 
                         if (selectedDiff != null) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = scheme.surfaceContainer,
-                                border = expressivePanelBorder(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            ExpressiveCard {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -211,12 +193,7 @@ fun GitHubSheet(
                                 }
                             }
                         } else if (gitStatus.files.isEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = scheme.surfaceContainer,
-                                border = expressivePanelBorder(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            ExpressiveCard {
                                 Row(
                                     modifier = Modifier.padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -229,18 +206,16 @@ fun GitHubSheet(
                         } else {
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)
                             ) {
-                                items(gitStatus.files, key = { it.path }) { file ->
-                                    Surface(
-                                        onClick = { onLoadDiff(file.path) },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = scheme.surfaceContainer,
-                                        border = expressivePanelBorder(),
-                                        modifier = Modifier.fillMaxWidth()
+                                itemsIndexed(gitStatus.files, key = { _, f -> f.path }) { idx, file ->
+                                    ExpressiveSegment(
+                                        index = idx,
+                                        count = gitStatus.files.size,
+                                        onClick = { onLoadDiff(file.path) }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
@@ -278,25 +253,20 @@ fun GitHubSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedTextField(
+                                FormTextField(
                                     value = commitMessage,
-                                    onValueChange = { commitMessage = it },
-                                    placeholder = { Text("Commit message…") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
+                                    placeholder = "Commit message…",
                                     modifier = Modifier.weight(1f)
-                                )
-                                Button(
+                                ) { commitMessage = it }
+                                FormPrimaryButton(
+                                    label = "Commit",
+                                    enabled = commitMessage.isNotBlank(),
+                                    modifier = Modifier.width(104.dp),
                                     onClick = {
-                                        if (commitMessage.isNotBlank()) {
-                                            onCommitAll(commitMessage.trim())
-                                            commitMessage = ""
-                                        }
-                                    },
-                                    enabled = commitMessage.isNotBlank()
-                                ) {
-                                    Text("Commit")
-                                }
+                                        onCommitAll(commitMessage.trim())
+                                        commitMessage = ""
+                                    }
+                                )
                             }
                         }
                     }
@@ -304,12 +274,7 @@ fun GitHubSheet(
 
                 1 -> {
                     if (gitCommits.isEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = scheme.surfaceContainer,
-                            border = expressivePanelBorder(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        ExpressiveCard {
                             Text(
                                 text = "No commits found for this workspace.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -320,17 +285,12 @@ fun GitHubSheet(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)
                         ) {
-                            items(gitCommits, key = { it.hash }) { commit ->
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = scheme.surfaceContainer,
-                                    border = expressivePanelBorder(),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
+                            itemsIndexed(gitCommits, key = { _, c -> c.hash }) { idx, commit ->
+                                ExpressiveSegment(index = idx, count = gitCommits.size) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.Top,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
@@ -366,53 +326,33 @@ fun GitHubSheet(
                 }
 
                 2 -> {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.surfaceContainer,
-                        border = expressivePanelBorder(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Rounded.Code, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-                                Text("Clone repository into /root/workspace", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                            }
-                            OutlinedTextField(
+                    FormList {
+                        section("Repository URL") {
+                            FormTextField(
                                 value = cloneUrl,
-                                onValueChange = { cloneUrl = it },
-                                label = { Text("Repository URL (https:// or git@...)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
+                                placeholder = "https://github.com/user/repo.git or git@…",
+                                mono = true
+                            ) { cloneUrl = it }
+                        }
+                        section("Folder name (optional)") {
+                            FormTextField(
                                 value = cloneDir,
-                                onValueChange = { cloneDir = it },
-                                label = { Text("Folder name (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    if (cloneUrl.isNotBlank()) {
-                                        onCloneRepo(cloneUrl.trim(), cloneDir.trim())
-                                        cloneUrl = ""
-                                        cloneDir = ""
-                                        onDismiss()
-                                    }
-                                },
+                                placeholder = "Clones into /root/workspace/<name>",
+                                mono = true
+                            ) { cloneDir = it }
+                        }
+                        footer {
+                            FormPrimaryButton(
+                                label = "Clone & open workspace",
+                                icon = Icons.Rounded.CloudDownload,
                                 enabled = cloneUrl.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Clone & open workspace")
-                            }
+                                onClick = {
+                                    onCloneRepo(cloneUrl.trim(), cloneDir.trim())
+                                    cloneUrl = ""
+                                    cloneDir = ""
+                                    onDismiss()
+                                }
+                            )
                         }
                     }
                 }

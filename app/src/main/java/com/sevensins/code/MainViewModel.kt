@@ -7,9 +7,11 @@ import com.sevensins.code.data.AgyOAuthStateData
 import com.sevensins.code.data.AgyOverviewData
 import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.AndroidStorageMode
+import com.sevensins.code.data.AppFontFamily
 import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
+import com.sevensins.code.data.CodeFontFamily
 import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.ConnectionManager
 import com.sevensins.code.data.ContextBreakdownData
@@ -321,8 +323,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _prefs.value = next
     }
 
+    fun setAppFontFamily(font: AppFontFamily) {
+        val next = _prefs.value.copy(appFontFamily = font)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setCodeFontFamily(font: CodeFontFamily) {
+        val next = _prefs.value.copy(codeFontFamily = font)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
     fun setChatDensity(density: ChatDensity) {
         val next = _prefs.value.copy(chatDensity = density)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setChatFontSize(sp: Float) {
+        val next = _prefs.value.copy(chatFontSizeSp = sp.coerceIn(13f, 19f))
         prefsStore.savePrefs(next)
         _prefs.value = next
     }

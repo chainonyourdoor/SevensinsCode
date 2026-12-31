@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.SavedAnswerItem
 import com.sevensins.code.data.SessionSummary
 import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.FormTextField
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
@@ -614,7 +615,7 @@ fun SessionDrawerContent(
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Rename chat") },
-            text = { OutlinedTextField(value = renameValue, onValueChange = { renameValue = it }, singleLine = true) },
+            text = { FormTextField(value = renameValue, placeholder = "Chat title") { renameValue = it } },
             confirmButton = {
                 TextButton(onClick = {
                     val t = renameTarget

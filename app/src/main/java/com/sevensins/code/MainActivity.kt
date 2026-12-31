@@ -138,7 +138,9 @@ class MainActivity : ComponentActivity() {
             SevensinsCodeTheme(
                 themeMode = prefs.themeMode,
                 dynamicColor = prefs.dynamicColor,
-                palette = prefs.themePalette
+                palette = prefs.themePalette,
+                appFontFamily = prefs.appFontFamily,
+                codeFontFamily = prefs.codeFontFamily
             ) {
                 SevensinsCodeApp(
                     vm = vm,
@@ -381,6 +383,7 @@ private fun SevensinsCodeApp(
                             agyQuota = agyQuota,
                             containerName = droidspacesStatus.selectedContainer,
                             chatDensity = prefs.chatDensity,
+                            chatFontSizeSp = prefs.chatFontSizeSp,
                             codeFontSizeSp = prefs.codeFontSizeSp,
                             pendingAttachments = pendingAttachments,
                             improvingPrompt = improvingPrompt,
@@ -582,7 +585,10 @@ private fun SevensinsCodeApp(
                         themeMode = prefs.themeMode,
                         dynamicColor = prefs.dynamicColor,
                         themePalette = prefs.themePalette,
+                        appFontFamily = prefs.appFontFamily,
+                        codeFontFamily = prefs.codeFontFamily,
                         chatDensity = prefs.chatDensity,
+                        chatFontSizeSp = prefs.chatFontSizeSp,
                         codeFontSizeSp = prefs.codeFontSizeSp,
                         hideScreenPreview = prefs.hideScreenPreview,
                         ttsAutoSpeak = prefs.ttsAutoSpeak,
@@ -648,7 +654,10 @@ private fun SevensinsCodeApp(
                         onSetThemeMode = vm::setThemeMode,
                         onSetDynamicColor = vm::setDynamicColor,
                         onSetThemePalette = vm::setThemePalette,
+                        onSetAppFontFamily = vm::setAppFontFamily,
+                        onSetCodeFontFamily = vm::setCodeFontFamily,
                         onSetChatDensity = vm::setChatDensity,
+                        onSetChatFontSize = vm::setChatFontSize,
                         onSetCodeFontSize = vm::setCodeFontSize,
                         onSetHideScreenPreview = vm::setHideScreenPreview,
                         onSetTtsAutoSpeak = vm::setTtsAutoSpeak,

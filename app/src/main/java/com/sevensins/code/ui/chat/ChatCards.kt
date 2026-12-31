@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -87,8 +88,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -98,6 +101,7 @@ import com.sevensins.code.data.PermissionRequest
 import com.sevensins.code.data.PlanEntry
 import com.sevensins.code.data.ToolCallState
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.LocalCodeFontFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.expressivePanelBorder
 import kotlinx.coroutines.launch
@@ -106,7 +110,7 @@ import kotlinx.coroutines.launch
  * Neutral tonal user message bubble — keeps accent color budget for status & actions.
  */
 @Composable
-fun UserMessageBubble(text: String) {
+fun UserMessageBubble(text: String, chatFontSizeSp: Float = 15f) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -121,7 +125,10 @@ fun UserMessageBubble(text: String) {
                 SelectionContainer {
                     Text(
                         text = text,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = chatFontSizeSp.sp,
+                            lineHeight = (chatFontSizeSp * 1.42f).sp
+                        ),
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
                     )
                 }
@@ -840,9 +847,16 @@ fun FloatingGoalPill(
 @Composable
 fun MarkdownTextBlock(
     text: String,
+    chatFontSizeSp: Float = 15f,
     codeFontSizeSp: Float = 12f
 ) {
     val scheme = MaterialTheme.colorScheme
+    val codeFont = LocalCodeFontFamily.current
+    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = chatFontSizeSp.sp,
+        lineHeight = (chatFontSizeSp * 1.45f).sp
+    )
+    val blockBorder = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f))
     val blocks = remember(text) { parseMarkdownBlocks(text) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -858,7 +872,7 @@ fun MarkdownTextBlock(
                     }
                     SelectionContainer {
                         Text(
-                            text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh),
+                            text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh, codeFont),
                             style = style,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface
@@ -868,8 +882,8 @@ fun MarkdownTextBlock(
                 is MdBlock.Paragraph -> {
                     SelectionContainer {
                         Text(
-                            text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh),
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh, codeFont),
+                            style = bodyStyle,
                             color = scheme.onSurface
                         )
                     }
@@ -887,8 +901,11 @@ fun MarkdownTextBlock(
                     ) {
                         SelectionContainer {
                             Text(
-                                text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh),
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = parseInlineMarkdown(block.text, scheme.primary, scheme.surfaceContainerHigh, codeFont),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = (chatFontSizeSp - 1f).coerceAtLeast(12f).sp,
+                                    lineHeight = ((chatFontSizeSp - 1f).coerceAtLeast(12f) * 1.42f).sp
+                                ),
                                 fontStyle = FontStyle.Italic,
                                 color = scheme.onSurfaceVariant
                             )
@@ -901,14 +918,14 @@ fun MarkdownTextBlock(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = if (block.ordered) "${idx + 1}." else "•",
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = bodyStyle,
                                     fontWeight = FontWeight.SemiBold,
                                     color = scheme.primary
                                 )
                                 SelectionContainer(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = parseInlineMarkdown(item, scheme.primary, scheme.surfaceContainerHigh),
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        text = parseInlineMarkdown(item, scheme.primary, scheme.surfaceContainerHigh, codeFont),
+                                        style = bodyStyle,
                                         color = scheme.onSurface
                                     )
                                 }
@@ -917,41 +934,83 @@ fun MarkdownTextBlock(
                     }
                 }
                 is MdBlock.Table -> {
+                    val colCount = maxOf(
+                        block.headers.size,
+                        block.rows.maxOfOrNull { it.size } ?: 0
+                    ).coerceAtLeast(1)
+                    val rawWidths = remember(block) {
+                        List(colCount) { col ->
+                            val headerLen = stripMarkdownInline(block.headers.getOrElse(col) { "" }).length
+                            val bodyMax = block.rows.maxOfOrNull { r ->
+                                stripMarkdownInline(r.getOrElse(col) { "" }).length
+                            } ?: 0
+                            val chars = maxOf(headerLen, bodyMax).coerceAtLeast(4)
+                            ((chars * 8.2f) + 28f).coerceIn(72f, 220f)
+                        }
+                    }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                        color = scheme.surfaceContainerLowest,
-                        border = expressivePanelBorder()
+                        color = scheme.surfaceContainerLow,
+                        border = blockBorder
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            Row(modifier = Modifier.background(scheme.surfaceContainerLow)) {
-                                block.headers.forEach { cell ->
-                                    Text(
-                                        text = parseInlineMarkdown(cell, scheme.primary, scheme.surfaceContainerHigh),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.onSurface,
-                                        modifier = Modifier.widthIn(min = 96.dp, max = 220.dp).padding(horizontal = 12.dp, vertical = 9.dp)
-                                    )
-                                }
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val totalRaw = rawWidths.sum()
+                            val availDp = maxWidth.value.coerceAtLeast(1f)
+                            val colWidths = if (totalRaw < availDp) {
+                                val scale = availDp / totalRaw
+                                rawWidths.map { (it * scale).dp }
+                            } else {
+                                rawWidths.map { it.dp }
                             }
-                            block.rows.forEachIndexed { rIdx, row ->
-                                Row(
-                                    modifier = Modifier.background(
-                                        if (rIdx % 2 == 1) scheme.surfaceContainerLow.copy(alpha = 0.4f) else Color.Transparent
-                                    )
-                                ) {
-                                    row.forEach { cell ->
+                            val dividerColor = scheme.outlineVariant.copy(alpha = 0.42f)
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                Row(modifier = Modifier.background(scheme.surfaceContainerHigh)) {
+                                    for (c in 0 until colCount) {
+                                        val cell = block.headers.getOrElse(c) { "" }
+                                        val align = block.alignments.getOrElse(c) { TextAlign.Start }
                                         Text(
-                                            text = parseInlineMarkdown(cell, scheme.primary, scheme.surfaceContainerHigh),
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = parseInlineMarkdown(cell, scheme.primary, scheme.surfaceContainerHighest, codeFont),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textAlign = align,
                                             color = scheme.onSurface,
-                                            modifier = Modifier.widthIn(min = 96.dp, max = 220.dp).padding(horizontal = 12.dp, vertical = 8.dp)
+                                            modifier = Modifier
+                                                .width(colWidths[c])
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                         )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
+                                block.rows.forEachIndexed { rIdx, row ->
+                                    Row(
+                                        modifier = Modifier.background(
+                                            if (rIdx % 2 == 1) scheme.surfaceContainer.copy(alpha = 0.65f) else Color.Transparent
+                                        )
+                                    ) {
+                                        for (c in 0 until colCount) {
+                                            val cell = row.getOrElse(c) { "" }
+                                            val align = block.alignments.getOrElse(c) { TextAlign.Start }
+                                            Text(
+                                                text = parseInlineMarkdown(cell, scheme.primary, scheme.surfaceContainerHigh, codeFont),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontSize = (chatFontSizeSp - 2f).coerceIn(11.5f, 15f).sp
+                                                ),
+                                                textAlign = align,
+                                                color = scheme.onSurface,
+                                                modifier = Modifier
+                                                    .width(colWidths[c])
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                            )
+                                        }
+                                    }
+                                    if (rIdx < block.rows.lastIndex) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = dividerColor.copy(alpha = 0.55f))
                                     }
                                 }
                             }
@@ -962,21 +1021,21 @@ fun MarkdownTextBlock(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        color = scheme.surfaceContainerLowest,
-                        border = expressivePanelBorder()
+                        color = scheme.surfaceContainerLow,
+                        border = blockBorder
                     ) {
                         Column {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(scheme.surfaceContainerLow)
+                                    .background(scheme.surfaceContainerHigh)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = block.language.ifBlank { "code" },
-                                    fontFamily = JetBrainsMonoFamily,
+                                    fontFamily = codeFont,
                                     fontSize = 11.sp,
                                     color = scheme.onSurfaceVariant
                                 )
@@ -996,6 +1055,7 @@ fun MarkdownTextBlock(
                                     )
                                 }
                             }
+                            HorizontalDivider(thickness = 0.75.dp, color = scheme.outlineVariant.copy(alpha = 0.35f))
                             if (block.language.equals("diff", ignoreCase = true)) {
                                 UnifiedDiffView(block.content)
                             } else {
@@ -1003,7 +1063,7 @@ fun MarkdownTextBlock(
                                     Text(
                                         text = block.content,
                                         color = scheme.onSurface,
-                                        fontFamily = JetBrainsMonoFamily,
+                                        fontFamily = codeFont,
                                         fontSize = codeFontSizeSp.sp,
                                         lineHeight = (codeFontSizeSp * 1.48f).sp,
                                         modifier = Modifier
@@ -1025,9 +1085,16 @@ private sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
     data class Quote(val text: String) : MdBlock()
     data class ListBlock(val ordered: Boolean, val items: List<String>) : MdBlock()
-    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
+    data class Table(
+        val headers: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<TextAlign> = emptyList()
+    ) : MdBlock()
     data class Code(val language: String, val content: String) : MdBlock()
 }
+
+private fun stripMarkdownInline(s: String): String =
+    s.replace("**", "").replace("`", "").replace("*", "").trim()
 
 private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     val result = mutableListOf<MdBlock>()
@@ -1056,13 +1123,21 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         // Table
         if (trimmed.contains('|') && i + 1 < lines.size && lines[i + 1].trim().matches(Regex("^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?$"))) {
             val headers = trimmed.trim('|').split('|').map { it.trim() }
+            val alignments = lines[i + 1].trim().trim('|').split('|').map { col ->
+                val t = col.trim()
+                when {
+                    t.startsWith(":") && t.endsWith(":") -> TextAlign.Center
+                    t.endsWith(":") -> TextAlign.End
+                    else -> TextAlign.Start
+                }
+            }
             i += 2
             val rows = mutableListOf<List<String>>()
             while (i < lines.size && lines[i].trim().contains('|') && lines[i].trim().isNotEmpty()) {
                 rows.add(lines[i].trim().trim('|').split('|').map { it.trim() })
                 i++
             }
-            result.add(MdBlock.Table(headers, rows))
+            result.add(MdBlock.Table(headers, rows, alignments))
             continue
         }
         // Heading
@@ -1126,7 +1201,8 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
 private fun parseInlineMarkdown(
     text: String,
     accent: Color,
-    codeBg: Color
+    codeBg: Color,
+    codeFont: FontFamily = JetBrainsMonoFamily
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     val n = text.length
@@ -1146,7 +1222,7 @@ private fun parseInlineMarkdown(
             text[i] == '`' -> {
                 val end = text.indexOf('`', i + 1)
                 if (end > i + 1) {
-                    withStyle(SpanStyle(fontFamily = JetBrainsMonoFamily, background = codeBg, color = accent)) {
+                    withStyle(SpanStyle(fontFamily = codeFont, background = codeBg, color = accent)) {
                         append(" ${text.substring(i + 1, end)} ")
                     }
                     i = end + 1

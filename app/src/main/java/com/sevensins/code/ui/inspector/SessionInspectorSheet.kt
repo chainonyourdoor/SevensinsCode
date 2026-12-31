@@ -18,24 +18,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,8 +57,17 @@ import com.sevensins.code.data.GoalSummaryData
 import com.sevensins.code.ui.chat.DiffPill
 import com.sevensins.code.ui.chat.UnifiedDiffView
 import com.sevensins.code.ui.theme.ExpressiveCard
+import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.FormFieldTitle
+import com.sevensins.code.ui.theme.FormList
+import com.sevensins.code.ui.theme.FormPrimaryButton
+import com.sevensins.code.ui.theme.FormSegmentBar
+import com.sevensins.code.ui.theme.FormTextField
+import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.SettingsSegmentGap
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -118,7 +125,8 @@ fun SessionInspectorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -131,29 +139,24 @@ fun SessionInspectorSheet(
                 }
             }
 
-            PrimaryTabRow(
-                selectedTabIndex = tab,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                listOf("Context & Goal", "Changes & Undo", "MCP & Skills").forEachIndexed { idx, title ->
-                    Tab(selected = tab == idx, onClick = { tab = idx }, text = { Text(title) })
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
+            FormSegmentBar(
+                options = listOf(0 to "Context & Goal", 1 to "Changes", 2 to "MCP & Skills"),
+                selected = tab,
+                onSelect = { tab = it }
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 when (tab) {
                     0 -> {
                         if (contextUsage != null && contextUsage.size > 0) {
                             val ratio = (contextUsage.used.toFloat() / contextUsage.size.toFloat()).coerceIn(0f, 1f)
                             ExpressiveCard {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("Context window", style = MaterialTheme.typography.titleSmall)
                                         Text(
@@ -165,7 +168,7 @@ fun SessionInspectorSheet(
                                     }
                                     LinearProgressIndicator(
                                         progress = { ratio },
-                                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                                         color = if (ratio > 0.85f) statusColors.warning else scheme.primary
                                     )
                                     if (contextBreakdown.slices.isNotEmpty()) {
@@ -218,31 +221,28 @@ fun SessionInspectorSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedTextField(
+                            FormTextField(
                                 value = btwInput,
-                                onValueChange = { btwInput = it },
-                                placeholder = { Text("Quick /btw side question…") },
-                                singleLine = true,
-                                shape = CircleShape,
+                                placeholder = "Quick /btw side question…",
                                 modifier = Modifier.weight(1f)
-                            )
-                            Button(
+                            ) { btwInput = it }
+                            FormPrimaryButton(
+                                label = "Ask",
+                                enabled = btwInput.isNotBlank(),
+                                modifier = Modifier.width(84.dp),
                                 onClick = {
-                                    if (btwInput.isNotBlank()) {
-                                        onRunSlash("/btw ${btwInput.trim()}")
-                                        btwInput = ""
-                                        onDismiss()
-                                    }
-                                },
-                                shape = CircleShape
-                            ) { Text("Ask") }
+                                    onRunSlash("/btw ${btwInput.trim()}")
+                                    btwInput = ""
+                                    onDismiss()
+                                }
+                            )
                         }
 
-                        ExpressiveCard {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Autonomous goal loop", style = MaterialTheme.typography.titleMedium)
-                                if (activeGoal != null) {
-                                    Text(activeGoal.objective, style = MaterialTheme.typography.bodyMedium)
+                        ExpressiveSectionLabel("Autonomous goal loop")
+                        FormList {
+                            if (activeGoal != null) {
+                                section("Active goal") {
+                                    Text(activeGoal.objective, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
                                     Text(
                                         "${activeGoal.status} · turn ${activeGoal.turnsUsed}/${activeGoal.maxTurns}",
                                         fontFamily = JetBrainsMonoFamily,
@@ -250,56 +250,76 @@ fun SessionInspectorSheet(
                                         color = scheme.primary
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = onStopGoal, shape = CircleShape) { Text("Stop", color = scheme.error) }
-                                        Button(onClick = onResumeGoal, shape = CircleShape) { Text("Resume") }
+                                        FormTonalButton("Stop", onClick = onStopGoal, modifier = Modifier.weight(1f), destructive = true)
+                                        FormPrimaryButton("Resume", onClick = onResumeGoal, modifier = Modifier.weight(1f))
                                     }
                                 }
-                                OutlinedTextField(value = goalObjective, onValueChange = { goalObjective = it }, label = { Text("Objective") }, modifier = Modifier.fillMaxWidth())
-                                OutlinedTextField(value = goalVerify, onValueChange = { goalVerify = it }, label = { Text("Verify command (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            }
+                            section("Objective") {
+                                FormTextField(goalObjective, "Describe the target outcome", singleLine = false, minLines = 2, maxLines = 5) { goalObjective = it }
+                            }
+                            section("Verify command (optional)") {
+                                FormTextField(goalVerify, "e.g. cargo test", mono = true) { goalVerify = it }
+                            }
+                            section("Limits") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(value = goalTurns, onValueChange = { goalTurns = it }, label = { Text("Max turns") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = goalMinutes, onValueChange = { goalMinutes = it }, label = { Text("Max min") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        FormFieldTitle("Max turns")
+                                        FormTextField(goalTurns, "12", mono = true) { goalTurns = it.filter(Char::isDigit) }
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        FormFieldTitle("Max min")
+                                        FormTextField(goalMinutes, "60", mono = true) { goalMinutes = it.filter(Char::isDigit) }
+                                    }
                                 }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Keep improving after verify", style = MaterialTheme.typography.bodySmall)
-                                    Switch(checked = goalKeepImproving, onCheckedChange = { goalKeepImproving = it })
-                                }
-                                Button(
-                                    onClick = {
-                                        if (goalObjective.isNotBlank()) {
-                                            onStartGoal(goalObjective.trim(), goalVerify.trim(), goalTurns.toIntOrNull() ?: 12, goalMinutes.toIntOrNull() ?: 60, goalKeepImproving)
-                                            goalObjective = ""
-                                            onDismiss()
-                                        }
-                                    },
+                            }
+                            switchRow("Keep improving after verify", null, goalKeepImproving) { goalKeepImproving = it }
+                            footer {
+                                FormPrimaryButton(
+                                    label = "Start goal",
+                                    icon = Icons.Rounded.Flag,
                                     enabled = goalObjective.isNotBlank(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = CircleShape
-                                ) { Text("Start goal") }
+                                    onClick = {
+                                        onStartGoal(
+                                            goalObjective.trim(),
+                                            goalVerify.trim(),
+                                            goalTurns.toIntOrNull() ?: 12,
+                                            goalMinutes.toIntOrNull() ?: 60,
+                                            goalKeepImproving
+                                        )
+                                        goalObjective = ""
+                                        onDismiss()
+                                    }
+                                )
                             }
                         }
 
-                        ExpressiveCard {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Pinned instructions & summary", style = MaterialTheme.typography.titleMedium)
-                                OutlinedTextField(value = pinnedDraft, onValueChange = { pinnedDraft = it }, label = { Text("Pinned session instructions") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                                OutlinedTextField(value = summaryDraft, onValueChange = { summaryDraft = it }, label = { Text("Compaction summary") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                                OutlinedButton(onClick = { onSaveContext(summaryDraft, pinnedDraft) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
-                                    Text("Save session context")
-                                }
+                        ExpressiveSectionLabel("Pinned instructions & summary")
+                        FormList {
+                            section("Pinned session instructions") {
+                                FormTextField(pinnedDraft, "Rules kept in context for this chat", singleLine = false, minLines = 2, maxLines = 6) { pinnedDraft = it }
+                            }
+                            section("Compaction summary") {
+                                FormTextField(summaryDraft, "Summary of earlier turns", singleLine = false, minLines = 2, maxLines = 6) { summaryDraft = it }
+                            }
+                            footer {
+                                FormTonalButton(
+                                    label = "Save session context",
+                                    icon = Icons.Rounded.Check,
+                                    onClick = { onSaveContext(summaryDraft, pinnedDraft) }
+                                )
                             }
                         }
                     }
 
                     1 -> {
-                        Text(
-                            text = if (gitStatus.isGit) "Git · ${gitStatus.branch.ifBlank { "HEAD" }} (${gitStatus.files.size} changed)" else "Not a git repository",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = scheme.primary
+                        ExpressiveSectionLabel(
+                            if (gitStatus.isGit) "Git · ${gitStatus.branch.ifBlank { "HEAD" }} (${gitStatus.files.size} changed)"
+                            else "Not a git repository"
                         )
                         if (selectedGitDiff != null) {
-                            ExpressiveCard(color = scheme.surfaceContainerLowest) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ExpressiveCard {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text(selectedGitDiff.path, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = scheme.primary, modifier = Modifier.weight(1f))
                                         IconButton(onClick = onClearGitDiff, modifier = Modifier.size(28.dp)) {
@@ -310,39 +330,52 @@ fun SessionInspectorSheet(
                                 }
                             }
                         }
-                        gitStatus.files.forEach { f ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = scheme.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth().clickable { onLoadGitDiff(f.path) }
-                            ) {
-                                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(f.status, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = statusColors.warning, modifier = Modifier.width(24.dp))
-                                    Text(f.path, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    DiffPill(f.added, f.deleted)
+                        if (gitStatus.files.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                                gitStatus.files.forEachIndexed { idx, f ->
+                                    ExpressiveSegment(
+                                        index = idx,
+                                        count = gitStatus.files.size,
+                                        onClick = { onLoadGitDiff(f.path) }
+                                    ) {
+                                        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(f.status, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = statusColors.warning, modifier = Modifier.width(24.dp))
+                                            Text(f.path, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            DiffPill(f.added, f.deleted)
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        Spacer(Modifier.height(6.dp))
-                        Text("Undo file checkpoints (${checkpoints.size})", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                        ExpressiveSectionLabel("Undo file checkpoints (${checkpoints.size})")
                         if (checkpoints.isEmpty()) {
-                            Text("File edits by the agent appear here for 1-tap restore.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                        }
-                        checkpoints.forEach { cp ->
-                            Surface(shape = RoundedCornerShape(14.dp), color = scheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.History, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(cp.filePath, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("+${cp.addedLines} -${cp.deletedLines}" + if (!cp.existedBefore) " (new)" else "", fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp, color = scheme.onSurfaceVariant)
+                            ExpressiveCard {
+                                Text(
+                                    text = "File edits by the agent appear here for 1-tap restore.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                                checkpoints.forEachIndexed { idx, cp ->
+                                    ExpressiveSegment(index = idx, count = checkpoints.size) {
+                                        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Rounded.History, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(cp.filePath, fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("+${cp.addedLines} -${cp.deletedLines}" + if (!cp.existedBefore) " (new)" else "", fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp, color = scheme.onSurfaceVariant)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onRewindCheckpoint(cp.id) },
+                                                shape = CircleShape,
+                                                border = BorderStroke(1.dp, statusColors.warning)
+                                            ) { Text("Undo", color = statusColors.warning) }
+                                        }
                                     }
-                                    OutlinedButton(
-                                        onClick = { onRewindCheckpoint(cp.id) },
-                                        shape = CircleShape,
-                                        border = BorderStroke(1.dp, statusColors.warning)
-                                    ) { Text("Undo", color = statusColors.warning) }
                                 }
                             }
                         }
@@ -350,55 +383,71 @@ fun SessionInspectorSheet(
 
                     2 -> {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("MCP servers (${ecosystem.mcpServers.size})", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-                            Text("Reload", style = MaterialTheme.typography.labelLarge, color = scheme.primary, modifier = Modifier.clickable(onClick = onReloadMcp))
+                            ExpressiveSectionLabel("MCP servers (${ecosystem.mcpServers.size})")
+                            Text(
+                                "Reload",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = scheme.primary,
+                                modifier = Modifier.clickable(onClick = onReloadMcp).padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
                         }
-                        ecosystem.mcpServers.forEach { srv ->
-                            ExpressiveCard {
-                                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${srv.name} (${srv.transport})", style = MaterialTheme.typography.titleSmall)
-                                        Text(srv.target, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    IconButton(onClick = { onDeleteMcp(srv.name) }) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = scheme.error)
-                                    }
-                                }
-                            }
-                        }
-                        ExpressiveCard {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Add MCP server", style = MaterialTheme.typography.titleSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("stdio", "http").forEach { mode ->
-                                        FilterChip(selected = mcpTransport == mode, onClick = { mcpTransport = mode }, label = { Text(mode.uppercase()) })
-                                    }
-                                }
-                                OutlinedTextField(value = mcpName, onValueChange = { mcpName = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                if (mcpTransport == "stdio") {
-                                    OutlinedTextField(value = mcpCommand, onValueChange = { mcpCommand = it }, label = { Text("Command") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                    OutlinedTextField(value = mcpArgs, onValueChange = { mcpArgs = it }, label = { Text("Args") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                } else {
-                                    OutlinedTextField(value = mcpUrl, onValueChange = { mcpUrl = it }, label = { Text("HTTP URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                }
-                                Button(
-                                    onClick = {
-                                        if (mcpName.isNotBlank()) {
-                                            onUpsertMcp(mcpName.trim(), mcpTransport, mcpCommand.trim(), mcpArgs.trim(), mcpUrl.trim())
-                                            mcpName = ""; mcpCommand = ""; mcpArgs = ""; mcpUrl = ""
+                        if (ecosystem.mcpServers.isNotEmpty()) {
+                            FormList {
+                                ecosystem.mcpServers.forEach { srv ->
+                                    section {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${srv.name} (${srv.transport})", style = MaterialTheme.typography.titleSmall)
+                                                Text(srv.target, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            IconButton(onClick = { onDeleteMcp(srv.name) }) {
+                                                Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = scheme.error)
+                                            }
                                         }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = CircleShape
-                                ) { Text("Add MCP server") }
+                                    }
+                                }
                             }
                         }
-                        Text("Skills (${ecosystem.skills.size})", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-                        ecosystem.skills.forEach { sk ->
-                            ExpressiveCard {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall)
-                                    if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+
+                        ExpressiveSectionLabel("Add MCP server")
+                        FormList {
+                            section("Transport") {
+                                FormSegmentBar(
+                                    options = listOf("stdio" to "STDIO", "http" to "HTTP"),
+                                    selected = mcpTransport,
+                                    onSelect = { mcpTransport = it }
+                                )
+                            }
+                            section("Server name") { FormTextField(mcpName, "my-server") { mcpName = it } }
+                            if (mcpTransport == "stdio") {
+                                section("Command") { FormTextField(mcpCommand, "npx", mono = true) { mcpCommand = it } }
+                                section("Arguments") { FormTextField(mcpArgs, "-y @scope/server", mono = true) { mcpArgs = it } }
+                            } else {
+                                section("HTTP URL") { FormTextField(mcpUrl, "https://example.com/mcp", mono = true) { mcpUrl = it } }
+                            }
+                            footer {
+                                FormPrimaryButton(
+                                    label = "Add MCP server",
+                                    icon = Icons.Rounded.Add,
+                                    enabled = mcpName.isNotBlank(),
+                                    onClick = {
+                                        onUpsertMcp(mcpName.trim(), mcpTransport, mcpCommand.trim(), mcpArgs.trim(), mcpUrl.trim())
+                                        mcpName = ""; mcpCommand = ""; mcpArgs = ""; mcpUrl = ""
+                                    }
+                                )
+                            }
+                        }
+
+                        ExpressiveSectionLabel("Skills (${ecosystem.skills.size})")
+                        if (ecosystem.skills.isNotEmpty()) {
+                            FormList {
+                                ecosystem.skills.forEach { sk ->
+                                    section {
+                                        Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall)
+                                        if (sk.description.isNotBlank()) {
+                                            Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                        }
+                                    }
                                 }
                             }
                         }
