@@ -371,7 +371,16 @@ pub async fn ensure_auto_ready(paths: &DaemonPaths, http: &Client) -> Result<Val
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    if mode.is_empty() || mode == "NONE" || active.is_empty() {
+    let ip = status
+        .get("ip")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let stopped = status
+        .get("stopped")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if mode.is_empty() || mode == "NONE" || active.is_empty() || ip.is_empty() || stopped {
         let _ = sidecar_request(
             paths,
             http,
@@ -525,7 +534,9 @@ where
         })?,
     };
     register_opencode_plugin(paths);
-    let _ = ensure_auto_ready(paths, http).await;
+    ensure_auto_ready(paths, http)
+        .await
+        .map_err(|e| format!("OpenCode Infinite proxy not ready: {e}"))?;
 
     let clean_model = model_id
         .trim()
@@ -548,6 +559,7 @@ where
         let mut outcome = InfiniteTurnOutcome::default();
         let mut emitted_text = false;
         let mut hit_free_limit = false;
+        let mut hit_transport_err = false;
 
         let mut cmd = Command::new(&bin);
         cmd.arg("run")
@@ -739,6 +751,12 @@ where
                             }
                         }
                         "error" => {
+                            let err_type = val
+                                .get("error")
+                                .and_then(|e| e.get("type"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
                             let msg = val
                                 .get("error")
                                 .and_then(|e| e.get("message").or(Some(e)))
@@ -746,12 +764,21 @@ where
                                 .or_else(|| val.get("message").and_then(Value::as_str))
                                 .unwrap_or("OpenCode Infinite error");
                             let low = msg.to_ascii_lowercase();
-                            if low.contains("free usage limit")
+                            if err_type.contains("free-limit")
+                                || low.contains("free usage limit")
                                 || low.contains("free-limit")
                                 || low.contains("rate limit")
                                 || low.contains("429")
                             {
                                 hit_free_limit = true;
+                            }
+                            if err_type.contains("transport")
+                                || low.contains("econnrefused")
+                                || low.contains("econnreset")
+                                || low.contains("unable to connect")
+                                || low.contains("socket connection was closed")
+                            {
+                                hit_transport_err = true;
                             }
                             last_err = msg.to_string();
                         }
@@ -768,21 +795,31 @@ where
 
         let status = child.wait().await.ok();
         let stderr_text = stderr_task.await.unwrap_or_default();
-        if stderr_text.to_ascii_lowercase().contains("free usage limit")
-            || stderr_text.to_ascii_lowercase().contains("freeusagelimit")
-            || stderr_text.to_ascii_lowercase().contains("free-limit")
+        let stderr_low = stderr_text.to_ascii_lowercase();
+        if stderr_low.contains("free usage limit")
+            || stderr_low.contains("freeusagelimit")
+            || stderr_low.contains("free-limit")
         {
             hit_free_limit = true;
         }
+        if stderr_low.contains("econnrefused")
+            || stderr_low.contains("econnreset")
+            || stderr_low.contains("unable to connect")
+        {
+            hit_transport_err = true;
+        }
 
         let ok_exit = status.is_some_and(|s| s.success());
-        if (ok_exit || emitted_text) && !hit_free_limit {
+        if (ok_exit || emitted_text) && !hit_free_limit && !hit_transport_err {
             outcome.duration_ms = started.elapsed().as_millis() as u64;
             outcome.first_token_ms = first_token_ms.unwrap_or(outcome.duration_ms);
             return Ok(outcome);
         }
 
-        if hit_free_limit && !emitted_text && attempt + 1 < max_attempts {
+        if (hit_free_limit || hit_transport_err) && !emitted_text && attempt + 1 < max_attempts {
+            if hit_transport_err {
+                let _ = ensure_auto_ready(paths, http).await;
+            }
             let _ = sidecar_request(
                 paths,
                 http,
