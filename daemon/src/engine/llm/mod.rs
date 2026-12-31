@@ -180,20 +180,20 @@ pub fn thinking_options_for_model(
     vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH]
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LlmContentPart {
     Text(String),
     ImageBase64 { mime_type: String, data: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LlmMessage {
     User {
         parts: Vec<LlmContentPart>,

@@ -8,6 +8,9 @@ use crate::types::{
 };
 use crate::config::DaemonPaths;
 use crate::engine::db::{EngineDb, NativeSessionRecord, UsageEntry};
+use crate::engine::history::{
+    build_llm_messages, compact_history_extractive, shrink_stale_tool_results, Transcript,
+};
 use crate::engine::hooks::{
     list_available_skills, run_post_tool_hooks, run_pre_tool_hooks, run_stop_hooks,
     PreHookDecision, StopHookDecision,
@@ -136,7 +139,18 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
 
     // Build LLM conversation history from persisted messages
     let initial_ui_msgs = params.run.live_messages.lock().await.clone();
-    let mut llm_history = build_llm_messages(&initial_ui_msgs);
+    let transcripts = params.db.load_transcripts(&sid).unwrap_or_default();
+    // Keep earlier outputs reachable through `read_tool_output`.
+    if let Ok(mut outputs) = params.run.tool_outputs.lock() {
+        for msg in transcripts.values().flatten() {
+            if let LlmMessage::ToolResult { tool_call_id, content, .. } = msg {
+                outputs.insert(tool_call_id.clone(), content.clone());
+            }
+        }
+    }
+    // Chat mode sends no tool definitions, so it replays text notes only.
+    let replay = if is_chat_mode { HashMap::new() } else { transcripts };
+    let mut llm_history = Transcript::new(build_llm_messages(&initial_ui_msgs, &replay));
     let latest_user_text = initial_ui_msgs
         .iter()
         .rev()
@@ -763,13 +777,13 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             if !steered.is_empty() {
                 for (stext, satts) in steered {
                     let parts = build_user_parts(&stext, &satts);
-                    llm_history.push(LlmMessage::User { parts });
+                    llm_history.history.push(LlmMessage::User { parts });
                 }
             }
         }
 
         // Shrink old tool outputs to keep context window crisp
-        shrink_stale_tool_results(&mut llm_history, 8);
+        shrink_stale_tool_results(&mut llm_history.history, 8);
 
         let store = load_effective_providers(&params.paths);
         let secrets = collect_all_secret_keys(&store);
@@ -796,15 +810,15 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
 
         let est_window = estimate_context_window(&effective_model_ref);
         session.context_size = est_window;
-        let est_used = estimate_request_tokens(&system_prompt, &llm_history, &tool_defs);
+        let est_used = estimate_request_tokens(&system_prompt, &llm_history.history, &tool_defs);
         let compact_threshold = session
             .auto_compact_tokens
             .unwrap_or_else(|| (est_window * 80) / 100)
             .max(16_000);
 
         // Auto-compact older history into session.summary when threshold is exceeded
-        if est_used > compact_threshold && llm_history.len() > 8 {
-            if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history) {
+        if est_used > compact_threshold && llm_history.history.len() > 8 {
+            if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history.history) {
                 session.summary = new_summary;
                 session.updated_at = chrono::Utc::now().timestamp_millis();
                 let _ = params.db.update_session(&session);
@@ -814,7 +828,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         let req = LlmRequest {
             model: effective_model_ref.clone(),
             system_prompt: system_prompt.clone(),
-            messages: llm_history.clone(),
+            messages: llm_history.history.clone(),
             tools: tool_defs,
             thinking,
             max_tokens: 16_384,
@@ -896,8 +910,8 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 if let Some(hint) = limit_hint.filter(|&h| h >= 8_192) {
                     session.context_size = hint;
                 }
-                if llm_history.len() > 6 && iter < MAX_AGENT_ITERATIONS - 1 {
-                    if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history) {
+                if llm_history.history.len() > 6 && iter < MAX_AGENT_ITERATIONS - 1 {
+                    if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history.history) {
                         session.summary = new_summary;
                         let _ = params.db.update_session(&session);
                         continue;
@@ -965,6 +979,8 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             tool_calls: outcome.tool_calls.clone(),
         });
 
+        save_transcript(&params.db, &sid, &assistant_id, &llm_history);
+
         // Persist assistant snapshot before running tools (crash-safe!)
         persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
 
@@ -977,7 +993,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             if !steered_late.is_empty() {
                 for (stext, satts) in steered_late {
                     let parts = build_user_parts(&stext, &satts);
-                    llm_history.push(LlmMessage::User { parts });
+                    llm_history.history.push(LlmMessage::User { parts });
                 }
                 continue;
             }
@@ -1329,6 +1345,8 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         }
     }
 
+    save_transcript(&params.db, &sid, &assistant_id, &llm_history);
+
     // Append concise verification summary if build/test/lint commands ran during this turn
     let verifs = params
         .run
@@ -1631,7 +1649,7 @@ async fn commit_tool_outcome(
     assistant_id: &str,
     call: &crate::engine::llm::LlmToolCall,
     res: ToolExecResult,
-    llm_history: &mut Vec<LlmMessage>,
+    llm_history: &mut Transcript,
 ) {
     let status = if res.ok { "completed" } else { "failed" }.to_string();
     let raw_in = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
@@ -1680,6 +1698,16 @@ async fn commit_tool_outcome(
         content: res.output,
         is_error: !res.ok,
     });
+    save_transcript(&params.db, sid, assistant_id, llm_history);
+}
+
+fn save_transcript(db: &EngineDb, sid: &str, assistant_id: &str, transcript: &Transcript) {
+    if !transcript.has_tool_activity() {
+        return;
+    }
+    if let Err(e) = db.save_transcript(sid, assistant_id, &transcript.turn) {
+        tracing::warn!("{e}");
+    }
 }
 
 async fn upsert_tool_card(
@@ -1884,7 +1912,7 @@ pub fn build_system_prompt(
     prompt
 }
 
-fn build_user_parts(text: &str, attachments: &[AttachmentRef]) -> Vec<LlmContentPart> {
+pub(crate) fn build_user_parts(text: &str, attachments: &[AttachmentRef]) -> Vec<LlmContentPart> {
     let mut parts = Vec::new();
     let mut notes = Vec::new();
 
@@ -1915,40 +1943,6 @@ fn build_user_parts(text: &str, attachments: &[AttachmentRef]) -> Vec<LlmContent
 
     parts.push(LlmContentPart::Text(body));
     parts
-}
-
-fn build_llm_messages(ui_msgs: &[ChatMessage]) -> Vec<LlmMessage> {
-    let mut out = Vec::new();
-    for msg in ui_msgs {
-        if msg.role == "USER" {
-            out.push(LlmMessage::User {
-                parts: build_user_parts(&msg.text, &msg.attachments),
-            });
-        } else if msg.role == "ASSISTANT" {
-            // Reconstruct compact assistant turns from prior messages
-            let mut summary = msg.text.clone();
-            if !msg.tools.is_empty() {
-                let tool_notes: Vec<String> = msg
-                    .tools
-                    .iter()
-                    .map(|t| format!("[tool {} ({}): {}]", t.name, t.status, t.title))
-                    .collect();
-                if summary.is_empty() {
-                    summary = tool_notes.join("\n");
-                } else {
-                    summary = format!("{}\n\n{summary}", tool_notes.join("\n"));
-                }
-            }
-            if !summary.trim().is_empty() {
-                out.push(LlmMessage::Assistant {
-                    text: summary,
-                    thought: String::new(),
-                    tool_calls: Vec::new(),
-                });
-            }
-        }
-    }
-    out
 }
 
 fn estimate_request_tokens(
@@ -1989,87 +1983,6 @@ fn estimate_request_tokens(
         }
     }
     total
-}
-
-fn shrink_stale_tool_results(messages: &mut [LlmMessage], keep_recent: usize) {
-    if messages.len() <= keep_recent {
-        return;
-    }
-    let cutoff = messages.len() - keep_recent;
-    for msg in &mut messages[..cutoff] {
-        if let LlmMessage::ToolResult {
-            tool_call_id,
-            tool_name,
-            content,
-            ..
-        } = msg
-        {
-            if content.len() > 600 {
-                let preview: String = content.chars().take(280).collect();
-                *content = format!(
-                    "{preview}...\n[Compacted stale output of {tool_name} ({} chars). Call read_tool_output with tool_call_id='{tool_call_id}' if needed.]",
-                    content.len()
-                );
-            }
-        }
-    }
-}
-
-pub fn compact_history_extractive(
-    existing_summary: &str,
-    history: &mut Vec<LlmMessage>,
-) -> Result<String, String> {
-    if history.len() <= 4 {
-        return Ok(existing_summary.to_string());
-    }
-    let keep_tail = 4usize;
-    let split = history.len() - keep_tail;
-    let dropped: Vec<LlmMessage> = history.drain(0..split).collect();
-
-    let mut bullets = Vec::new();
-    if !existing_summary.trim().is_empty() {
-        bullets.push(existing_summary.trim().to_string());
-    }
-    for msg in dropped {
-        match msg {
-            LlmMessage::User { parts } => {
-                let text = parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        LlmContentPart::Text(t) => Some(t.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let short: String = text.trim().chars().take(220).collect();
-                if !short.is_empty() {
-                    bullets.push(format!("- User: {short}"));
-                }
-            }
-            LlmMessage::Assistant {
-                text, tool_calls, ..
-            } => {
-                let short: String = text.trim().chars().take(220).collect();
-                if !short.is_empty() {
-                    bullets.push(format!("- Assistant: {short}"));
-                } else if !tool_calls.is_empty() {
-                    let names: Vec<&str> = tool_calls.iter().map(|t| t.name.as_str()).collect();
-                    bullets.push(format!("- Assistant ran tools: {}", names.join(", ")));
-                }
-            }
-            LlmMessage::ToolResult { .. } => {}
-        }
-    }
-    let mut joined = bullets.join("\n");
-    if joined.len() > 8000 {
-        let start = joined.len() - 8000;
-        let mut boundary = start;
-        while boundary < joined.len() && !joined.is_char_boundary(boundary) {
-            boundary += 1;
-        }
-        joined = joined[boundary..].to_string();
-    }
-    Ok(joined)
 }
 
 /// Builds a compact shared context envelope for external backends (`agy acp` and `opencode-infinite`)

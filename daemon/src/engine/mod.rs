@@ -8,6 +8,7 @@
 
 pub mod db;
 pub mod goal;
+pub mod history;
 pub mod hooks;
 pub mod llm;
 pub mod runner;
@@ -1071,7 +1072,7 @@ impl NativeEngine {
                         }
                     })
                     .collect();
-                let next = runner::compact_history_extractive(&session.summary, &mut hist)?;
+                let next = history::compact_history_extractive(&session.summary, &mut hist)?;
                 session.summary = next;
                 self.db.update_session(&session)?;
                 Ok(Some(

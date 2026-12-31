@@ -3,6 +3,7 @@
 //! Stores sessions, messages, durable gzip file checkpoints, structured
 //! universal memories, persistent prompt queues, and per-turn LLM usage.
 
+use crate::engine::llm::LlmMessage;
 use crate::types::{AttachmentRef, ChatMessage, ContextUsage, PlanEntry, SessionSummary, ToolCallState};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -10,6 +11,7 @@ use flate2::Compression;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
@@ -246,6 +248,15 @@ impl EngineDb {
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session_seq
                 ON messages(session_id, seq);
+
+            CREATE TABLE IF NOT EXISTS transcripts (
+                message_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_transcripts_session
+                ON transcripts(session_id);
 
             CREATE TABLE IF NOT EXISTS checkpoints (
                 id TEXT PRIMARY KEY,
@@ -516,6 +527,7 @@ impl EngineDb {
             .get_session(src_id)?
             .ok_or_else(|| "Source session not found".to_string())?;
         let msgs = self.load_messages(src_id)?;
+        let mut transcripts = self.load_transcripts(src_id)?;
         src.id = new_id.to_string();
         src.title = if src.title.trim().is_empty() {
             "Forked chat".to_string()
@@ -526,9 +538,13 @@ impl EngineDb {
         src.updated_at = now_ms;
         self.create_session(&src)?;
         for (idx, mut m) in msgs.into_iter().enumerate() {
+            let turn = transcripts.remove(&m.id);
             m.id = format!("{}-{}", if m.role == "USER" { "u" } else { "a" }, uuid::Uuid::new_v4());
             m.streaming = false;
             self.upsert_message(new_id, idx as i64, &m)?;
+            if let Some(turn) = turn {
+                self.save_transcript(new_id, &m.id, &turn)?;
+            }
         }
         Ok(src)
     }
@@ -647,7 +663,41 @@ impl EngineDb {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
         conn.execute("DELETE FROM messages WHERE session_id = ?1", params![session_id])
             .map_err(|e| format!("Failed clearing messages: {e}"))?;
+        conn.execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id])
+            .map_err(|e| format!("Failed clearing transcripts: {e}"))?;
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // LLM Transcripts (tool calls + results per assistant turn)
+    // -----------------------------------------------------------------------
+
+    pub fn save_transcript(&self, session_id: &str, message_id: &str, turn: &[LlmMessage]) -> Result<(), String> {
+        let data = serde_json::to_string(turn).map_err(|e| format!("Failed encoding transcript: {e}"))?;
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO transcripts (message_id, session_id, data_json) VALUES (?1, ?2, ?3)
+             ON CONFLICT(message_id) DO UPDATE SET data_json = excluded.data_json",
+            params![message_id, session_id, data],
+        )
+        .map_err(|e| format!("Failed saving transcript: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_transcripts(&self, session_id: &str) -> Result<HashMap<String, Vec<LlmMessage>>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT message_id, data_json FROM transcripts WHERE session_id = ?1")
+            .map_err(|e| format!("Failed preparing transcripts query: {e}"))?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("Failed querying transcripts: {e}"))?;
+        Ok(rows
+            .filter_map(Result::ok)
+            .filter_map(|(id, raw)| serde_json::from_str(&raw).ok().map(|turn| (id, turn)))
+            .collect())
     }
 
     // -----------------------------------------------------------------------
