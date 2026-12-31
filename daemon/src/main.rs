@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod ecosystem;
 mod engine;
+mod infinite;
 mod providers;
 mod pty;
 mod routes;

@@ -25,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class DaemonClient(
     private val appContext: Context,
@@ -37,7 +38,7 @@ class DaemonClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(12, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     private val _state = MutableStateFlow(EngineUiState())
@@ -48,6 +49,8 @@ class DaemonClient(
     @Volatile private var ws: WebSocket? = null
     @Volatile private var termWs: WebSocket? = null
     @Volatile private var desiredConnected: Boolean = false
+    private val wsGeneration = AtomicLong(0L)
+    private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
     private val alertedPermIds = mutableSetOf<String>()
 
@@ -113,16 +116,20 @@ class DaemonClient(
         val cleanUrl = url.trim().trimEnd('/')
         val cleanToken = token.trim()
         if (cleanUrl.isEmpty() || cleanToken.isEmpty()) return
+        val unchanged = cleanUrl == baseUrl && cleanToken == authToken && desiredConnected
         baseUrl = cleanUrl
         authToken = cleanToken
         desiredConnected = true
         DaemonAuthStore.update(cleanUrl, cleanToken)
+        if (unchanged && (_state.value.connected || _state.value.connecting)) return
+        reconnectAttempts = 0
         reconnectJob?.cancel()
         openWebSocket()
     }
 
     fun disconnect() {
         desiredConnected = false
+        wsGeneration.incrementAndGet()
         reconnectJob?.cancel()
         ws?.close(1000, "Client disconnected")
         ws = null
@@ -132,12 +139,16 @@ class DaemonClient(
     }
 
     fun ensureConnected() {
-        if (desiredConnected && !_state.value.connected && !_state.value.connecting && baseUrl.isNotEmpty() && authToken.isNotEmpty()) {
+        if (!desiredConnected || baseUrl.isEmpty() || authToken.isEmpty()) return
+        if (!_state.value.connected) {
+            reconnectAttempts = 0
+            reconnectJob?.cancel()
             openWebSocket()
         }
     }
 
     private fun openWebSocket() {
+        val gen = wsGeneration.incrementAndGet()
         ws?.cancel()
         _state.update { it.copy(connecting = true, daemonUrl = baseUrl, lastError = null) }
         val wsUrl = baseUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/ws"
@@ -148,41 +159,64 @@ class DaemonClient(
 
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (gen != wsGeneration.get()) {
+                    webSocket.close(1000, "Stale socket")
+                    return
+                }
+                reconnectAttempts = 0
                 _state.update { it.copy(connected = true, connecting = false, lastError = null) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (gen != wsGeneration.get()) return
                 handleWsMessage(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (gen != wsGeneration.get()) return
                 CoreForegroundService.release(appContext, "turn")
                 if (response?.code == 401) {
                     _state.update { it.copy(connected = false, connecting = false, lastError = "Authentication expired — resyncing…") }
                     onAuthRejected()
                     return
                 }
-                _state.update {
-                    it.copy(connected = false, connecting = false, lastError = t.message ?: "Connection lost")
-                }
-                scheduleReconnect()
+                onDisconnected(t.message ?: "Connection lost")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (gen != wsGeneration.get()) return
                 CoreForegroundService.release(appContext, "turn")
-                _state.update { it.copy(connected = false, connecting = false) }
                 if (desiredConnected && code != 1000) {
-                    scheduleReconnect()
+                    onDisconnected(reason.ifBlank { "Connection closed" })
+                } else {
+                    _state.update { it.copy(connected = false, connecting = false) }
                 }
             }
         })
     }
 
-    private fun scheduleReconnect() {
+    private fun onDisconnected(reason: String) {
+        if (!desiredConnected) {
+            _state.update { it.copy(connected = false, connecting = false) }
+            return
+        }
+        val attempt = ++reconnectAttempts
+        // Seamless silent quick reconnect on first 2 transient drops (e.g. app resume / brief Doze)
+        if (attempt <= 2) {
+            _state.update { it.copy(connected = false, connecting = true, lastError = null) }
+            scheduleReconnect(if (attempt == 1) 450L else 1400L)
+        } else {
+            _state.update { it.copy(connected = false, connecting = false, lastError = reason) }
+            val backoff = (2500L * (attempt - 1).coerceAtMost(4)).coerceAtMost(10_000L)
+            scheduleReconnect(backoff)
+        }
+    }
+
+    private fun scheduleReconnect(delayMs: Long) {
         if (!desiredConnected) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {
-            delay(2200)
+            delay(delayMs)
             if (desiredConnected && !_state.value.connected) {
                 openWebSocket()
             }
@@ -633,14 +667,27 @@ class DaemonClient(
         extraApiKeys: List<String>?,
         models: List<String>,
         defaultModel: String,
+        headers: List<ProviderCustomHeader> = emptyList(),
         enabled: Boolean = true,
         setActive: Boolean = false
     ): Result<List<CustomProvider>> {
+        val headersObj = JSONObject()
+        val disabledHeaders = JSONArray()
+        headers.forEach { h ->
+            val n = h.name.trim()
+            val v = h.value.trim()
+            if (n.isNotEmpty() && v.isNotEmpty()) {
+                headersObj.put(n, v)
+                if (!h.enabled) disabledHeaders.put(n)
+            }
+        }
         val body = JSONObject()
             .put("name", name)
             .put("api_mode", apiMode.wireName)
             .put("base_url", baseUrl)
             .put("api_key", apiKey)
+            .put("headers", headersObj)
+            .put("disabled_headers", disabledHeaders)
             .put("models", JSONArray(models))
             .put("default_model", defaultModel)
             .put("enabled", enabled)
@@ -663,15 +710,86 @@ class DaemonClient(
         id: String?,
         apiMode: ProviderApiMode,
         baseUrl: String,
-        apiKey: String
+        apiKey: String,
+        headers: List<ProviderCustomHeader> = emptyList()
     ): Result<ProviderTestResult> {
+        val headersObj = JSONObject()
+        headers.filter { it.enabled && it.name.isNotBlank() && it.value.isNotBlank() }
+            .forEach { headersObj.put(it.name.trim(), it.value.trim()) }
         val body = JSONObject()
             .put("api_mode", apiMode.wireName)
             .put("base_url", baseUrl)
             .put("api_key", apiKey)
+            .put("headers", headersObj)
         if (!id.isNullOrBlank()) body.put("id", id)
         return apiRequest("POST", "/api/providers/discover", body).map { parseProviderTest(it) }
     }
+
+    // ─── OpenCode Infinite Plugin ───────────────────────────────────────────
+
+    suspend fun getInfiniteOverview(checkUpdates: Boolean = false): Result<InfiniteOverviewData> {
+        val q = if (checkUpdates) "?check_updates=1" else ""
+        return apiRequest("GET", "/api/infinite/overview$q").map(::parseInfiniteOverview)
+    }
+
+    suspend fun runInfiniteAction(action: String): Result<Unit> =
+        apiRequest("POST", "/api/infinite/action", JSONObject().put("action", action)).map { Unit }
+
+    suspend fun startInfiniteSidecar(): Result<InfiniteOverviewData> =
+        apiRequest("POST", "/api/infinite/start").map { parseInfiniteOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun stopInfiniteSidecar(): Result<InfiniteOverviewData> =
+        apiRequest("POST", "/api/infinite/stop").map { parseInfiniteOverview(it.optJSONObject("overview") ?: it) }
+
+    suspend fun setInfiniteMode(mode: String): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/mode", JSONObject().put("mode", mode))
+
+    suspend fun infiniteNewIp(): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/new-ip")
+
+    suspend fun infiniteCheckIp(): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/check-ip")
+
+    suspend fun infiniteClearBurned(): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/clear-burned")
+
+    suspend fun infiniteCancel(): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/cancel")
+
+    suspend fun infiniteAutoConnect(): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/auto-connect")
+
+    suspend fun saveInfiniteOptions(opts: InfiniteOptionsData): Result<JSONObject> {
+        val body = JSONObject()
+            .put("auto", opts.auto)
+            .put("rotateForever", opts.rotateForever)
+            .put("autoResumeGoal", opts.autoResumeGoal)
+            .put("warpStable", opts.warpStable)
+            .put("failClosed", opts.failClosed)
+            .put("chainProxiesViaWarp", opts.chainProxiesViaWarp)
+            .put("attempts", opts.attempts)
+            .put("country", opts.country)
+            .put("custom", opts.custom)
+            .put("rotateUrl", opts.rotateUrl)
+            .put("socks", opts.socks)
+        return apiRequest("POST", "/api/infinite/options", body)
+    }
+
+    suspend fun resetInfiniteDefaults(): Result<JSONObject> =
+        apiRequest("POST", "/api/infinite/defaults")
+
+    suspend fun infiniteFetchProxyList(url: String): Result<String> =
+        apiRequest("POST", "/api/infinite/proxy/fetch-list", JSONObject().put("url", url)).map {
+            it.optString("proxies", it.optString("raw", ""))
+        }
+
+    suspend fun getInfiniteDiagnostics(): Result<String> =
+        apiRequest("GET", "/api/infinite/diagnostics").map {
+            it.optString("text", it.optString("diagnostics", it.toString(2)))
+        }
+
+    suspend fun refreshInfiniteModels(): Result<List<String>> =
+        apiRequest("POST", "/api/infinite/refresh-models").map { parseStringArray(it.optJSONArray("models")) }
 
     suspend fun setFallbackModels(models: List<String>): Result<List<String>> =
         apiRequest(
@@ -1428,7 +1546,9 @@ class DaemonClient(
                                 ConfigOptionItem(
                                     value = item.optString("value", ""),
                                     name = item.optString("name", item.optString("value", "")),
-                                    description = item.optString("description", "")
+                                    description = item.optString("description", ""),
+                                    providerId = item.optString("providerId", item.optString("provider_id", "")),
+                                    providerName = item.optString("providerName", item.optString("provider_name", ""))
                                 )
                             )
                         }
@@ -1519,12 +1639,25 @@ class DaemonClient(
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val disabled = parseStringArray(o.optJSONArray("disabled_headers")).map { it.lowercase() }.toSet()
+                val headersObj = o.optJSONObject("headers")
+                val headersList = buildList {
+                    if (headersObj != null) {
+                        val keys = headersObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = headersObj.optString(k, "")
+                            add(ProviderCustomHeader(name = k, value = v, enabled = k.lowercase() !in disabled))
+                        }
+                    }
+                }
                 add(
                     CustomProvider(
                         id = o.optString("id", ""),
                         name = o.optString("name", ""),
                         apiMode = ProviderApiMode.fromWire(o.optString("api_mode", "openai_compatible")),
                         baseUrl = o.optString("base_url", ""),
+                        headers = headersList,
                         hasApiKey = o.optBoolean("has_api_key", false),
                         apiKeyPreview = o.optString("api_key_preview", ""),
                         extraKeyCount = o.optInt("extra_key_count", 0),
@@ -1536,6 +1669,65 @@ class DaemonClient(
                 )
             }
         }
+    }
+
+    private fun parseInfiniteOverview(o: JSONObject): InfiniteOverviewData {
+        val statusObj = o.optJSONObject("status")
+        val status = statusObj?.let { s ->
+            val optsObj = s.optJSONObject("options")
+            val opts = if (optsObj != null) {
+                InfiniteOptionsData(
+                    auto = optsObj.optBoolean("auto", true),
+                    rotateForever = optsObj.optBoolean("rotateForever", false),
+                    autoResumeGoal = optsObj.optBoolean("autoResumeGoal", true),
+                    warpStable = optsObj.optBoolean("warpStable", false),
+                    failClosed = optsObj.optBoolean("failClosed", false),
+                    chainProxiesViaWarp = optsObj.optBoolean("chainProxiesViaWarp", false),
+                    attempts = optsObj.optInt("attempts", 15),
+                    country = optsObj.optString("country", ""),
+                    custom = optsObj.optString("custom", ""),
+                    rotateUrl = optsObj.optString("rotateUrl", ""),
+                    socks = optsObj.optString("socks", "")
+                )
+            } else InfiniteOptionsData()
+            InfiniteStatusData(
+                mode = s.optString("mode", "AUTO"),
+                active = s.optString("active", ""),
+                ip = s.optString("ip", ""),
+                proxy = s.optNullableString("proxy"),
+                gate = s.optString("gate", "http://127.0.0.1:18120"),
+                burned = s.optInt("burned", 0),
+                rotating = s.optBoolean("rotating", false),
+                recovering = s.optBoolean("recovering", false),
+                message = s.optString("message", ""),
+                options = opts
+            )
+        }
+        val jobObj = o.optJSONObject("job")
+        val job = jobObj?.let { j ->
+            EnvToolJobData(
+                toolId = j.optString("tool_id", "opencode-infinite"),
+                action = j.optString("action", ""),
+                status = j.optString("status", ""),
+                phase = j.optString("phase", ""),
+                progress = j.optDouble("progress", 0.0).toFloat(),
+                log = j.optString("log", ""),
+                error = j.optNullableString("error")
+            )
+        }
+        return InfiniteOverviewData(
+            installed = o.optBoolean("installed", false),
+            installedVersion = o.optNullableString("installed_version"),
+            latestVersion = o.optNullableString("latest_version"),
+            updateAvailable = o.optBoolean("update_available", false),
+            sidecarRunning = o.optBoolean("sidecar_running", false),
+            wireproxyInstalled = o.optBoolean("wireproxy_installed", false),
+            torInstalled = o.optBoolean("tor_installed", false),
+            gateUrl = o.optString("gate_url", "http://127.0.0.1:18120"),
+            models = parseStringArray(o.optJSONArray("models")),
+            status = status,
+            job = job
+        )
     }
 
     private fun parseProviderTest(o: JSONObject): ProviderTestResult = ProviderTestResult(

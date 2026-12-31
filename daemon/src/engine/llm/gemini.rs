@@ -102,6 +102,7 @@ pub async fn stream_generate_content(
             ThinkingLevel::Medium => Some(8192),
             ThinkingLevel::High => Some(16384),
             ThinkingLevel::XHigh => Some(24576),
+            ThinkingLevel::Max => Some(32768),
         };
         if let Some(b) = budget {
             gen_cfg["thinkingConfig"] = json!({

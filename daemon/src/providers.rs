@@ -257,6 +257,16 @@ pub fn load_providers(paths: &DaemonPaths) -> ProvidersStore {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
+/// Loads user Custom Providers plus the built-in OpenCode Infinite provider when installed.
+pub fn load_effective_providers(paths: &DaemonPaths) -> ProvidersStore {
+    let mut store = load_providers(paths);
+    if let Some(inf) = crate::infinite::build_virtual_provider(paths) {
+        store.providers.retain(|p| p.id != inf.id);
+        store.providers.insert(0, inf);
+    }
+    store
+}
+
 pub fn save_providers(paths: &DaemonPaths, store: &ProvidersStore) -> Result<(), String> {
     paths.ensure_dirs()?;
     let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;

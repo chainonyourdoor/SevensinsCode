@@ -27,8 +27,11 @@ import com.sevensins.code.data.GitCommitItem
 import com.sevensins.code.data.GitDiffData
 import com.sevensins.code.data.GitStatusData
 import com.sevensins.code.data.HookItemData
+import com.sevensins.code.data.InfiniteOptionsData
+import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.PrefsStore
 import com.sevensins.code.data.ProviderApiMode
+import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
 import com.sevensins.code.data.RepoMapData
 import com.sevensins.code.data.RequestLogItemData
@@ -192,6 +195,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _checkingToolUpdates = MutableStateFlow(false)
     val checkingToolUpdates: StateFlow<Boolean> = _checkingToolUpdates.asStateFlow()
 
+    private val _infiniteOverview = MutableStateFlow(InfiniteOverviewData())
+    val infiniteOverview: StateFlow<InfiniteOverviewData> = _infiniteOverview.asStateFlow()
+
+    private val _checkingInfiniteUpdates = MutableStateFlow(false)
+    val checkingInfiniteUpdates: StateFlow<Boolean> = _checkingInfiniteUpdates.asStateFlow()
+
     private val _terminalInitialCommand = MutableStateFlow<String?>(null)
     val terminalInitialCommand: StateFlow<String?> = _terminalInitialCommand.asStateFlow()
 
@@ -205,6 +214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (fast) {
                 _activeScreen.value = AppScreen.CHAT
                 refreshProviders()
+                refreshInfiniteOverview(checkUpdates = false)
             } else {
                 connectionManager.scanContainers()
             }
@@ -950,6 +960,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (justFinished) {
                     daemonClient.getEnvDoctor(false).onSuccess { _envDoctor.value = it }
+                    daemonClient.getInfiniteOverview(false).onSuccess { _infiniteOverview.value = it }
+                    daemonClient.refreshState()
                 }
                 if (nextMap.values.none { it.status == "running" }) {
                     break
@@ -1022,6 +1034,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAllSettings() {
         refreshProviders()
+        refreshInfiniteOverview(checkUpdates = false)
         viewModelScope.launch {
             daemonClient.getTelegramConfig().onSuccess { _telegramConfig.value = it }
             daemonClient.getSearchConfig().onSuccess { _searchConfig.value = it }
@@ -1059,13 +1072,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         baseUrl: String,
         apiKey: String,
         extraKeysCsv: String,
-        modelsCsv: String,
-        defaultModel: String,
-        setActive: Boolean
+        headers: List<ProviderCustomHeader>,
+        models: List<String>,
+        defaultModel: String
     ) {
         viewModelScope.launch {
             val extra = extraKeysCsv.lines().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
-            val models = modelsCsv.lines().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
             daemonClient.upsertProvider(
                 id = id,
                 name = name,
@@ -1075,8 +1087,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 extraApiKeys = if (extraKeysCsv.isBlank()) null else extra,
                 models = models,
                 defaultModel = defaultModel.ifBlank { models.firstOrNull().orEmpty() },
+                headers = headers,
                 enabled = true,
-                setActive = setActive
+                setActive = false
             ).onSuccess {
                 _providers.value = it
                 showToast("Saved provider $name")
@@ -1086,44 +1099,170 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun activateProvider(id: String) {
-        viewModelScope.launch {
-            daemonClient.activateProvider(id)
-                .onSuccess { _providers.value = it; showToast("Activated provider") }
-                .onFailure { showToast(it.message ?: "Activate failed") }
+    suspend fun testProviderDirect(id: String): ProviderTestResult {
+        val res = daemonClient.testProvider(id)
+        return res.getOrElse {
+            ProviderTestResult(ok = false, message = it.message ?: "Test failed")
         }
     }
+
+    suspend fun discoverProviderModelsDirect(
+        id: String?,
+        apiMode: ProviderApiMode,
+        baseUrl: String,
+        apiKey: String,
+        headers: List<ProviderCustomHeader>
+    ): ProviderTestResult {
+        val res = daemonClient.discoverModels(id, apiMode, baseUrl, apiKey, headers)
+        return res.getOrElse {
+            ProviderTestResult(ok = false, message = it.message ?: "Discover failed")
+        }
+    }
+
+    // ─── OpenCode Infinite Plugin ───────────────────────────────────────────
+
+    fun refreshInfiniteOverview(checkUpdates: Boolean = false) {
+        viewModelScope.launch {
+            if (checkUpdates) _checkingInfiniteUpdates.value = true
+            daemonClient.getInfiniteOverview(checkUpdates)
+                .onSuccess { _infiniteOverview.value = it }
+                .onFailure {
+                    if (checkUpdates) showToast(it.message ?: "Could not check OpenCode Infinite")
+                }
+            if (checkUpdates) _checkingInfiniteUpdates.value = false
+        }
+    }
+
+    fun runInfiniteAction(action: String) {
+        viewModelScope.launch {
+            daemonClient.runInfiniteAction(action)
+                .onSuccess {
+                    val initJob = EnvToolJobData(
+                        toolId = "opencode-infinite",
+                        action = action,
+                        status = "running",
+                        phase = "Starting…",
+                        progress = 0.05f
+                    )
+                    _envToolJobs.value = _envToolJobs.value + ("opencode-infinite" to initJob)
+                    startEnvToolJobPolling()
+                }
+                .onFailure { showToast(it.message ?: "OpenCode Infinite action failed") }
+        }
+    }
+
+    fun startInfiniteSidecar() {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            daemonClient.startInfiniteSidecar()
+                .onSuccess { _infiniteOverview.value = it; showToast("OpenCode Infinite started") }
+                .onFailure {
+                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false)
+                    showToast(it.message ?: "Start failed")
+                }
+        }
+    }
+
+    fun stopInfiniteSidecar() {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            daemonClient.stopInfiniteSidecar()
+                .onSuccess { _infiniteOverview.value = it; showToast("OpenCode Infinite stopped") }
+                .onFailure {
+                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false)
+                    showToast(it.message ?: "Stop failed")
+                }
+        }
+    }
+
+    fun setInfiniteMode(mode: String) {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            daemonClient.setInfiniteMode(mode)
+                .onSuccess { refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Mode switch failed"); refreshInfiniteOverview(false) }
+        }
+    }
+
+    fun infiniteNewIp() {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            daemonClient.infiniteNewIp()
+                .onSuccess { refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "New IP failed"); refreshInfiniteOverview(false) }
+        }
+    }
+
+    fun infiniteCheckIp() {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            daemonClient.infiniteCheckIp()
+                .onSuccess { refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Check IP failed"); refreshInfiniteOverview(false) }
+        }
+    }
+
+    fun infiniteClearBurned() {
+        viewModelScope.launch {
+            daemonClient.infiniteClearBurned()
+                .onSuccess { showToast("Cleared spent IPs"); refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Clear failed") }
+        }
+    }
+
+    fun infiniteCancelRotation() {
+        viewModelScope.launch {
+            daemonClient.infiniteCancel()
+                .onSuccess { refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Cancel failed") }
+        }
+    }
+
+    fun infiniteAutoConnect() {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            daemonClient.infiniteAutoConnect()
+                .onSuccess { refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Auto-connect failed"); refreshInfiniteOverview(false) }
+        }
+    }
+
+    fun refreshInfiniteModels() {
+        viewModelScope.launch {
+            daemonClient.refreshInfiniteModels()
+                .onSuccess { list ->
+                    showToast("Synced ${list.size} OpenCode Infinite model(s)")
+                    refreshInfiniteOverview(false)
+                }
+                .onFailure { showToast(it.message ?: "Model sync failed") }
+        }
+    }
+
+    fun saveInfiniteOptions(opts: InfiniteOptionsData) {
+        viewModelScope.launch {
+            daemonClient.saveInfiniteOptions(opts)
+                .onSuccess { showToast("Infinite options saved"); refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Save options failed") }
+        }
+    }
+
+    fun resetInfiniteDefaults() {
+        viewModelScope.launch {
+            daemonClient.resetInfiniteDefaults()
+                .onSuccess { showToast("Reset to defaults"); refreshInfiniteOverview(false) }
+                .onFailure { showToast(it.message ?: "Reset failed") }
+        }
+    }
+
+    suspend fun fetchInfiniteProxyList(url: String): Result<String> = daemonClient.infiniteFetchProxyList(url)
+
+    suspend fun loadInfiniteDiagnostics(): Result<String> = daemonClient.getInfiniteDiagnostics()
 
     fun deleteProvider(id: String) {
         viewModelScope.launch {
             daemonClient.deleteProvider(id)
                 .onSuccess { _providers.value = it; showToast("Deleted provider") }
                 .onFailure { showToast(it.message ?: "Delete failed") }
-        }
-    }
-
-    fun testProvider(id: String) {
-        viewModelScope.launch {
-            daemonClient.testProvider(id)
-                .onSuccess { _providerTestResult.value = it }
-                .onFailure { showToast(it.message ?: "Test failed") }
-        }
-    }
-
-    fun discoverProviderModels(
-        id: String?,
-        apiMode: ProviderApiMode,
-        baseUrl: String,
-        apiKey: String,
-        onDiscovered: (List<String>) -> Unit
-    ) {
-        viewModelScope.launch {
-            daemonClient.discoverModels(id, apiMode, baseUrl, apiKey)
-                .onSuccess { res ->
-                    _providerTestResult.value = res
-                    if (res.discoveredModels.isNotEmpty()) onDiscovered(res.discoveredModels)
-                }
-                .onFailure { showToast(it.message ?: "Discover failed") }
         }
     }
 

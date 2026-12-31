@@ -18,7 +18,7 @@ use crate::engine::tools::{
     all_tool_defs, execute_tool, is_read_only_tool, tool_display_title, tool_risk, ToolContext,
     ToolExecResult,
 };
-use crate::providers::{collect_all_secret_keys, load_providers};
+use crate::providers::{collect_all_secret_keys, load_effective_providers};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -135,7 +135,7 @@ pub async fn run_subagent_tool(args: &Value, parent: SubagentParentCtx) -> ToolE
         steps_ran = step + 1;
         emit_subagent_progress(&parent, &title, &format!("Step {steps_ran}/{MAX_SUBAGENT_STEPS}…")).await;
 
-        let store = load_providers(&parent.paths);
+        let store = load_effective_providers(&parent.paths);
         let secrets = collect_all_secret_keys(&store);
         let req = LlmRequest {
             model: chosen_model.clone(),

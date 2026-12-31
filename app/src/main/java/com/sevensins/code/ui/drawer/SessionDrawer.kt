@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
@@ -62,11 +64,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,10 +78,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,14 +96,15 @@ import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
-import com.sevensins.code.ui.theme.expressivePanelBorder
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SessionDrawerContent(
+    drawerOpen: Boolean,
     sessions: List<SessionSummary>,
     activeSessionId: String?,
     connected: Boolean,
+    connecting: Boolean,
     pinnedIds: Set<String>,
     archivedIds: Set<String>,
     savedAnswers: List<SavedAnswerItem>,
@@ -126,14 +133,36 @@ fun SessionDrawerContent(
 ) {
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var search by remember { mutableStateOf("") }
+    var isSearchEditing by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
     // 0 = Chats, 1 = Saved, 2 = Archived
     var viewTab by rememberSaveable { mutableIntStateOf(0) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var renameValue by remember { mutableStateOf("") }
 
-    // Plain single unified list (pinned float to top cleanly without extra subheaders)
+    // Prevent keyboard from auto-opening when drawer opens or closes
+    LaunchedEffect(drawerOpen) {
+        if (!drawerOpen) {
+            isSearchEditing = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        } else {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
+    LaunchedEffect(isSearchEditing) {
+        if (isSearchEditing) {
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
     val visibleSessions = remember(sessions, search, viewTab, pinnedIds, archivedIds) {
         val base = if (search.isNotBlank()) {
             val q = search.trim()
@@ -161,7 +190,7 @@ fun SessionDrawerContent(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Legacy-style Brand Header + Full-width New Chat CTA + Search Pill
+            // Brand Header + Full-width New Chat CTA + Tap-to-Edit Search Pill
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -181,15 +210,16 @@ fun SessionDrawerContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val isLive = connected || connecting
                     Surface(
                         shape = CircleShape,
-                        color = if (connected) scheme.primaryContainer else scheme.errorContainer
+                        color = if (isLive) scheme.primaryContainer else scheme.errorContainer
                     ) {
                         Text(
-                            text = if (connected) "LIVE" else "OFFLINE",
+                            text = if (isLive) "LIVE" else "OFFLINE",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (connected) scheme.onPrimaryContainer else scheme.onErrorContainer,
+                            color = if (isLive) scheme.onPrimaryContainer else scheme.onErrorContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
@@ -205,27 +235,73 @@ fun SessionDrawerContent(
                     Text("New chat", fontWeight = FontWeight.SemiBold)
                 }
 
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    placeholder = { Text("Search chats…") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = {
-                        if (search.isNotEmpty()) {
-                            IconButton(onClick = { search = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                // Tap-to-edit search bar (never auto-focuses or auto-opens keyboard on drawer open)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clip(CircleShape)
+                        .background(scheme.surfaceContainerHigh)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { isSearchEditing = true }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (isSearchEditing) {
+                            if (search.isEmpty()) {
+                                Text(
+                                    text = "Search chats…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant
+                                )
                             }
+                            BasicTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                                cursorBrush = SolidColor(scheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                            )
+                        } else {
+                            Text(
+                                text = search.ifBlank { "Search chats…" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (search.isBlank()) scheme.onSurfaceVariant else scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                    },
-                    singleLine = true,
-                    shape = CircleShape,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = scheme.surfaceContainerHigh,
-                        focusedContainerColor = scheme.surfaceContainerHigh,
-                        unfocusedBorderColor = Color.Transparent
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    }
+                    if (search.isNotEmpty() || isSearchEditing) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    search = ""
+                                    isSearchEditing = false
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                }
+                        )
+                    }
+                }
 
                 if (search.isBlank() && (savedAnswers.isNotEmpty() || archivedCount > 0)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -244,7 +320,7 @@ fun SessionDrawerContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 12.dp, bottom = 6.dp),
+                    .padding(start = 18.dp, end = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -336,7 +412,7 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Bottom Tools Panel (2D Vertical + Horizontal Segmented Grid) + Aligned Container/Settings Row
+            // Bottom Tools Panel (Borderless, No tap flash, Uniform 2D Vertical + Horizontal Segmented Grid)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -351,14 +427,16 @@ fun SessionDrawerContent(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
-                    color = scheme.surfaceContainer,
-                    border = expressivePanelBorder()
+                    color = scheme.surfaceContainer
                 ) {
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { toolsOpen = !toolsOpen }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { toolsOpen = !toolsOpen }
                                 .heightIn(min = 52.dp)
                                 .padding(start = 10.dp, end = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -398,11 +476,12 @@ fun SessionDrawerContent(
                         ) {
                             val outer = 16.dp
                             val inner = 4.dp
+                            val gridGap = 3.dp
                             Column(
-                                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(gridGap)
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
                                     SidebarToolSegmentTile(
                                         title = "Terminal",
                                         icon = Icons.Rounded.Terminal,
@@ -418,7 +497,7 @@ fun SessionDrawerContent(
                                         onClick = onOpenBuildTest
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
                                     SidebarToolSegmentTile(
                                         title = "Scheduled",
                                         icon = Icons.Rounded.Schedule,
@@ -434,7 +513,7 @@ fun SessionDrawerContent(
                                         onClick = onOpenChanges
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
                                     SidebarToolSegmentTile(
                                         title = "Usage stats",
                                         icon = Icons.Rounded.QueryStats,
@@ -450,7 +529,7 @@ fun SessionDrawerContent(
                                         onClick = onOpenGit
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
                                     SidebarToolSegmentTile(
                                         title = "Workspaces",
                                         icon = Icons.Rounded.Computer,
@@ -648,10 +727,10 @@ private fun SidebarToolSegmentTile(
         onClick = onClick,
         shape = shape,
         color = scheme.surfaceContainerHigh,
-        modifier = modifier.heightIn(min = 44.dp)
+        modifier = modifier.height(46.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {

@@ -25,7 +25,7 @@ use crate::engine::tools::{
     all_tool_defs, execute_tool, is_read_only_tool, tool_display_title, tool_risk, ToolContext,
     ToolExecResult, ToolRisk, VerificationRecord,
 };
-use crate::providers::{collect_all_secret_keys, load_providers};
+use crate::providers::{collect_all_secret_keys, load_effective_providers};
 use crate::workspace::load_memories;
 use base64::Engine;
 use futures_util::future::join_all;
@@ -197,7 +197,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         // Shrink old tool outputs to keep context window crisp
         shrink_stale_tool_results(&mut llm_history, 8);
 
-        let store = load_providers(&params.paths);
+        let store = load_effective_providers(&params.paths);
         let secrets = collect_all_secret_keys(&store);
         let mut tool_defs = if is_chat_mode {
             Vec::new()

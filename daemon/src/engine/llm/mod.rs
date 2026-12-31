@@ -16,6 +16,7 @@ pub enum ThinkingLevel {
     Medium,
     High,
     XHigh,
+    Max,
 }
 
 impl ThinkingLevel {
@@ -24,7 +25,8 @@ impl ThinkingLevel {
             "off" | "none" | "0" => Self::Off,
             "low" | "minimal" => Self::Low,
             "high" => Self::High,
-            "xhigh" | "max" | "very_high" => Self::XHigh,
+            "xhigh" | "very_high" => Self::XHigh,
+            "max" => Self::Max,
             _ => Self::Medium,
         }
     }
@@ -36,6 +38,7 @@ impl ThinkingLevel {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 
@@ -45,19 +48,122 @@ impl ThinkingLevel {
             Self::Low => Some(2_048),
             Self::Medium => Some(6_144),
             Self::High => Some(16_384),
-            Self::XHigh => Some(32_768),
+            Self::XHigh => Some(24_576),
+            Self::Max => Some(32_768),
         }
     }
 
-    pub fn openai_effort(self) -> Option<&'static str> {
+    pub fn openai_effort_for_model(self, model: &str) -> Option<&'static str> {
+        let lower = model.to_ascii_lowercase();
         match self {
             Self::Off => None,
             Self::Low => Some("low"),
             Self::Medium => Some("medium"),
             Self::High => Some("high"),
-            Self::XHigh => Some("high"),
+            Self::XHigh | Self::Max => {
+                if lower.contains("gpt-5.2")
+                    || lower.contains("gpt-5.3")
+                    || lower.contains("gpt-5.4")
+                    || lower.contains("gpt-5-pro")
+                    || lower.contains("codex")
+                    || lower.contains("o3")
+                    || lower.contains("o4")
+                {
+                    Some("xhigh")
+                } else {
+                    Some("high")
+                }
+            }
         }
     }
+}
+
+/// Returns the supported `(value, label, description)` thinking effort options for a specific model.
+pub fn thinking_options_for_model(
+    model_ref: &str,
+    api_mode: Option<crate::providers::ApiMode>,
+) -> Vec<(&'static str, &'static str, &'static str)> {
+    use crate::providers::ApiMode;
+
+    let raw_model = model_ref
+        .rsplit_once('/')
+        .map(|(_, m)| m)
+        .unwrap_or(model_ref)
+        .trim()
+        .to_ascii_lowercase();
+
+    const OPT_OFF: (&str, &str, &str) = ("off", "Off", "Direct answer without reasoning budget");
+    const OPT_LOW: (&str, &str, &str) = ("low", "Low", "Light reasoning for fast tasks");
+    const OPT_MED: (&str, &str, &str) = ("medium", "Medium", "Balanced reasoning depth");
+    const OPT_HIGH: (&str, &str, &str) = ("high", "High", "Deep reasoning for complex engineering");
+    const OPT_XHIGH: (&str, &str, &str) = ("xhigh", "XHigh", "Extended high reasoning effort");
+    const OPT_MAX: (&str, &str, &str) = ("max", "Max", "Maximum reasoning budget");
+
+    if raw_model.is_empty() {
+        return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH];
+    }
+
+    // Clearly non-reasoning legacy/fast models
+    let is_non_reasoning = (raw_model.contains("gpt-4o") && !raw_model.contains("o1") && !raw_model.contains("o3"))
+        || raw_model.contains("gpt-4.1")
+        || raw_model.contains("gpt-4-turbo")
+        || raw_model.contains("gpt-3.5")
+        || raw_model.contains("claude-3-haiku")
+        || raw_model.contains("claude-3-5-haiku")
+        || raw_model.contains("claude-3-opus")
+        || raw_model.contains("claude-3-sonnet")
+        || raw_model.contains("gemini-1.5")
+        || (raw_model.contains("gemini-2.0") && !raw_model.contains("thinking"))
+        || raw_model.contains("flash-lite");
+    if is_non_reasoning {
+        return vec![OPT_OFF];
+    }
+
+    // Anthropic Claude 3.7 / 4 / 4.5 / 4.6 / 4.7 / 5 / Opus / Sonnet / Fable / Haiku 4.5+
+    if raw_model.contains("claude")
+        || raw_model.contains("opus")
+        || raw_model.contains("sonnet")
+        || raw_model.contains("fable")
+        || api_mode == Some(ApiMode::AnthropicCompatible)
+    {
+        if raw_model.contains("opus-4-6")
+            || raw_model.contains("opus-4.6")
+            || raw_model.contains("opus-4-7")
+            || raw_model.contains("opus-4.7")
+            || raw_model.contains("opus-4-8")
+            || raw_model.contains("opus-5")
+            || raw_model.contains("sonnet-4-6")
+            || raw_model.contains("sonnet-5")
+            || raw_model.contains("fable")
+            || raw_model.contains("opus")
+        {
+            return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH, OPT_MAX];
+        }
+        return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH];
+    }
+
+    // OpenAI GPT-5.2+ / Codex / o3 / o4 -> supports xhigh
+    if raw_model.contains("gpt-5.2")
+        || raw_model.contains("gpt-5.3")
+        || raw_model.contains("gpt-5.4")
+        || raw_model.contains("gpt-5-pro")
+        || raw_model.contains("codex")
+        || raw_model.contains("o3")
+        || raw_model.contains("o4")
+    {
+        return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH, OPT_XHIGH];
+    }
+
+    // Gemini 2.5 / 3 / 3.5 Pro & Flash
+    if raw_model.contains("gemini-3") || raw_model.contains("gemini-2.5") || api_mode == Some(ApiMode::GeminiCompatible) {
+        if raw_model.contains("pro") || raw_model.contains("3.5") || raw_model.contains("ultra") {
+            return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH, OPT_MAX];
+        }
+        return vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH];
+    }
+
+    // OpenAI GPT-5 / o1 / DeepSeek / Qwen3 / QwQ / Kimi / GLM / MiMo / Nemotron / Big-Pickle / generic reasoning
+    vec![OPT_OFF, OPT_LOW, OPT_MED, OPT_HIGH]
 }
 
 #[derive(Debug, Clone)]
@@ -285,5 +391,38 @@ pub fn estimate_context_window(model: &str) -> u64 {
         128_000
     } else {
         128_000
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::ApiMode;
+
+    #[test]
+    fn dynamic_thinking_options_match_model_capabilities() {
+        let opus: Vec<&str> = thinking_options_for_model("anthropic/claude-opus-4-6", Some(ApiMode::AnthropicCompatible))
+            .into_iter()
+            .map(|(v, _, _)| v)
+            .collect();
+        assert_eq!(opus, vec!["off", "low", "medium", "high", "max"]);
+
+        let gpt54: Vec<&str> = thinking_options_for_model("openai/gpt-5.4", Some(ApiMode::OpenaiResponses))
+            .into_iter()
+            .map(|(v, _, _)| v)
+            .collect();
+        assert_eq!(gpt54, vec!["off", "low", "medium", "high", "xhigh"]);
+
+        let gpt4o: Vec<&str> = thinking_options_for_model("openai/gpt-4o", Some(ApiMode::OpenaiCompatible))
+            .into_iter()
+            .map(|(v, _, _)| v)
+            .collect();
+        assert_eq!(gpt4o, vec!["off"]);
+
+        let inf: Vec<&str> = thinking_options_for_model("opencode-infinite/big-pickle", Some(ApiMode::OpenaiCompatible))
+            .into_iter()
+            .map(|(v, _, _)| v)
+            .collect();
+        assert_eq!(inf, vec!["off", "low", "medium", "high"]);
     }
 }

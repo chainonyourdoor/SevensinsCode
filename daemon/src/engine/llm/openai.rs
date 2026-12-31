@@ -122,12 +122,13 @@ pub async fn stream_chat_completions(
         body["tool_choice"] = json!("auto");
     }
 
-    if let Some(effort) = req.thinking.openai_effort() {
+    if let Some(effort) = req.thinking.openai_effort_for_model(&req.model) {
         let lower = req.model.to_ascii_lowercase();
         if lower.contains("o1")
             || lower.contains("o3")
             || lower.contains("o4")
             || lower.contains("gpt-5")
+            || lower.contains("codex")
             || lower.contains("reason")
             || lower.contains("r1")
             || lower.contains("think")
@@ -346,7 +347,7 @@ pub async fn stream_responses(
         body["tools"] = Value::Array(tools);
     }
 
-    if let Some(effort) = req.thinking.openai_effort() {
+    if let Some(effort) = req.thinking.openai_effort_for_model(&req.model) {
         body["reasoning"] = json!({ "effort": effort, "summary": "auto" });
     }
 

@@ -131,6 +131,16 @@ where
     let mut last_err: Option<LlmError> = None;
 
     for (target_idx, target) in targets.iter().enumerate() {
+        let is_infinite = target.provider.id == crate::infinite::INFINITE_PROVIDER_ID;
+        let active_http = if is_infinite {
+            let paths = crate::config::DaemonPaths::from_env();
+            let _ = crate::infinite::ensure_sidecar_running(&paths, http).await;
+            crate::infinite::build_proxied_http_client(&crate::infinite::gate_proxy_url())
+                .unwrap_or_else(|_| http.clone())
+        } else {
+            http.clone()
+        };
+
         let mut keys = target.provider.all_api_keys();
         if keys.is_empty() {
             // Local/keyless endpoints (e.g. Ollama / llama.cpp) may not need a key.
@@ -141,7 +151,7 @@ where
         req.model = target.model.clone();
 
         for (key_idx, key) in keys.iter().enumerate() {
-            let max_attempts = 3usize;
+            let max_attempts = if is_infinite { 4usize } else { 3usize };
             for attempt in 0..max_attempts {
                 if *cancel_rx.borrow() {
                     return Err(LlmError::Cancelled);
@@ -163,6 +173,8 @@ where
                             key_idx + 1,
                             target.provider.name
                         ))
+                    } else if is_infinite && attempt > 0 {
+                        Some(format!("Rotated Infinite exit IP (attempt #{})", attempt + 1))
                     } else {
                         None
                     },
@@ -170,7 +182,7 @@ where
                 };
 
                 let (tx, mut rx) = mpsc::channel::<StreamEvent>(128);
-                let http_c = http.clone();
+                let http_c = active_http.clone();
                 let prov_c = target.provider.clone();
                 let key_c = key.clone();
                 let req_c = req.clone();
@@ -244,6 +256,26 @@ where
                         if emitted_any {
                             return Err(err);
                         }
+
+                        // OpenCode Infinite auto-IP rotation on free-limit / 429
+                        if is_infinite
+                            && attempt + 1 < max_attempts
+                            && matches!(err, LlmError::RateLimit { .. } | LlmError::QuotaExhausted(_) | LlmError::Transient(_))
+                        {
+                            let paths = crate::config::DaemonPaths::from_env();
+                            let _ = crate::infinite::sidecar_request(
+                                &paths,
+                                http,
+                                reqwest::Method::POST,
+                                "/new-ip",
+                                Some(serde_json::json!({})),
+                                60,
+                            )
+                            .await;
+                            last_err = Some(err);
+                            continue;
+                        }
+
                         let retry_same_key = err.can_retry_same_key() && attempt + 1 < max_attempts;
                         let rotate_key = err.can_rotate_key() && key_idx + 1 < keys.len();
                         let can_fb = err.can_fallback();

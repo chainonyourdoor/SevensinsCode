@@ -187,7 +187,8 @@ private fun SevensinsCodeApp(
 
     val providers by vm.providers.collectAsState()
     val fallbackModels by vm.fallbackModels.collectAsState()
-    val providerTestResult by vm.providerTestResult.collectAsState()
+    val infiniteOverview by vm.infiniteOverview.collectAsState()
+    val checkingInfiniteUpdates by vm.checkingInfiniteUpdates.collectAsState()
     val sessionContext by vm.sessionContext.collectAsState()
     val checkpoints by vm.checkpoints.collectAsState()
     val gitStatus by vm.gitStatus.collectAsState()
@@ -268,9 +269,11 @@ private fun SevensinsCodeApp(
                         drawerState = drawerState,
                         drawerContent = {
                             SessionDrawerContent(
+                                drawerOpen = drawerState.isOpen,
                                 sessions = engineState.sessions,
                                 activeSessionId = engineState.sessionId,
                                 connected = engineState.connected,
+                                connecting = engineState.connecting,
                                 pinnedIds = prefs.pinnedSessionIds,
                                 archivedIds = prefs.archivedSessionIds,
                                 savedAnswers = savedAnswers,
@@ -343,7 +346,7 @@ private fun SevensinsCodeApp(
                     ) {
                         ChatScreen(
                             state = engineState,
-                            hasProviders = providers.isNotEmpty(),
+                            hasProviders = providers.isNotEmpty() || infiniteOverview.installed,
                             containerName = droidspacesStatus.selectedContainer,
                             chatDensity = prefs.chatDensity,
                             codeFontSizeSp = prefs.codeFontSizeSp,
@@ -523,7 +526,8 @@ private fun SevensinsCodeApp(
                         initialPage = initialSettingsPage,
                         providers = providers,
                         fallbackModels = fallbackModels,
-                        providerTestResult = providerTestResult,
+                        infiniteOverview = infiniteOverview,
+                        checkingInfiniteUpdates = checkingInfiniteUpdates,
                         ecosystem = ecosystem,
                         repoMap = repoMap,
                         hooks = hooks,
@@ -564,11 +568,25 @@ private fun SevensinsCodeApp(
                         onExportBackupJson = vm::exportBackupJson,
                         onImportBackupJson = vm::importBackupJson,
                         onUpsertProvider = vm::upsertProvider,
-                        onActivateProvider = vm::activateProvider,
                         onDeleteProvider = vm::deleteProvider,
-                        onTestProvider = vm::testProvider,
-                        onDiscoverModels = vm::discoverProviderModels,
+                        onTestProvider = vm::testProviderDirect,
+                        onDiscoverModels = vm::discoverProviderModelsDirect,
                         onSaveFallbackModels = vm::saveFallbackModels,
+                        onRefreshInfinite = vm::refreshInfiniteOverview,
+                        onRunInfiniteAction = vm::runInfiniteAction,
+                        onStartInfiniteSidecar = vm::startInfiniteSidecar,
+                        onStopInfiniteSidecar = vm::stopInfiniteSidecar,
+                        onSetInfiniteMode = vm::setInfiniteMode,
+                        onInfiniteNewIp = vm::infiniteNewIp,
+                        onInfiniteCheckIp = vm::infiniteCheckIp,
+                        onInfiniteClearBurned = vm::infiniteClearBurned,
+                        onInfiniteCancelRotation = vm::infiniteCancelRotation,
+                        onInfiniteAutoConnect = vm::infiniteAutoConnect,
+                        onRefreshInfiniteModels = vm::refreshInfiniteModels,
+                        onSaveInfiniteOptions = vm::saveInfiniteOptions,
+                        onResetInfiniteDefaults = vm::resetInfiniteDefaults,
+                        onFetchInfiniteProxyList = vm::fetchInfiniteProxyList,
+                        onLoadInfiniteDiagnostics = vm::loadInfiniteDiagnostics,
                         onUpsertMcp = vm::upsertMcpServer,
                         onDeleteMcp = vm::deleteMcpServer,
                         onReloadMcp = vm::reloadMcpTools,

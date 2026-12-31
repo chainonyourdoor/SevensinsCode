@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,8 +97,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,10 +111,14 @@ import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.ChatMessage
 import com.sevensins.code.data.ConfigOptionGroup
+import com.sevensins.code.data.ConfigOptionItem
 import com.sevensins.code.data.EngineUiState
 import com.sevensins.code.data.MessageRole
+import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
-import com.sevensins.code.ui.theme.expressivePanelBorder
+import com.sevensins.code.ui.theme.SettingsSegmentGap
+import com.sevensins.code.ui.theme.composerPanelBorder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -154,6 +163,8 @@ fun ChatScreen(
     onReconnect: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var input by remember { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
@@ -198,8 +209,8 @@ fun ChatScreen(
 
     val activeModelLabel = remember(modelGroup) {
         modelGroup?.options?.firstOrNull { it.value == modelGroup.currentValue }?.name
-            ?: modelGroup?.currentValue?.substringAfter("::")
-            ?: "Select model"
+            ?: modelGroup?.currentValue?.takeIf { it.isNotBlank() }?.substringAfter('/')
+            ?: "Add model"
     }
     val activeThoughtLabel = remember(thoughtGroup) {
         thoughtGroup?.options?.firstOrNull { it.value == thoughtGroup.currentValue }?.name
@@ -269,6 +280,12 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    })
+                }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -540,43 +557,39 @@ fun ChatScreen(
             }
         }
 
-        AnimatedVisibility(visible = !state.connected) {
+        // Only show banner when actually disconnected (after silent quick retries fail)
+        AnimatedVisibility(visible = !state.connected && !state.connecting) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(16.dp),
-                color = if (state.connecting) scheme.secondaryContainer else scheme.errorContainer
+                color = scheme.errorContainer
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (state.connecting) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = scheme.onSecondaryContainer)
-                    }
                     Text(
-                        text = if (state.connecting) "Reconnecting to Linux core…" else (state.lastError ?: "Disconnected from Linux core"),
+                        text = state.lastError ?: "Disconnected from Linux core",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (state.connecting) scheme.onSecondaryContainer else scheme.onErrorContainer,
+                        color = scheme.onErrorContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (!state.connecting) {
-                        Surface(
-                            onClick = onReconnect,
-                            shape = CircleShape,
-                            color = scheme.surfaceContainerLowest
-                        ) {
-                            Text(
-                                text = "Reconnect",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
+                    Surface(
+                        onClick = onReconnect,
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerLowest
+                    ) {
+                        Text(
+                            text = "Reconnect",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -621,7 +634,15 @@ fun ChatScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    })
+                },
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(itemSpacing)
         ) {
@@ -711,8 +732,7 @@ fun ChatScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(20.dp),
-                color = scheme.surfaceContainerHigh,
-                border = expressivePanelBorder()
+                color = scheme.surfaceContainerHigh
             ) {
                 Column(modifier = Modifier.padding(vertical = 6.dp)) {
                     matchingSlash.forEach { cmd ->
@@ -766,12 +786,12 @@ fun ChatScreen(
             }
         }
 
-        // Floating Concentric Rounded Pill MessageComposer (outer 28dp = 40dp circle button 20dp + 8dp padding)
+        // Floating Concentric Rounded Pill MessageComposer (ONLY place keeping subtle border)
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = scheme.surfaceContainerHigh,
-                border = expressivePanelBorder(),
+                border = composerPanelBorder(),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -929,7 +949,6 @@ fun ChatScreen(
                 groups = state.configOptions,
                 onSelect = { id, value ->
                     onSetConfigOption(id, value)
-                    if (id == "model") showModelSheet = false
                 },
                 onManageProviders = {
                     showModelSheet = false
@@ -1012,8 +1031,7 @@ private fun FollowUpChipsRow(
             Surface(
                 onClick = { onPick(prompt) },
                 shape = RoundedCornerShape(50),
-                color = scheme.surfaceContainerHigh,
-                border = expressivePanelBorder()
+                color = scheme.surfaceContainerHigh
             ) {
                 Text(
                     text = label,
@@ -1244,6 +1262,7 @@ private fun ExpressiveEmptyState(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelPickerBottomSheet(
     groups: List<ConfigOptionGroup>,
@@ -1252,75 +1271,310 @@ private fun ModelPickerBottomSheet(
 ) {
     val scheme = MaterialTheme.colorScheme
     val modelGroup = groups.firstOrNull { it.id == "model" || it.category == "model" }
+    val thoughtGroup = groups.firstOrNull { it.id == "thought_level" || it.id == "thinking" }
     val planGroup = groups.firstOrNull { it.id == "plan_model" }
     val subGroup = groups.firstOrNull { it.id == "subagent_model" }
+
+    // Group models by provider (OpenCode Infinite first when installed, then Custom Providers)
+    val providersMap = remember(modelGroup?.options) {
+        val grouped = LinkedHashMap<String, Pair<String, MutableList<ConfigOptionItem>>>()
+        modelGroup?.options.orEmpty().forEach { opt ->
+            val pid = opt.providerId.ifBlank { opt.value.substringBefore('/', "provider") }
+            val pname = opt.providerName.ifBlank { opt.description.ifBlank { pid } }
+            grouped.getOrPut(pid) { pname to mutableListOf() }.second.add(opt)
+        }
+        grouped
+    }
+
+    val currentProviderId = remember(modelGroup?.currentValue, providersMap) {
+        val curVal = modelGroup?.currentValue.orEmpty()
+        val fromVal = curVal.substringBefore('/', "")
+        if (fromVal in providersMap) fromVal else providersMap.keys.firstOrNull().orEmpty()
+    }
+    var selectedProviderId by remember(currentProviderId, providersMap.keys.toList()) {
+        mutableStateOf(currentProviderId)
+    }
+    var modelSearch by remember(selectedProviderId) { mutableStateOf("") }
+    // null | "plan_model" | "subagent_model"
+    var secondaryTarget by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
             .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Models", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface)
-            Surface(onClick = onManageProviders, shape = RoundedCornerShape(50), color = scheme.primaryContainer) {
-                Text("Manage providers", style = MaterialTheme.typography.labelMedium, color = scheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+            Text("Model & Thinking", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface)
+            Surface(
+                onClick = onManageProviders,
+                shape = CircleShape,
+                color = scheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = scheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
+                    Text("Providers", style = MaterialTheme.typography.labelMedium, color = scheme.onPrimaryContainer)
+                }
             }
         }
 
-        if (modelGroup == null || modelGroup.options.isEmpty()) {
-            Text("No models discovered yet. Tap Manage providers to add an API key.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                modelGroup.options.take(14).forEach { opt ->
-                    val selected = opt.value == modelGroup.currentValue
-                    Surface(
-                        onClick = { onSelect(modelGroup.id, opt.value) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (selected) scheme.secondaryContainer else scheme.surfaceContainer
+        if (modelGroup == null || providersMap.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = scheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "No provider configured yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = "Setup a Custom Provider or install OpenCode Infinite to select models.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(onClick = onManageProviders, shape = CircleShape) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Setup Models & Providers")
+                    }
+                }
+            }
+            return@Column
+        }
+
+        // 1) Provider-First Selector (OpenCode Infinite + Custom Providers)
+        val providerEntries = providersMap.entries.toList()
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ExpressiveSectionLabel("Provider")
+            Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                providerEntries.forEachIndexed { idx, (pid, pair) ->
+                    val (pname, pModels) = pair
+                    val browsing = pid == selectedProviderId
+                    val isActiveProvider = pid == currentProviderId
+                    ExpressiveSegment(
+                        index = idx,
+                        count = providerEntries.size,
+                        selected = browsing,
+                        onClick = { selectedProviderId = pid }
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 15.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(opt.name, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                                if (opt.description.isNotBlank()) Text(opt.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                Text(
+                                    text = pname,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (browsing) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (browsing) scheme.onSecondaryContainer else scheme.onSurface
+                                )
+                                Text(
+                                    text = "${pModels.size} model(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant
+                                )
                             }
-                            if (selected) Icon(Icons.Rounded.Check, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                            if (isActiveProvider) {
+                                Icon(Icons.Rounded.Check, contentDescription = "Active", tint = scheme.primary, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (planGroup != null && planGroup.options.isNotEmpty()) {
-            Text("Dual Planning Model", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                planGroup.options.take(10).forEach { opt ->
-                    FilterChip(
-                        selected = opt.value == planGroup.currentValue,
-                        onClick = { onSelect(planGroup.id, opt.value) },
-                        label = { Text(opt.name) }
-                    )
+        // 2) Models under selected provider
+        val providerModels = providersMap[selectedProviderId]?.second.orEmpty()
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ExpressiveSectionLabel("Model")
+            if (providerModels.size > 6) {
+                OutlinedTextField(
+                    value = modelSearch,
+                    onValueChange = { modelSearch = it },
+                    placeholder = { Text("Search models…") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (modelSearch.isNotEmpty()) {
+                            IconButton(onClick = { modelSearch = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = CircleShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = scheme.surfaceContainerHigh,
+                        focusedContainerColor = scheme.surfaceContainerHigh,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            val visibleModels = remember(providerModels, modelSearch) {
+                val q = modelSearch.trim().lowercase()
+                if (q.isEmpty()) providerModels
+                else providerModels.filter { it.name.lowercase().contains(q) || it.value.lowercase().contains(q) }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                visibleModels.forEach { opt ->
+                    val selected = opt.value == modelGroup.currentValue
+                    Surface(
+                        onClick = { onSelect(modelGroup.id, opt.value) },
+                        shape = CircleShape,
+                        color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = opt.name,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface
+                            )
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = scheme.onPrimaryContainer, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if (subGroup != null && subGroup.options.isNotEmpty()) {
-            Text("Subagent Model", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                subGroup.options.take(10).forEach { opt ->
-                    FilterChip(
-                        selected = opt.value == subGroup.currentValue,
-                        onClick = { onSelect(subGroup.id, opt.value) },
-                        label = { Text(opt.name) }
-                    )
+        // 3) Dynamic Per-Model Thinking Effort
+        if (thoughtGroup != null && thoughtGroup.options.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ExpressiveSectionLabel("Thinking Effort")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    thoughtGroup.options.forEach { opt ->
+                        val selected = opt.value == thoughtGroup.currentValue
+                        Surface(
+                            onClick = { onSelect(thoughtGroup.id, opt.value) },
+                            shape = CircleShape,
+                            color = if (selected) scheme.primary else scheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = opt.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) scheme.onPrimary else scheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4) Dual Planning Model & Subagent Model Buttons
+        if (planGroup != null || subGroup != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ExpressiveSectionLabel("Specialized Models")
+                val rows = buildList {
+                    if (planGroup != null) add("plan_model" to ("Dual Planning Model" to planGroup))
+                    if (subGroup != null) add("subagent_model" to ("Subagent Model" to subGroup))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+                    rows.forEachIndexed { idx, (key, info) ->
+                        val (label, grp) = info
+                        val activeOpt = grp.options.firstOrNull { it.value == grp.currentValue }
+                        val valueLabel = activeOpt?.name ?: "Same as active model"
+                        val expanded = secondaryTarget == key
+                        ExpressiveSegment(
+                            index = idx,
+                            count = rows.size,
+                            selected = expanded,
+                            onClick = { secondaryTarget = if (expanded) null else key }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 15.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(label, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                                        Text(
+                                            text = valueLabel,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 11.5.sp,
+                                            color = scheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = scheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (expanded) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        grp.options.forEach { opt ->
+                                            val sel = opt.value == grp.currentValue
+                                            val chipText = if (opt.value == "same") "Same as active"
+                                            else if (opt.providerName.isNotBlank()) "${opt.providerName} · ${opt.name}"
+                                            else opt.name
+                                            Surface(
+                                                onClick = {
+                                                    onSelect(grp.id, opt.value)
+                                                    secondaryTarget = null
+                                                },
+                                                shape = CircleShape,
+                                                color = if (sel) scheme.primary else scheme.surfaceContainerHigh
+                                            ) {
+                                                Text(
+                                                    text = chipText,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (sel) scheme.onPrimary else scheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

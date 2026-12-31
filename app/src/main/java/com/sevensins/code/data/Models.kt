@@ -274,7 +274,9 @@ data class PermissionRequest(
 data class ConfigOptionItem(
     val value: String,
     val name: String,
-    val description: String = ""
+    val description: String = "",
+    val providerId: String = "",
+    val providerName: String = ""
 )
 
 data class ConfigOptionGroup(
@@ -356,11 +358,18 @@ enum class ProviderApiMode(val wireName: String, val label: String) {
     }
 }
 
+data class ProviderCustomHeader(
+    val name: String,
+    val value: String,
+    val enabled: Boolean = true
+)
+
 data class CustomProvider(
     val id: String,
     val name: String,
     val apiMode: ProviderApiMode = ProviderApiMode.OPENAI_COMPATIBLE,
     val baseUrl: String = "",
+    val headers: List<ProviderCustomHeader> = emptyList(),
     val hasApiKey: Boolean = false,
     val apiKeyPreview: String = "",
     val extraKeyCount: Int = 0,
@@ -368,6 +377,49 @@ data class CustomProvider(
     val defaultModel: String = "",
     val enabled: Boolean = true,
     val active: Boolean = false
+)
+
+data class InfiniteOptionsData(
+    val auto: Boolean = true,
+    val rotateForever: Boolean = false,
+    val autoResumeGoal: Boolean = true,
+    val warpStable: Boolean = false,
+    val failClosed: Boolean = false,
+    val chainProxiesViaWarp: Boolean = false,
+    val attempts: Int = 15,
+    val country: String = "",
+    val custom: String = "",
+    val rotateUrl: String = "",
+    val socks: String = ""
+)
+
+data class InfiniteStatusData(
+    val mode: String = "AUTO",
+    val active: String = "",
+    val ip: String = "",
+    val proxy: String? = null,
+    val gate: String = "http://127.0.0.1:18120",
+    val burned: Int = 0,
+    val rotating: Boolean = false,
+    val recovering: Boolean = false,
+    val message: String = "",
+    val options: InfiniteOptionsData = InfiniteOptionsData()
+)
+
+data class InfiniteOverviewData(
+    val installed: Boolean = false,
+    val installedVersion: String? = null,
+    val latestVersion: String? = null,
+    val updateAvailable: Boolean = false,
+    val sidecarRunning: Boolean = false,
+    val wireproxyInstalled: Boolean = false,
+    val torInstalled: Boolean = false,
+    val gateUrl: String = "http://127.0.0.1:18120",
+    val models: List<String> = emptyList(),
+    val status: InfiniteStatusData? = null,
+    val job: EnvToolJobData? = null,
+    val busy: Boolean = false,
+    val error: String? = null
 )
 
 data class ProviderTestResult(

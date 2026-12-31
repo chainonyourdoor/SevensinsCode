@@ -6,7 +6,7 @@ use crate::config::DaemonPaths;
 use crate::engine::db::{EngineDb, GoalRecord};
 use crate::engine::llm::router::stream_with_resilience;
 use crate::engine::llm::{LlmContentPart, LlmMessage, LlmRequest, ThinkingLevel};
-use crate::providers::load_providers;
+use crate::providers::load_effective_providers;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -306,7 +306,7 @@ pub async fn run_goal_llm_verifier(
     last_assistant_text: &str,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(bool, String), String> {
-    let store = load_providers(paths);
+    let store = load_effective_providers(paths);
     let req = LlmRequest {
         model: model_ref.to_string(),
         system_prompt: "You are an independent strict goal verifier. Decide if the objective has been genuinely completed based on the agent's last response and evidence. Reply starting with either 'VERIFIED:' (only if completely satisfied with concrete evidence) or 'INCOMPLETE:' followed by the exact missing items."

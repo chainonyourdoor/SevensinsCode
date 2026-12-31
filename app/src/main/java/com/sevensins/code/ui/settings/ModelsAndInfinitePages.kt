@@ -1,0 +1,1742 @@
+package com.sevensins.code.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.CustomProvider
+import com.sevensins.code.data.EnvToolJobData
+import com.sevensins.code.data.InfiniteOptionsData
+import com.sevensins.code.data.InfiniteOverviewData
+import com.sevensins.code.data.ProviderApiMode
+import com.sevensins.code.data.ProviderCustomHeader
+import com.sevensins.code.data.ProviderTestResult
+import com.sevensins.code.ui.theme.BadgeTone
+import com.sevensins.code.ui.theme.ExpressiveCard
+import com.sevensins.code.ui.theme.ExpressiveIconBadge
+import com.sevensins.code.ui.theme.ExpressiveNavRow
+import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.ExpressiveSwitchRow
+import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.SettingsSegmentGap
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
+
+internal enum class ModelsSubRoute {
+    HUB,
+    CUSTOM_PROVIDERS,
+    PROVIDER_EDITOR,
+    OPENCODE_INFINITE
+}
+
+// ─── Hub: Models & Providers (2 Separate Menus: Custom Provider + OpenCode Infinite) ─
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun ModelsProvidersHubPage(
+    providers: List<CustomProvider>,
+    fallbackModels: List<String>,
+    infinite: InfiniteOverviewData,
+    infiniteJob: EnvToolJobData?,
+    checkingInfiniteUpdates: Boolean,
+    onOpenCustomProviders: () -> Unit,
+    onOpenInfiniteSetup: () -> Unit,
+    onCheckInfiniteUpdates: () -> Unit,
+    onRunInfiniteAction: (String) -> Unit,
+    onSaveFallbackModels: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    var fallbackDraft by remember(fallbackModels) { mutableStateOf(fallbackModels.joinToString("\n")) }
+    val activeJob = infiniteJob ?: infinite.job
+    val showProgressCard = activeJob != null && (activeJob.status == "running" || activeJob.status == "error")
+    val isBusy = activeJob?.status == "running"
+
+    LaunchedEffect(Unit) {
+        onCheckInfiniteUpdates()
+    }
+
+    ExpressiveSectionLabel("Providers")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        ExpressiveNavRow(
+            index = 0,
+            count = 1,
+            title = "Custom Provider",
+            subtitle = if (providers.isEmpty()) "Add OpenAI, Anthropic, Gemini or compatible API endpoints"
+            else "${providers.size} provider(s) configured",
+            icon = Icons.Rounded.Key,
+            tone = BadgeTone.PRIMARY,
+            badgeText = if (providers.isNotEmpty()) "${providers.size}" else null,
+            onClick = onOpenCustomProviders
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        ExpressiveSectionLabel("Plugin")
+        TextButton(
+            onClick = onCheckInfiniteUpdates,
+            enabled = !checkingInfiniteUpdates && !isBusy
+        ) {
+            if (checkingInfiniteUpdates) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Checking…")
+            } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Check updates")
+            }
+        }
+    }
+
+    val segCount = if (showProgressCard) 2 else 1
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        ExpressiveSegment(
+            index = 0,
+            count = segCount,
+            onClick = onOpenInfiniteSetup
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ExpressiveIconBadge(icon = Icons.Rounded.AllInclusive, tone = BadgeTone.SECONDARY)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "OpenCode Infinite",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface
+                        )
+                        val sub = when {
+                            !infinite.installed -> "Free models + auto IP rotation (WARP, Tor, Proxy)"
+                            infinite.sidecarRunning && infinite.status != null -> buildString {
+                                append("Running · ${infinite.status.mode}")
+                                if (infinite.status.ip.isNotBlank()) append(" · ${infinite.status.ip}")
+                            }
+                            else -> "Installed · ${infinite.models.size} free models · tap to configure"
+                        }
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                if (infinite.installed && !infinite.installedVersion.isNullOrBlank()) {
+                    val verText = if (infinite.updateAvailable && !infinite.latestVersion.isNullOrBlank()) {
+                        "v${infinite.installedVersion} → v${infinite.latestVersion}"
+                    } else {
+                        "v${infinite.installedVersion}"
+                    }
+                    Text(
+                        text = verText,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = if (infinite.updateAvailable) scheme.primary else scheme.onSurfaceVariant
+                    )
+                }
+
+                // Plugin action buttons (same pattern as Linux Tools: Install / ✓ Latest / Update + Uninstall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!infinite.installed) {
+                        FilledTonalButton(
+                            onClick = { onRunInfiniteAction("install") },
+                            enabled = !isBusy,
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isBusy) "Installing…" else "Install")
+                        }
+                    } else {
+                        if (infinite.updateAvailable) {
+                            Button(
+                                onClick = { onRunInfiniteAction("update") },
+                                enabled = !isBusy,
+                                shapes = ButtonDefaults.shapes()
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isBusy) "Updating…" else "Update")
+                            }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = statusColors.success.copy(alpha = 0.16f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = statusColors.success,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Latest",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusColors.success
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = { if (!isBusy) onRunInfiniteAction("uninstall") },
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Uninstall",
+                                    tint = scheme.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Uninstall",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showProgressCard && activeJob != null) {
+            val isErr = activeJob.status == "error"
+            ExpressiveSegment(index = 1, count = segCount) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isErr) scheme.errorContainer.copy(alpha = 0.45f) else scheme.surfaceContainerHigh)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isErr) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = scheme.error, modifier = Modifier.size(16.dp))
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = scheme.primary)
+                        }
+                        Text(
+                            text = "${activeJob.action.replaceFirstChar { it.uppercase() }} OpenCode Infinite · ${activeJob.phase}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isErr) scheme.error else scheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!isErr) {
+                            Text(
+                                text = "${(activeJob.progress * 100).toInt()}%",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = scheme.primary
+                            )
+                        }
+                    }
+                    if (!isErr) {
+                        if (activeJob.progress <= 0.1f) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { activeJob.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    val tailLines = activeJob.log.lines().filter { it.isNotBlank() }.takeLast(4).joinToString("\n")
+                    if (tailLines.isNotBlank()) {
+                        Text(
+                            text = tailLines,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    ExpressiveSectionLabel("Fallback Chain (Optional)")
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = fallbackDraft,
+                onValueChange = { fallbackDraft = it },
+                label = { Text("provider_id/model_id (one per line)") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = { onSaveFallbackModels(fallbackDraft) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape
+            ) { Text("Save fallback chain") }
+        }
+    }
+}
+
+// ─── Sub-Page 1: Custom Provider List (Plain Segmented List: Test left, Edit & Delete right) ─
+
+@Composable
+internal fun CustomProvidersListPage(
+    providers: List<CustomProvider>,
+    onAddProvider: () -> Unit,
+    onEditProvider: (CustomProvider) -> Unit,
+    onDeleteProvider: (String) -> Unit,
+    onTestProvider: suspend (String) -> ProviderTestResult,
+    onQuickPickModels: (CustomProvider, List<String>) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    val scope = rememberCoroutineScope()
+    var testingId by remember { mutableStateOf<String?>(null) }
+    var testResult by remember { mutableStateOf<Pair<String, ProviderTestResult>?>(null) }
+    var confirmDelete by remember { mutableStateOf<CustomProvider?>(null) }
+    var quickPick by remember { mutableStateOf<Pair<CustomProvider, List<String>>?>(null) }
+
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete Provider?") },
+            text = { Text(target.name) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteProvider(target.id)
+                    confirmDelete = null
+                }) { Text("Delete", color = scheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    quickPick?.let { (prov, discovered) ->
+        ModelSearchPickerDialog(
+            availableModels = discovered,
+            initiallySelected = (prov.models + prov.defaultModel).filter { it.isNotBlank() }.distinct(),
+            onDismiss = { quickPick = null },
+            onConfirm = { picked ->
+                onQuickPickModels(prov, picked)
+                quickPick = null
+            }
+        )
+    }
+
+    if (providers.isEmpty()) {
+        ExpressiveCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ExpressiveIconBadge(icon = Icons.Rounded.Key, tone = BadgeTone.PRIMARY, size = 48.dp)
+                Text("No custom providers yet", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                Text(
+                    text = "Add any OpenAI, Anthropic, Gemini, or compatible endpoint to use its models in chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(onClick = onAddProvider, shape = CircleShape) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Provider")
+                }
+            }
+        }
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        providers.forEachIndexed { idx, prov ->
+            val isTesting = testingId == prov.id
+            val provTest = testResult?.takeIf { it.first == prov.id }?.second
+            val modelCount = (prov.models + prov.defaultModel).filter { it.isNotBlank() }.distinct().size
+
+            ExpressiveSegment(index = idx, count = providers.size) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = prov.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${prov.apiMode.label} · $modelCount model(s) · ${prov.baseUrl}",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Bottom bar: Test on far left, Edit & Delete on far right (plain, no Active/Default)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SmallActionPill(
+                            icon = Icons.Rounded.Bolt,
+                            label = if (isTesting) "Testing…" else "Test",
+                            tint = scheme.primary,
+                            containerColor = scheme.surfaceContainerHigh,
+                            loading = isTesting,
+                            enabled = !isTesting
+                        ) {
+                            testingId = prov.id
+                            scope.launch {
+                                val res = onTestProvider(prov.id)
+                                testResult = prov.id to res
+                                testingId = null
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        SmallActionPill(
+                            icon = Icons.Rounded.Edit,
+                            label = "Edit",
+                            tint = scheme.onSurface,
+                            containerColor = scheme.surfaceContainerHigh
+                        ) { onEditProvider(prov) }
+
+                        SmallActionPill(
+                            icon = Icons.Rounded.Delete,
+                            label = "Delete",
+                            tint = scheme.error,
+                            containerColor = scheme.surfaceContainerHigh
+                        ) { confirmDelete = prov }
+                    }
+
+                    if (provTest != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(scheme.surfaceContainerHigh)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (provTest.ok) {
+                                    "OK (${provTest.latencyMs}ms · ${provTest.discoveredModels.size} models)"
+                                } else {
+                                    provTest.message.ifBlank { "Error HTTP ${provTest.statusCode}" }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (provTest.ok) statusColors.success else scheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (provTest.ok && provTest.discoveredModels.isNotEmpty()) {
+                                Text(
+                                    text = "Pick Models",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { quickPick = prov to provTest.discoveredModels }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── Custom Provider Editor (Matches legacy ProviderEditorPage WITHOUT Presets) ─
+
+private val managedHeaderNames = setOf(
+    "authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "host", "content-type",
+    "content-length", "connection", "transfer-encoding", "upgrade", "trailer", "anthropic-version"
+)
+private val headerTokenRegex = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}")
+
+private fun validateHeaders(rows: List<ProviderCustomHeader>): String? {
+    val names = mutableSetOf<String>()
+    for (row in rows) {
+        val name = row.name.trim().lowercase()
+        if (!headerTokenRegex.matches(row.name.trim())) return "Invalid header name"
+        if (name in managedHeaderNames) return "App-managed header"
+        if (!names.add(name)) return "Duplicate header name"
+        if (row.value.length > 8192 || row.value.any { it !in ' '..'~' && it != '\t' }) {
+            return "Header value must be one ASCII line"
+        }
+    }
+    return null
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CustomProviderEditorPage(
+    provider: CustomProvider?,
+    onBack: () -> Unit,
+    onDiscover: suspend (String?, ProviderApiMode, String, String, List<ProviderCustomHeader>) -> ProviderTestResult,
+    onSave: (
+        id: String?,
+        name: String,
+        mode: ProviderApiMode,
+        baseUrl: String,
+        apiKey: String,
+        extraKeys: String,
+        headers: List<ProviderCustomHeader>,
+        models: List<String>,
+        defaultModel: String
+    ) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+
+    var name by remember(provider?.id) { mutableStateOf(provider?.name.orEmpty()) }
+    var mode by remember(provider?.id) { mutableStateOf(provider?.apiMode ?: ProviderApiMode.OPENAI_COMPATIBLE) }
+    var url by remember(provider?.id) { mutableStateOf(provider?.baseUrl.orEmpty()) }
+    var key by remember(provider?.id) { mutableStateOf("") }
+    var extraKeys by remember(provider?.id) { mutableStateOf("") }
+    var reveal by remember { mutableStateOf(false) }
+    var headers by remember(provider?.id) { mutableStateOf(provider?.headers.orEmpty()) }
+    var advanced by remember(provider?.id) { mutableStateOf(provider?.headers?.isNotEmpty() == true) }
+    var models by remember(provider?.id) {
+        mutableStateOf((provider?.models.orEmpty() + provider?.defaultModel.orEmpty()).filter { it.isNotBlank() }.distinct())
+    }
+    var defaultModel by remember(provider?.id) {
+        mutableStateOf(provider?.defaultModel.orEmpty().ifBlank { models.firstOrNull().orEmpty() })
+    }
+    var modelInput by remember { mutableStateOf("") }
+    var picker by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<ProviderTestResult?>(null) }
+    var fetching by remember { mutableStateOf(false) }
+
+    val invalidHeader = validateHeaders(headers)
+    val changedEndpoint = provider != null && provider.baseUrl.trimEnd('/') != url.trim().trimEnd('/')
+    val needsKey = changedEndpoint && provider.hasApiKey && key.isBlank()
+    val validUrl = remember(url) {
+        val value = url.trim()
+        val parsed = value.toHttpUrlOrNull()
+        parsed != null && (value.startsWith("https://") || value.startsWith("http://")) &&
+            !value.substringAfter("://").startsWith('/') && '@' !in value.substringAfter("://").substringBefore('/') &&
+            value.none { it.isWhitespace() || it.isISOControl() || it == '\\' } && parsed.username.isEmpty() &&
+            parsed.password.isEmpty() && parsed.query == null && parsed.fragment == null
+    }
+    val family = if (mode == ProviderApiMode.OPENAI_RESPONSES) ProviderApiMode.OPENAI_COMPATIBLE else mode
+    val catalog = remember(status, models) { (status?.discoveredModels.orEmpty() + models).distinct() }
+
+    fun chooseModels(next: List<String>) {
+        models = next
+        if (defaultModel !in next) defaultModel = next.firstOrNull().orEmpty()
+    }
+
+    fun addManualModel() {
+        val v = modelInput.trim()
+        if (v.isNotEmpty()) {
+            chooseModels((models + v).distinct())
+            modelInput = ""
+        }
+    }
+
+    if (picker) {
+        ModelSearchPickerDialog(
+            availableModels = catalog,
+            initiallySelected = models,
+            onDismiss = { picker = false },
+            onConfirm = { picked ->
+                chooseModels(picked)
+                picker = false
+            }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        // 1) Profile Name
+        ExpressiveSegment(0, 5) {
+            Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorFieldTitle("Profile Name")
+                EditorTextField(value = name, placeholder = "My Provider", onValueChange = { name = it })
+            }
+        }
+
+        // 2) API Protocol
+        ExpressiveSegment(1, 5) {
+            Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorFieldTitle("API Protocol")
+                ProtocolSegmentBar(
+                    options = listOf(
+                        ProviderApiMode.OPENAI_COMPATIBLE to "OpenAI",
+                        ProviderApiMode.ANTHROPIC_COMPATIBLE to "Anthropic",
+                        ProviderApiMode.GEMINI_COMPATIBLE to "Gemini"
+                    ),
+                    selected = family,
+                    onSelect = { next ->
+                        if (next != family) {
+                            status = null
+                            mode = next
+                        }
+                    }
+                )
+                if (family == ProviderApiMode.OPENAI_COMPATIBLE) {
+                    ProtocolSegmentBar(
+                        options = listOf(
+                            ProviderApiMode.OPENAI_COMPATIBLE to "Chat Completions",
+                            ProviderApiMode.OPENAI_RESPONSES to "Responses"
+                        ),
+                        selected = mode,
+                        onSelect = { next ->
+                            status = null
+                            mode = next
+                        }
+                    )
+                }
+            }
+        }
+
+        // 3) Base URL
+        ExpressiveSegment(2, 5) {
+            Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorFieldTitle("Base URL")
+                EditorTextField(
+                    value = url,
+                    placeholder = "https://api.example.com/v1",
+                    mono = true,
+                    onValueChange = { next ->
+                        status = null
+                        if (url.trim().trimEnd('/') != next.trim().trimEnd('/')) {
+                            key = ""
+                            reveal = false
+                        }
+                        url = next
+                    }
+                )
+                if (url.isNotBlank() && !validUrl) {
+                    Text(
+                        text = "Use an HTTP(S) URL without credentials, query or fragment.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusColors.warning
+                    )
+                }
+            }
+        }
+
+        // 4) API Key
+        ExpressiveSegment(3, 5) {
+            Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorFieldTitle("API Key") {
+                    IconButton(onClick = { reveal = !reveal }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (reveal) "Hide key" else "Show key",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val pasted = clipboard.getClipEntry()?.clipData?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                if (pasted.isNotBlank()) {
+                                    status = null
+                                    key = pasted
+                                    reveal = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = scheme.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+                val hint = if (provider?.hasApiKey == true && !changedEndpoint) {
+                    "Leave blank to keep saved key (${provider.apiKeyPreview})"
+                } else {
+                    "sk-… / AIza…"
+                }
+                EditorTextField(
+                    value = key,
+                    placeholder = hint,
+                    mono = true,
+                    password = true,
+                    reveal = reveal,
+                    onValueChange = { status = null; key = it }
+                )
+                if (needsKey) {
+                    Text("Enter a key for the new URL.", style = MaterialTheme.typography.bodySmall, color = statusColors.warning)
+                }
+                EditorTextField(
+                    value = extraKeys,
+                    placeholder = "Extra rotation keys (optional, one per line)",
+                    mono = true,
+                    singleLine = false,
+                    onValueChange = { extraKeys = it }
+                )
+            }
+        }
+
+        // 5) Model ID + Fetch Models
+        ExpressiveSegment(4, 5) {
+            Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorFieldTitle("Model ID") {
+                    SmallActionPill(
+                        icon = Icons.Rounded.CloudDownload,
+                        label = if (fetching) "Fetching…" else "Fetch Models",
+                        tint = scheme.onPrimaryContainer,
+                        containerColor = scheme.primaryContainer,
+                        enabled = !fetching && validUrl && !needsKey && invalidHeader == null,
+                        loading = fetching
+                    ) {
+                        status = null
+                        fetching = true
+                        scope.launch {
+                            val res = onDiscover(provider?.id, mode, url.trim(), key.trim(), headers)
+                            status = res
+                            if (res.ok && res.discoveredModels.isNotEmpty()) {
+                                picker = true
+                            }
+                            fetching = false
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        EditorTextField(
+                            value = modelInput,
+                            placeholder = defaultModel.ifBlank { "Enter a model ID" },
+                            mono = true,
+                            onValueChange = { modelInput = it }
+                        )
+                    }
+                    if (modelInput.isNotBlank()) {
+                        Surface(
+                            onClick = { addManualModel() },
+                            shape = CircleShape,
+                            color = scheme.primary,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add model", tint = scheme.onPrimary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+
+                status?.let { res ->
+                    Text(
+                        text = "${res.message} (${res.latencyMs} ms)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (res.ok) statusColors.success else scheme.error
+                    )
+                }
+
+                if (models.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        models.forEach { m ->
+                            val selected = m == defaultModel
+                            Surface(
+                                onClick = { defaultModel = m },
+                                shape = CircleShape,
+                                color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = m,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.5.sp,
+                                        color = if (selected) scheme.onPrimaryContainer else scheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove $m",
+                                        tint = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .clickable { chooseModels(models - m) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (catalog.isNotEmpty()) {
+                    EditorFieldTitle("Tap a model to set default") {
+                        SmallActionPill(
+                            icon = Icons.Rounded.Tune,
+                            label = "${models.size}/${catalog.size}",
+                            tint = scheme.onSurface,
+                            containerColor = scheme.surfaceContainerHigh
+                        ) { picker = true }
+                    }
+                }
+            }
+        }
+    }
+
+    // Custom Headers collapsible segment
+    ExpressiveSegment(0, 1) {
+        Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { advanced = !advanced },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Custom headers (${headers.size}/20)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (advanced) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            if (advanced) {
+                headers.forEachIndexed { idx, row ->
+                    fun updateRow(next: ProviderCustomHeader) {
+                        status = null
+                        headers = headers.toMutableList().apply { set(idx, next) }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = row.enabled, onCheckedChange = { updateRow(row.copy(enabled = it)) })
+                            Text(
+                                text = "Header ${idx + 1}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp)
+                            )
+                            SmallActionPill(
+                                icon = Icons.Rounded.Delete,
+                                label = "Remove",
+                                tint = scheme.error,
+                                containerColor = scheme.surfaceContainerHigh
+                            ) {
+                                status = null
+                                headers = headers.toMutableList().apply { removeAt(idx) }
+                            }
+                        }
+                        EditorTextField(value = row.name, placeholder = "X-Title", mono = true) { updateRow(row.copy(name = it)) }
+                        EditorTextField(value = row.value, placeholder = "SevensinsCode", mono = true) { updateRow(row.copy(value = it)) }
+                    }
+                }
+                if (headers.size < 20) {
+                    SmallActionPill(
+                        icon = Icons.Rounded.Add,
+                        label = "Add header",
+                        tint = scheme.primary,
+                        containerColor = scheme.surfaceContainerHigh
+                    ) {
+                        status = null
+                        headers = headers + ProviderCustomHeader("", "")
+                    }
+                }
+            }
+            if (invalidHeader != null) {
+                Text(invalidHeader, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Button(
+            onClick = {
+                addManualModel()
+                onSave(
+                    provider?.id,
+                    name.trim(),
+                    mode,
+                    url.trim(),
+                    key.trim(),
+                    extraKeys,
+                    headers,
+                    models,
+                    defaultModel
+                )
+            },
+            enabled = !fetching && validUrl && !needsKey && name.isNotBlank() && invalidHeader == null,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Save Provider")
+        }
+        TextButton(onClick = onBack) {
+            Text("Cancel")
+        }
+    }
+}
+
+// ─── Sub-Page 2: OpenCode Infinite Setup Page ────────────────────────────────
+
+private val INFINITE_PRIMARY_MODES = listOf("AUTO", "WARP", "TOR", "PROXY", "SOCKS", "NONE")
+private val INFINITE_EXTRA_MODES = listOf("LANTERN", "URNETWORK", "MULLVAD", "WINDSCRIBE")
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun OpenCodeInfiniteSetupPage(
+    state: InfiniteOverviewData,
+    job: EnvToolJobData?,
+    onRefresh: () -> Unit,
+    onRunAction: (String) -> Unit,
+    onStartSidecar: () -> Unit,
+    onStopSidecar: () -> Unit,
+    onSetMode: (String) -> Unit,
+    onNewIp: () -> Unit,
+    onCheckIp: () -> Unit,
+    onClearBurned: () -> Unit,
+    onCancelRotation: () -> Unit,
+    onAutoConnect: () -> Unit,
+    onRefreshModels: () -> Unit,
+    onSaveOptions: (InfiniteOptionsData) -> Unit,
+    onResetDefaults: () -> Unit,
+    onFetchProxyList: suspend (String) -> Result<String>,
+    onLoadDiagnostics: suspend () -> Result<String>
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    val scope = rememberCoroutineScope()
+
+    var showExtraModes by remember { mutableStateOf(false) }
+    var showRoutingOptions by remember { mutableStateOf(false) }
+
+    val liveOpts = state.status?.options ?: InfiniteOptionsData()
+    var optAuto by remember(liveOpts) { mutableStateOf(liveOpts.auto) }
+    var optRotateForever by remember(liveOpts) { mutableStateOf(liveOpts.rotateForever) }
+    var optAutoResumeGoal by remember(liveOpts) { mutableStateOf(liveOpts.autoResumeGoal) }
+    var optWarpStable by remember(liveOpts) { mutableStateOf(liveOpts.warpStable) }
+    var optFailClosed by remember(liveOpts) { mutableStateOf(liveOpts.failClosed) }
+    var optChainProxies by remember(liveOpts) { mutableStateOf(liveOpts.chainProxiesViaWarp) }
+    var optAttempts by remember(liveOpts) { mutableIntStateOf(liveOpts.attempts.coerceIn(5, 50)) }
+    var optCountry by remember(liveOpts) { mutableStateOf(liveOpts.country) }
+    var optCustomProxies by remember(liveOpts) { mutableStateOf(liveOpts.custom) }
+    var optRotateUrl by remember(liveOpts) { mutableStateOf(liveOpts.rotateUrl) }
+    var optSocks by remember(liveOpts) { mutableStateOf(liveOpts.socks) }
+    var proxyFetchUrl by remember { mutableStateOf("") }
+    var fetchingProxies by remember { mutableStateOf(false) }
+    var proxyFetchError by remember { mutableStateOf<String?>(null) }
+
+    var diagnosticsText by remember { mutableStateOf("") }
+    var loadingDiagnostics by remember { mutableStateOf(false) }
+
+    val activeJob = job ?: state.job
+    val isRotating = state.status?.rotating == true || state.status?.recovering == true
+    val isBusy = state.busy || activeJob?.status == "running"
+
+    LaunchedEffect(Unit) {
+        onRefresh()
+    }
+
+    LaunchedEffect(isRotating) {
+        while (isRotating) {
+            delay(3000L)
+            onRefresh()
+        }
+    }
+
+    if (isBusy || isRotating) {
+        ExpressiveCard(color = scheme.primaryContainer) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = scheme.onPrimaryContainer,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = when {
+                            activeJob?.status == "running" -> activeJob.phase.ifBlank { "Installing OpenCode Infinite…" }
+                            isRotating -> state.status?.message?.ifBlank { "Rotating exit IP…" } ?: "Rotating exit IP…"
+                            else -> "Working…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isRotating) {
+                        TextButton(onClick = onCancelRotation) {
+                            Text("Cancel", color = scheme.error)
+                        }
+                    }
+                }
+                val prog = activeJob?.takeIf { it.status == "running" }?.progress ?: 0f
+                if (prog > 0.05f) {
+                    LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+
+    if (!state.installed) {
+        ExpressiveCard {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ExpressiveIconBadge(icon = Icons.Rounded.AllInclusive, tone = BadgeTone.PRIMARY, size = 46.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("OpenCode Infinite", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = state.latestVersion?.let { "Latest v$it" } ?: "gitlab:jekooo/opencode-infinite",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.5.sp,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = "Automatic IP-rotation and free-tier limit recovery proxy for OpenCode free models. Supports built-in WARP, Tor, HTTP Proxy, and SOCKS5 natively inside your Linux container.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = { onRunAction("install") },
+                    enabled = !isBusy,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Install OpenCode Infinite")
+                }
+            }
+        }
+        return
+    }
+
+    val st = state.status
+
+    // Live Hero Status Card
+    ExpressiveCard(color = if (state.sidecarRunning) scheme.primaryContainer.copy(alpha = 0.72f) else scheme.surfaceContainer) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val fg = if (state.sidecarRunning) scheme.onPrimaryContainer else scheme.onSurface
+            val subFg = if (state.sidecarRunning) scheme.onPrimaryContainer.copy(alpha = 0.8f) else scheme.onSurfaceVariant
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ExpressiveIconBadge(
+                    icon = Icons.Rounded.AllInclusive,
+                    tone = if (state.sidecarRunning) BadgeTone.PRIMARY else BadgeTone.SECONDARY
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = st?.mode ?: "STANDBY",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = fg
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (state.sidecarRunning) statusColors.success.copy(alpha = 0.2f) else scheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = if (state.sidecarRunning) "LIVE" else "STOPPED",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (state.sidecarRunning) statusColors.success else scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = buildString {
+                            val ip = st?.ip?.ifBlank { null }
+                            append(if (ip != null) "Exit IP: $ip" else "Exit IP: not probed yet")
+                            if (st != null && st.burned > 0) append(" · ${st.burned} spent")
+                        },
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.5.sp,
+                        color = subFg
+                    )
+                }
+            }
+
+            if (st != null) {
+                Text(
+                    text = st.message.ifBlank {
+                        st.proxy?.let { "Gate ${st.gate} → $it" } ?: "Gate ${st.gate}"
+                    },
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    color = subFg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onNewIp,
+                    enabled = !isBusy,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("New IP")
+                }
+                FilledTonalButton(
+                    onClick = onCheckIp,
+                    enabled = !isBusy,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Check IP")
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = onClearBurned,
+                    enabled = !isBusy && state.sidecarRunning,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Forget (${st?.burned ?: 0})")
+                }
+                if (state.sidecarRunning) {
+                    FilledTonalButton(
+                        onClick = onStopSidecar,
+                        enabled = !isBusy,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, tint = scheme.error, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Stop", color = scheme.error)
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onStartSidecar,
+                        enabled = !isBusy,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Start")
+                    }
+                }
+            }
+        }
+    }
+
+    // Connection Mode Grid
+    ExpressiveSectionLabel("Connection Mode")
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val activeMode = st?.mode?.uppercase(Locale.US).orEmpty()
+            INFINITE_PRIMARY_MODES.chunked(3).forEach { row ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { m ->
+                        val sel = activeMode == m && state.sidecarRunning
+                        val label = if (m == "NONE") "DIRECT" else m
+                        Surface(
+                            onClick = { if (!isBusy) onSetMode(m) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (sel) scheme.primary else scheme.surfaceContainerHigh,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (sel) scheme.onPrimary else scheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { showExtraModes = !showExtraModes }) {
+                    Text(if (showExtraModes) "Hide extra routes" else "Extra routes (Lantern, VPN…)")
+                }
+                if (activeMode == "AUTO" && state.sidecarRunning) {
+                    TextButton(onClick = onAutoConnect, enabled = !isBusy) {
+                        Text("Auto-Reconnect")
+                    }
+                }
+            }
+
+            if (showExtraModes) {
+                INFINITE_EXTRA_MODES.chunked(2).forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { m ->
+                            val sel = activeMode == m && state.sidecarRunning
+                            Surface(
+                                onClick = { if (!isBusy) onSetMode(m) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) scheme.primary else scheme.surfaceContainerHigh,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = m,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (sel) scheme.onPrimary else scheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Free Models Catalog
+    ExpressiveCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Free Models Catalog", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                Text(
+                    text = "${state.models.size} model(s) ready in Chat Model Picker",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(onClick = onRefreshModels, enabled = !isBusy, shape = CircleShape) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Sync")
+            }
+        }
+    }
+
+    // Collapsible Rotation, Country & Proxy Lists
+    ExpressiveSegment(0, 1, onClick = { showRoutingOptions = !showRoutingOptions }) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Rotation, Country & Proxy Lists", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                Text(
+                    text = (if (optAuto) "Auto-rotate ON" else "Auto-rotate OFF") +
+                        " · $optAttempts attempts" +
+                        if (optCountry.isNotBlank()) " · $optCountry" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = if (showRoutingOptions) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant
+            )
+        }
+    }
+
+    if (showRoutingOptions) {
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+            ExpressiveSwitchRow(0, 6, "Auto-rotate on free limit", "Rotate exit IP and retry automatically on 429 limit", optAuto) { optAuto = it }
+            ExpressiveSwitchRow(1, 6, "Rotate until it works", "Keep rotating until a clean exit answers", optRotateForever) { optRotateForever = it }
+            ExpressiveSwitchRow(2, 6, "Goal auto-resume", "Automatically resume paused /goal runs", optAutoResumeGoal) { optAutoResumeGoal = it }
+            ExpressiveSwitchRow(3, 6, "Reinforced WARP", "Stable WARP profile for strict networks", optWarpStable) { optWarpStable = it }
+            ExpressiveSwitchRow(4, 6, "Fail closed", "Block direct fallback if all routes fail", optFailClosed) { optFailClosed = it }
+            ExpressiveSwitchRow(5, 6, "Chain proxies via WARP", "Route HTTP proxies through WARP tunnel", optChainProxies) { optChainProxies = it }
+        }
+
+        ExpressiveCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Rotation attempts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { optAttempts = (optAttempts - 5).coerceAtLeast(5) }) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Decrease")
+                    }
+                    Text("$optAttempts", fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = { optAttempts = (optAttempts + 5).coerceAtMost(50) }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Increase")
+                    }
+                }
+                OutlinedTextField(value = optCountry, onValueChange = { optCountry = it }, label = { Text("Country code (optional, e.g. US, SG)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = optSocks, onValueChange = { optSocks = it }, label = { Text("SOCKS5 proxy (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = optRotateUrl, onValueChange = { optRotateUrl = it }, label = { Text("Proxy rotate webhook URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = optCustomProxies, onValueChange = { optCustomProxies = it }, label = { Text("Custom HTTP proxies (one per line)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = proxyFetchUrl,
+                        onValueChange = { proxyFetchUrl = it },
+                        label = { Text("Fetch proxy list URL") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            if (proxyFetchUrl.isNotBlank() && !fetchingProxies) {
+                                fetchingProxies = true
+                                proxyFetchError = null
+                                scope.launch {
+                                    onFetchProxyList(proxyFetchUrl.trim())
+                                        .onSuccess { list ->
+                                            optCustomProxies = list
+                                            proxyFetchUrl = ""
+                                        }
+                                        .onFailure { proxyFetchError = it.message }
+                                    fetchingProxies = false
+                                }
+                            }
+                        },
+                        enabled = proxyFetchUrl.isNotBlank() && !fetchingProxies,
+                        shape = CircleShape
+                    ) { Text(if (fetchingProxies) "…" else "Fetch") }
+                }
+                if (!proxyFetchError.isNullOrBlank()) {
+                    Text(proxyFetchError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onSaveOptions(
+                                InfiniteOptionsData(
+                                    auto = optAuto,
+                                    rotateForever = optRotateForever,
+                                    autoResumeGoal = optAutoResumeGoal,
+                                    warpStable = optWarpStable,
+                                    failClosed = optFailClosed,
+                                    chainProxiesViaWarp = optChainProxies,
+                                    attempts = optAttempts,
+                                    country = optCountry.trim(),
+                                    custom = optCustomProxies.trim(),
+                                    rotateUrl = optRotateUrl.trim(),
+                                    socks = optSocks.trim()
+                                )
+                            )
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Save options") }
+                    OutlinedButton(onClick = onResetDefaults, shape = CircleShape) { Text("Defaults") }
+                }
+            }
+        }
+    }
+
+    // Diagnostics
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Sidecar Diagnostics", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                OutlinedButton(
+                    onClick = {
+                        loadingDiagnostics = true
+                        scope.launch {
+                            onLoadDiagnostics()
+                                .onSuccess { diagnosticsText = it }
+                                .onFailure { diagnosticsText = it.message ?: "Failed" }
+                            loadingDiagnostics = false
+                        }
+                    },
+                    enabled = !loadingDiagnostics,
+                    shape = CircleShape
+                ) { Text(if (loadingDiagnostics) "Loading…" else "Inspect") }
+            }
+            if (diagnosticsText.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = scheme.surfaceContainerLowest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = diagnosticsText,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.5.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── Shared Helpers ──────────────────────────────────────────────────────────
+
+@Composable
+private fun EditorFieldTitle(text: String, actions: @Composable () -> Unit = {}) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        actions()
+    }
+}
+
+@Composable
+private fun EditorTextField(
+    value: String,
+    placeholder: String,
+    mono: Boolean = false,
+    password: Boolean = false,
+    reveal: Boolean = false,
+    singleLine: Boolean = true,
+    onValueChange: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        singleLine = singleLine,
+        textStyle = if (mono) {
+            MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp)
+        } else {
+            MaterialTheme.typography.bodyMedium
+        },
+        visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = scheme.surfaceContainerHigh,
+            focusedContainerColor = scheme.surfaceContainerHigh,
+            unfocusedBorderColor = Color.Transparent
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun <T> ProtocolSegmentBar(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(scheme.surfaceContainerHigh)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        options.forEach { (value, label) ->
+            val isSel = value == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(if (isSel) scheme.primaryContainer else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelect(value) }
+                    .padding(vertical = 8.dp, horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSel) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallActionPill(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .heightIn(min = 34.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (loading) {
+            CircularProgressIndicator(strokeWidth = 1.8.dp, color = tint, modifier = Modifier.size(13.dp))
+        } else {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ModelSearchPickerDialog(
+    availableModels: List<String>,
+    initiallySelected: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(initiallySelected.toSet()) }
+    val filtered = remember(availableModels, query) {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) availableModels
+        else availableModels.filter { it.lowercase(Locale.US).contains(q) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select Models (${selected.size})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search models…") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(filtered, key = { it }) { model ->
+                        val checked = model in selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selected = if (checked) selected - model else selected + model
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selected = if (isChecked) selected + model else selected - model
+                                }
+                            )
+                            Text(
+                                text = model,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(availableModels.filter { it in selected } + selected.filter { it !in availableModels }) }) {
+                Text("Confirm")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

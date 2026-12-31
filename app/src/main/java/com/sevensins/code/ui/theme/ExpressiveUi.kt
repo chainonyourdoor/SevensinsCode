@@ -1,12 +1,10 @@
 package com.sevensins.code.ui.theme
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,19 +39,35 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-// MD3 Expressive List tokens: 20dp outer (large-increased), 4dp inner (extra-small), 2dp gap
+// Clean M3 segmented list tokens: 20dp outer, 4dp inner, 3dp uniform gap
 val SettingsOuterCorner = 20.dp
 val SettingsInnerCorner = 4.dp
-val SettingsSegmentGap = 2.dp
+val SettingsSegmentGap = 3.dp
 
 enum class BadgeTone { PRIMARY, SECONDARY, TERTIARY }
 
+/** Cards and segments stay clean & borderless everywhere. */
 @Composable
-fun expressivePanelBorder(): BorderStroke? {
+fun expressivePanelBorder(): BorderStroke? = null
+
+/** Subtle border reserved exclusively for the floating Chat Input Composer. */
+@Composable
+fun composerPanelBorder(): BorderStroke? {
     val scheme = MaterialTheme.colorScheme
     return if (scheme.surfaceContainer.luminance() < 0.01f) {
-        BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f))
+        BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
     } else null
+}
+
+fun segmentedShape(index: Int, count: Int): RoundedCornerShape {
+    val top = if (index == 0) SettingsOuterCorner else SettingsInnerCorner
+    val bottom = if (index == count - 1) SettingsOuterCorner else SettingsInnerCorner
+    return RoundedCornerShape(
+        topStart = top,
+        topEnd = top,
+        bottomStart = bottom,
+        bottomEnd = bottom
+    )
 }
 
 @Composable
@@ -103,29 +117,12 @@ fun ExpressiveSegment(
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val round = pressed || selected
-    val top by animateDpAsState(
-        targetValue = if (round || index == 0) SettingsOuterCorner else SettingsInnerCorner,
-        animationSpec = motion.fastSpatialSpec(),
-        label = "segTop"
-    )
-    val bottom by animateDpAsState(
-        targetValue = if (round || index == count - 1) SettingsOuterCorner else SettingsInnerCorner,
-        animationSpec = motion.fastSpatialSpec(),
-        label = "segBottom"
-    )
     val fill by animateColorAsState(
         targetValue = if (selected) scheme.secondaryContainer else scheme.surfaceContainer,
         animationSpec = motion.defaultEffectsSpec(),
         label = "segFill"
     )
-    val shape = RoundedCornerShape(
-        topStart = top.coerceAtLeast(0.dp),
-        topEnd = top.coerceAtLeast(0.dp),
-        bottomStart = bottom.coerceAtLeast(0.dp),
-        bottomEnd = bottom.coerceAtLeast(0.dp)
-    )
+    val shape = segmentedShape(index, count)
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -138,8 +135,7 @@ fun ExpressiveSegment(
                 ) else Modifier
             ),
         shape = shape,
-        color = fill,
-        border = expressivePanelBorder()
+        color = fill
     ) {
         content()
     }
@@ -250,7 +246,6 @@ fun ExpressiveCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(SettingsOuterCorner),
         color = color,
-        border = expressivePanelBorder(),
         content = content
     )
 }

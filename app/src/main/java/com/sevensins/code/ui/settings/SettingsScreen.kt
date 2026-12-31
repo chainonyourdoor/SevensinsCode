@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
@@ -97,7 +98,10 @@ import com.sevensins.code.data.EnvDoctorData
 import com.sevensins.code.data.EnvToolCheck
 import com.sevensins.code.data.EnvToolJobData
 import com.sevensins.code.data.HookItemData
+import com.sevensins.code.data.InfiniteOptionsData
+import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.ProviderApiMode
+import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
 import com.sevensins.code.data.RepoMapData
 import com.sevensins.code.data.RequestLogItemData
@@ -125,7 +129,7 @@ enum class SettingsPage(
     val icon: ImageVector,
     val keywords: String
 ) {
-    MODELS("Models & Providers", "API keys, OpenAI/Anthropic/Gemini, fallback chain", "AI Models", Icons.Rounded.AutoAwesome, "models providers api key openai anthropic gemini fallback discover test"),
+    MODELS("Models & Providers", "Custom providers & OpenCode Infinite plugin", "AI Models", Icons.Rounded.AutoAwesome, "models providers api key openai anthropic gemini infinite warp tor fallback discover test"),
     CODING("Coding & Agent", "Auto-approve, skills & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent skills hooks approval behavior auto approve"),
     CONFIG_EDITOR("Config & AGENTS.md", "Edit sevensinscode.json, AGENTS.md & mcp.json", "Your Assistant", Icons.Rounded.Description, "config json sevensinscode agents md mcp editor instructions"),
     CODE_INTEL("Code Intelligence", "Live repository symbol map for current workspace", "Your Assistant", Icons.Rounded.AccountTree, "codegraph repo map symbols index intelligence"),
@@ -143,13 +147,14 @@ enum class SettingsPage(
     DEBUG("Device Bridge & Debug", "Reverse-RPC status, usage stats & LLM request log", "Linux Engine & Device", Icons.Rounded.BugReport, "debug request log device bridge rpc tokens latency stats")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(
     initialPage: SettingsPage? = null,
     providers: List<CustomProvider>,
     fallbackModels: List<String>,
-    providerTestResult: ProviderTestResult?,
+    infiniteOverview: InfiniteOverviewData,
+    checkingInfiniteUpdates: Boolean,
     ecosystem: EcosystemOverviewData,
     repoMap: RepoMapData,
     hooks: List<HookItemData>,
@@ -185,12 +190,26 @@ fun SettingsScreen(
     onTestTts: (String) -> Unit,
     onExportBackupJson: () -> String,
     onImportBackupJson: (String) -> Unit,
-    onUpsertProvider: (id: String?, name: String, mode: ProviderApiMode, baseUrl: String, apiKey: String, extraKeys: String, modelsCsv: String, defaultModel: String, setActive: Boolean) -> Unit,
-    onActivateProvider: (String) -> Unit,
+    onUpsertProvider: (id: String?, name: String, mode: ProviderApiMode, baseUrl: String, apiKey: String, extraKeys: String, headers: List<ProviderCustomHeader>, models: List<String>, defaultModel: String) -> Unit,
     onDeleteProvider: (String) -> Unit,
-    onTestProvider: (String) -> Unit,
-    onDiscoverModels: (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, onDiscovered: (List<String>) -> Unit) -> Unit,
+    onTestProvider: suspend (String) -> ProviderTestResult,
+    onDiscoverModels: suspend (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, headers: List<ProviderCustomHeader>) -> ProviderTestResult,
     onSaveFallbackModels: (String) -> Unit,
+    onRefreshInfinite: (Boolean) -> Unit,
+    onRunInfiniteAction: (String) -> Unit,
+    onStartInfiniteSidecar: () -> Unit,
+    onStopInfiniteSidecar: () -> Unit,
+    onSetInfiniteMode: (String) -> Unit,
+    onInfiniteNewIp: () -> Unit,
+    onInfiniteCheckIp: () -> Unit,
+    onInfiniteClearBurned: () -> Unit,
+    onInfiniteCancelRotation: () -> Unit,
+    onInfiniteAutoConnect: () -> Unit,
+    onRefreshInfiniteModels: () -> Unit,
+    onSaveInfiniteOptions: (InfiniteOptionsData) -> Unit,
+    onResetInfiniteDefaults: () -> Unit,
+    onFetchInfiniteProxyList: suspend (String) -> Result<String>,
+    onLoadInfiniteDiagnostics: suspend () -> Result<String>,
     onUpsertMcp: (name: String, transport: String, command: String, argsText: String, url: String) -> Unit,
     onDeleteMcp: (String) -> Unit,
     onReloadMcp: () -> Unit,
@@ -220,11 +239,37 @@ fun SettingsScreen(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
+    var modelsSubRoute by remember(initialPage) { mutableStateOf(ModelsSubRoute.HUB) }
+    var editingProvider by remember { mutableStateOf<CustomProvider?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var importDraft by remember { mutableStateOf("") }
 
+    fun navigateBackOneStep() {
+        if (currentPage == SettingsPage.MODELS && modelsSubRoute != ModelsSubRoute.HUB) {
+            modelsSubRoute = when (modelsSubRoute) {
+                ModelsSubRoute.PROVIDER_EDITOR -> ModelsSubRoute.CUSTOM_PROVIDERS
+                else -> ModelsSubRoute.HUB
+            }
+        } else if (currentPage != null) {
+            currentPage = null
+            modelsSubRoute = ModelsSubRoute.HUB
+        } else {
+            onBack()
+        }
+    }
+
     BackHandler(enabled = currentPage != null) {
-        currentPage = null
+        navigateBackOneStep()
+    }
+
+    val topTitle = when {
+        currentPage == SettingsPage.MODELS -> when (modelsSubRoute) {
+            ModelsSubRoute.HUB -> "Models & Providers"
+            ModelsSubRoute.CUSTOM_PROVIDERS -> "Custom Provider"
+            ModelsSubRoute.PROVIDER_EDITOR -> if (editingProvider == null) "Add Provider" else "Edit Provider"
+            ModelsSubRoute.OPENCODE_INFINITE -> "OpenCode Infinite"
+        }
+        else -> currentPage?.title ?: "Settings"
     }
 
     Column(
@@ -242,12 +287,34 @@ fun SettingsScreen(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { if (currentPage != null) currentPage = null else onBack() }) {
+            IconButton(onClick = ::navigateBackOneStep) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
-            Text(currentPage?.title ?: "Settings", style = MaterialTheme.typography.titleLarge, color = scheme.onSurface, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = scheme.onSurfaceVariant)
+            Text(topTitle, style = MaterialTheme.typography.titleLarge, color = scheme.onSurface, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.CUSTOM_PROVIDERS) {
+                Button(
+                    onClick = {
+                        editingProvider = null
+                        modelsSubRoute = ModelsSubRoute.PROVIDER_EDITOR
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add")
+                }
+            } else {
+                IconButton(onClick = {
+                    if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.OPENCODE_INFINITE) {
+                        onRefreshInfinite(true)
+                    } else {
+                        onRefresh()
+                    }
+                }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = scheme.onSurfaceVariant)
+                }
             }
         }
 
@@ -296,7 +363,10 @@ fun SettingsScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
                                 pages.forEachIndexed { idx, page ->
                                     val badge = when (page) {
-                                        SettingsPage.MODELS -> if (providers.isNotEmpty()) "${providers.size}" else "Setup"
+                                        SettingsPage.MODELS -> {
+                                            val total = providers.size + if (infiniteOverview.installed) 1 else 0
+                                            if (total > 0) "$total" else "Setup"
+                                        }
                                         SettingsPage.MCP -> if (ecosystem.mcpServers.isNotEmpty()) "${ecosystem.mcpServers.size}" else null
                                         SettingsPage.MEMORY -> if (memories.isNotEmpty()) "${memories.size}" else null
                                         SettingsPage.AUTOMATIONS -> if (automations.isNotEmpty()) "${automations.size}" else null
@@ -333,17 +403,78 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when (currentPage) {
-                SettingsPage.MODELS -> ModelsSettingsPage(
-                    providers = providers,
-                    fallbackModels = fallbackModels,
-                    providerTestResult = providerTestResult,
-                    onUpsertProvider = onUpsertProvider,
-                    onActivateProvider = onActivateProvider,
-                    onDeleteProvider = onDeleteProvider,
-                    onTestProvider = onTestProvider,
-                    onDiscoverModels = onDiscoverModels,
-                    onSaveFallbackModels = onSaveFallbackModels
-                )
+                SettingsPage.MODELS -> when (modelsSubRoute) {
+                    ModelsSubRoute.HUB -> ModelsProvidersHubPage(
+                        providers = providers,
+                        fallbackModels = fallbackModels,
+                        infinite = infiniteOverview,
+                        infiniteJob = envToolJobs["opencode-infinite"],
+                        checkingInfiniteUpdates = checkingInfiniteUpdates,
+                        onOpenCustomProviders = { modelsSubRoute = ModelsSubRoute.CUSTOM_PROVIDERS },
+                        onOpenInfiniteSetup = { modelsSubRoute = ModelsSubRoute.OPENCODE_INFINITE },
+                        onCheckInfiniteUpdates = { onRefreshInfinite(true) },
+                        onRunInfiniteAction = onRunInfiniteAction,
+                        onSaveFallbackModels = onSaveFallbackModels
+                    )
+
+                    ModelsSubRoute.CUSTOM_PROVIDERS -> CustomProvidersListPage(
+                        providers = providers,
+                        onAddProvider = {
+                            editingProvider = null
+                            modelsSubRoute = ModelsSubRoute.PROVIDER_EDITOR
+                        },
+                        onEditProvider = { prov ->
+                            editingProvider = prov
+                            modelsSubRoute = ModelsSubRoute.PROVIDER_EDITOR
+                        },
+                        onDeleteProvider = onDeleteProvider,
+                        onTestProvider = onTestProvider,
+                        onQuickPickModels = { prov, picked ->
+                            val defModel = prov.defaultModel.takeIf { it in picked } ?: picked.firstOrNull().orEmpty()
+                            onUpsertProvider(
+                                prov.id,
+                                prov.name,
+                                prov.apiMode,
+                                prov.baseUrl,
+                                "",
+                                "",
+                                prov.headers,
+                                picked,
+                                defModel
+                            )
+                        }
+                    )
+
+                    ModelsSubRoute.PROVIDER_EDITOR -> CustomProviderEditorPage(
+                        provider = editingProvider,
+                        onBack = { modelsSubRoute = ModelsSubRoute.CUSTOM_PROVIDERS },
+                        onDiscover = onDiscoverModels,
+                        onSave = { id, name, mode, baseUrl, apiKey, extraKeys, headers, models, defaultModel ->
+                            onUpsertProvider(id, name, mode, baseUrl, apiKey, extraKeys, headers, models, defaultModel)
+                            modelsSubRoute = ModelsSubRoute.CUSTOM_PROVIDERS
+                        }
+                    )
+
+                    ModelsSubRoute.OPENCODE_INFINITE -> OpenCodeInfiniteSetupPage(
+                        state = infiniteOverview,
+                        job = envToolJobs["opencode-infinite"],
+                        onRefresh = { onRefreshInfinite(false) },
+                        onRunAction = onRunInfiniteAction,
+                        onStartSidecar = onStartInfiniteSidecar,
+                        onStopSidecar = onStopInfiniteSidecar,
+                        onSetMode = onSetInfiniteMode,
+                        onNewIp = onInfiniteNewIp,
+                        onCheckIp = onInfiniteCheckIp,
+                        onClearBurned = onInfiniteClearBurned,
+                        onCancelRotation = onInfiniteCancelRotation,
+                        onAutoConnect = onInfiniteAutoConnect,
+                        onRefreshModels = onRefreshInfiniteModels,
+                        onSaveOptions = onSaveInfiniteOptions,
+                        onResetDefaults = onResetInfiniteDefaults,
+                        onFetchProxyList = onFetchInfiniteProxyList,
+                        onLoadDiagnostics = onLoadInfiniteDiagnostics
+                    )
+                }
 
                 SettingsPage.CODING -> {
                     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
@@ -926,114 +1057,6 @@ private fun ConfigEditorSettingsPage(
                     shape = CircleShape
                 ) { Text("Save") }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ModelsSettingsPage(
-    providers: List<CustomProvider>,
-    fallbackModels: List<String>,
-    providerTestResult: ProviderTestResult?,
-    onUpsertProvider: (id: String?, name: String, mode: ProviderApiMode, baseUrl: String, apiKey: String, extraKeys: String, modelsCsv: String, defaultModel: String, setActive: Boolean) -> Unit,
-    onActivateProvider: (String) -> Unit,
-    onDeleteProvider: (String) -> Unit,
-    onTestProvider: (String) -> Unit,
-    onDiscoverModels: (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, onDiscovered: (List<String>) -> Unit) -> Unit,
-    onSaveFallbackModels: (String) -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    val statusColors = LocalStatusColors.current
-    var editingId by remember { mutableStateOf<String?>(null) }
-    var pName by remember { mutableStateOf("") }
-    var pMode by remember { mutableStateOf(ProviderApiMode.OPENAI_COMPATIBLE) }
-    var pUrl by remember { mutableStateOf("") }
-    var pKey by remember { mutableStateOf("") }
-    var pExtraKeys by remember { mutableStateOf("") }
-    var pModels by remember { mutableStateOf("") }
-    var pDefault by remember { mutableStateOf("") }
-    var fallbackDraft by remember(fallbackModels) { mutableStateOf(fallbackModels.joinToString("\n")) }
-
-    providers.forEach { prov ->
-        ExpressiveCard(color = if (prov.active) scheme.secondaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainer) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(prov.name + if (prov.active) " · Active" else "", style = MaterialTheme.typography.titleMedium)
-                        Text("${prov.apiMode.label} · ${prov.baseUrl}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
-                        Text("Default: ${prov.defaultModel.ifBlank { "none" }} · ${prov.models.size} models", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { onDeleteProvider(prov.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!prov.active) OutlinedButton(onClick = { onActivateProvider(prov.id) }, shape = CircleShape) { Text("Activate") }
-                    OutlinedButton(onClick = { onTestProvider(prov.id) }, shape = CircleShape) { Text("Test") }
-                    OutlinedButton(onClick = {
-                        editingId = prov.id; pName = prov.name; pMode = prov.apiMode; pUrl = prov.baseUrl
-                        pKey = ""; pExtraKeys = ""; pModels = prov.models.joinToString("\n"); pDefault = prov.defaultModel
-                    }, shape = CircleShape) { Text("Edit") }
-                }
-            }
-        }
-    }
-
-    if (providerTestResult != null) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = if (providerTestResult.ok) statusColors.success.copy(alpha = 0.16f) else scheme.errorContainer
-        ) {
-            Text(
-                text = (if (providerTestResult.ok) "Connected" else "Failed") + " (${providerTestResult.latencyMs}ms): ${providerTestResult.message}",
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 12.sp,
-                color = if (providerTestResult.ok) statusColors.success else scheme.onErrorContainer,
-                modifier = Modifier.padding(14.dp)
-            )
-        }
-    }
-
-    ExpressiveCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(if (editingId == null) "Add provider" else "Edit provider ($editingId)", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = pName, onValueChange = { pName = it }, label = { Text("Provider name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ProviderApiMode.entries.forEach { m -> FilterChip(selected = pMode == m, onClick = { pMode = m }, label = { Text(m.label) }) }
-            }
-            OutlinedTextField(value = pUrl, onValueChange = { pUrl = it }, label = { Text("Base URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = pKey, onValueChange = { pKey = it }, label = { Text("API key (leave blank to keep existing)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = pExtraKeys, onValueChange = { pExtraKeys = it }, label = { Text("Extra rotation keys (optional)") }, modifier = Modifier.fillMaxWidth())
-            OutlinedButton(
-                onClick = {
-                    onDiscoverModels(editingId, pMode, pUrl, pKey) { found ->
-                        pModels = found.joinToString("\n")
-                        if (pDefault.isBlank() && found.isNotEmpty()) pDefault = found.first()
-                    }
-                },
-                enabled = pUrl.isNotBlank(),
-                shape = CircleShape
-            ) { Text("Discover models") }
-            OutlinedTextField(value = pModels, onValueChange = { pModels = it }, label = { Text("Models (one per line or comma)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = pDefault, onValueChange = { pDefault = it }, label = { Text("Default model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(
-                onClick = {
-                    if (pName.isNotBlank() && pUrl.isNotBlank()) {
-                        onUpsertProvider(editingId, pName.trim(), pMode, pUrl.trim(), pKey.trim(), pExtraKeys, pModels, pDefault.trim(), providers.isEmpty())
-                        editingId = null; pName = ""; pUrl = ""; pKey = ""; pExtraKeys = ""; pModels = ""; pDefault = ""
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = CircleShape
-            ) { Text("Save provider") }
-        }
-    }
-
-    ExpressiveCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Fallback model chain", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = fallbackDraft, onValueChange = { fallbackDraft = it }, label = { Text("provider_id::model_id (one per line)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = { onSaveFallbackModels(fallbackDraft) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Save fallback chain") }
         }
     }
 }

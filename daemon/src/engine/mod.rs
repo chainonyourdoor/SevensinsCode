@@ -27,12 +27,15 @@ use crate::engine::goal::{
     GoalStartSpec, GoalSummary,
 };
 use crate::engine::llm::router::{resolve_target, stream_with_resilience};
-use crate::engine::llm::{estimate_context_window, LlmContentPart, LlmMessage, LlmRequest, ThinkingLevel};
+use crate::engine::llm::{
+    estimate_context_window, thinking_options_for_model, LlmContentPart, LlmMessage, LlmRequest,
+    ThinkingLevel,
+};
 use crate::engine::runner::{build_system_prompt, run_agent_turn, RunParams, SessionRun};
 use crate::engine::tools::codegraph::build_repo_map;
 use crate::engine::tools::device_rpc::DeviceBridge;
 use crate::engine::tools::mcp::McpHub;
-use crate::providers::{load_providers, provider_prefix, ProvidersStore};
+use crate::providers::{load_effective_providers, provider_prefix, ProvidersStore};
 use crate::types::{
     AttachmentRef, ChatMessage, HubStateSnapshot, PendingPermission, SessionSummary,
 };
@@ -109,7 +112,7 @@ impl NativeEngine {
 
     pub async fn build_snapshot(&self) -> HubStateSnapshot {
         let prefs = load_daemon_prefs(&self.paths);
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         let sessions_recs = self.db.list_sessions(200).unwrap_or_default();
         let sessions: Vec<SessionSummary> = sessions_recs.iter().map(|s| s.to_summary()).collect();
 
@@ -283,7 +286,7 @@ impl NativeEngine {
         prefs.last_cwd = Some(cwd.clone());
         let _ = save_daemon_prefs(&self.paths, &prefs);
 
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         let saved = &prefs.last_config;
         let model_ref = saved
             .get("model")
@@ -417,6 +420,17 @@ impl NativeEngine {
             "model" => {
                 rec.model_ref = value.to_string();
                 rec.context_size = estimate_context_window(value);
+                let store = load_effective_providers(&self.paths);
+                let api_mode = resolve_target(&store, value).map(|t| t.provider.api_mode);
+                let allowed = thinking_options_for_model(value, api_mode);
+                if !allowed.iter().any(|(v, _, _)| *v == rec.thought_level) {
+                    rec.thought_level = allowed
+                        .iter()
+                        .find(|(v, _, _)| *v == "medium")
+                        .or_else(|| allowed.last())
+                        .map(|(v, _, _)| (*v).to_string())
+                        .unwrap_or_else(|| "off".to_string());
+                }
             }
             "plan_model" => {
                 rec.plan_model_ref = if value == "same" {
@@ -692,7 +706,7 @@ impl NativeEngine {
             .ok_or_else(|| "Session not found".to_string())?;
 
         // Ensure model is still valid or resolve default from active providers
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         if resolve_target(&store, &session.model_ref).is_none() {
             let def = default_model_ref(&store);
             if def.is_empty() {
@@ -799,7 +813,7 @@ impl NativeEngine {
         let Some(mut session) = self.db.get_session(sid)? else {
             return Ok(None);
         };
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         if resolve_target(&store, &session.model_ref).is_none() {
             let def = default_model_ref(&store);
             if def.is_empty() {
@@ -854,7 +868,7 @@ impl NativeEngine {
             .db
             .get_session(sid)?
             .ok_or_else(|| "Session not found".to_string())?;
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         let target = resolve_target(&store, &session.model_ref)
             .ok_or_else(|| "No API provider configured for /btw".to_string())?;
 
@@ -898,7 +912,7 @@ impl NativeEngine {
         if trimmed.is_empty() {
             return Err("Prompt draft is empty".to_string());
         }
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         let active_model = {
             let sid = self.active_session_id.lock().await.clone();
             sid.and_then(|id| self.db.get_session(&id).ok().flatten())
@@ -1768,7 +1782,7 @@ impl NativeEngine {
     }
 
     async fn run_doctor(&self, session: &NativeSessionRecord) -> String {
-        let store = load_providers(&self.paths);
+        let store = load_effective_providers(&self.paths);
         let enabled_providers = store.providers.iter().filter(|p| p.enabled).count();
         let target = resolve_target(&store, &session.model_ref);
         let check_bin = |name: &str| {
@@ -1852,12 +1866,14 @@ fn build_config_options(
             model_opts.push(json!({
                 "value": format!("{prefix}/{m}"),
                 "name": m,
-                "description": p.name
+                "description": p.name,
+                "providerId": prefix,
+                "providerName": p.name
             }));
         }
     }
 
-    let effective_model = if !current_model.is_empty() {
+    let effective_model = if !current_model.is_empty() && resolve_target(store, current_model).is_some() {
         current_model.to_string()
     } else {
         model_opts
@@ -1866,6 +1882,29 @@ fn build_config_options(
             .unwrap_or("")
             .to_string()
     };
+
+    let active_api_mode = resolve_target(store, &effective_model).map(|t| t.provider.api_mode);
+    let dynamic_thinking = thinking_options_for_model(&effective_model, active_api_mode);
+    let effective_thinking = if dynamic_thinking.iter().any(|(v, _, _)| *v == current_thinking) {
+        current_thinking.to_string()
+    } else {
+        dynamic_thinking
+            .iter()
+            .find(|(v, _, _)| *v == "medium")
+            .or_else(|| dynamic_thinking.last())
+            .map(|(v, _, _)| (*v).to_string())
+            .unwrap_or_else(|| "off".to_string())
+    };
+    let thought_opts: Vec<Value> = dynamic_thinking
+        .into_iter()
+        .map(|(val, label, desc)| {
+            json!({
+                "value": val,
+                "name": label,
+                "description": desc
+            })
+        })
+        .collect();
 
     let mut secondary_model_opts = vec![json!({
         "value": "same",
@@ -1897,14 +1936,8 @@ fn build_config_options(
             "id": "thought_level",
             "name": "Thinking",
             "category": "thought_level",
-            "currentValue": current_thinking,
-            "options": [
-                { "value": "off", "name": "Off", "description": "Direct answer without reasoning budget" },
-                { "value": "low", "name": "Low", "description": "Light reasoning for fast tasks" },
-                { "value": "medium", "name": "Medium", "description": "Balanced reasoning depth" },
-                { "value": "high", "name": "High", "description": "Deep reasoning for complex engineering" },
-                { "value": "xhigh", "name": "Max", "description": "Maximum reasoning budget" }
-            ]
+            "currentValue": effective_thinking,
+            "options": thought_opts
         }),
         json!({
             "id": "mode",

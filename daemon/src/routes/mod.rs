@@ -1,5 +1,6 @@
 mod chat;
 mod engine;
+mod infinite;
 mod providers;
 mod terminal;
 mod workspace;
@@ -70,6 +71,22 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
         .route("/api/providers/{id}", delete(providers::delete_provider))
         .route("/api/providers/{id}/activate", post(providers::activate_provider))
         .route("/api/providers/{id}/test", post(providers::test_provider_route))
+        // OpenCode Infinite IP-rotation plugin
+        .route("/api/infinite/overview", get(infinite::get_infinite_overview))
+        .route("/api/infinite/action", post(infinite::run_infinite_action))
+        .route("/api/infinite/start", post(infinite::start_infinite_sidecar))
+        .route("/api/infinite/stop", post(infinite::stop_infinite_sidecar))
+        .route("/api/infinite/mode", post(infinite::set_infinite_mode))
+        .route("/api/infinite/new-ip", post(infinite::infinite_new_ip))
+        .route("/api/infinite/check-ip", post(infinite::infinite_check_ip))
+        .route("/api/infinite/clear-burned", post(infinite::infinite_clear_burned))
+        .route("/api/infinite/cancel", post(infinite::infinite_cancel))
+        .route("/api/infinite/auto-connect", post(infinite::infinite_auto_connect))
+        .route("/api/infinite/options", post(infinite::save_infinite_options))
+        .route("/api/infinite/defaults", post(infinite::reset_infinite_defaults))
+        .route("/api/infinite/proxy/fetch-list", post(infinite::infinite_fetch_proxy_list))
+        .route("/api/infinite/diagnostics", get(infinite::get_infinite_diagnostics))
+        .route("/api/infinite/refresh-models", post(infinite::refresh_infinite_models))
         // Native Engine (goals, context, checkpoints, queue, memories, codegraph, mcp, hooks, search, cron, telegram, debug)
         .route("/api/engine/goal", get(engine::get_goal))
         .route("/api/engine/goal/start", post(engine::start_goal))

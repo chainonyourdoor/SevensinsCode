@@ -88,6 +88,22 @@ impl DaemonPaths {
         self.home_dir.join(".claude")
     }
 
+    pub fn opencode_infinite_root(&self) -> PathBuf {
+        self.home_dir.join(".local/share/opencode-infinite-plugin")
+    }
+
+    pub fn opencode_infinite_plugin_dir(&self) -> PathBuf {
+        self.opencode_infinite_root().join("plugin")
+    }
+
+    pub fn opencode_infinite_state_dir(&self) -> PathBuf {
+        self.home_dir.join(".local/state/opencode-infinite")
+    }
+
+    pub fn infinite_cache_file(&self) -> PathBuf {
+        self.data_dir.join("infinite_cache.json")
+    }
+
     #[cfg(test)]
     pub fn for_test(dir: &Path) -> Self {
         Self {
