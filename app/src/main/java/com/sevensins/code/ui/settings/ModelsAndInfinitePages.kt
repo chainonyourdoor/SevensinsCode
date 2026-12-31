@@ -868,7 +868,7 @@ internal fun CustomProviderEditorPage(
         ExpressiveSegment(4, 5) {
             Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FormFieldTitle("Model ID") {
-                    SmallActionPill(
+                    FormActionPill(
                         icon = Icons.Rounded.CloudDownload,
                         label = if (fetching) "Fetching…" else "Fetch Models",
                         tint = scheme.onPrimaryContainer,
@@ -964,7 +964,7 @@ internal fun CustomProviderEditorPage(
 
                 if (catalog.isNotEmpty()) {
                     FormFieldTitle("Tap a model to set default") {
-                        SmallActionPill(
+                        FormActionPill(
                             icon = Icons.Rounded.Tune,
                             label = "${models.size}/${catalog.size}",
                             tint = scheme.onSurface,
@@ -1017,7 +1017,7 @@ internal fun CustomProviderEditorPage(
                                 color = scheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f).padding(start = 8.dp)
                             )
-                            SmallActionPill(
+                            FormActionPill(
                                 icon = Icons.Rounded.Delete,
                                 label = "Remove",
                                 tint = scheme.error,
@@ -1032,7 +1032,7 @@ internal fun CustomProviderEditorPage(
                     }
                 }
                 if (headers.size < 20) {
-                    SmallActionPill(
+                    FormActionPill(
                         icon = Icons.Rounded.Add,
                         label = "Add header",
                         tint = scheme.primary,
