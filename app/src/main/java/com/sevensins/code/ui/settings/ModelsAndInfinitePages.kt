@@ -122,6 +122,7 @@ import com.sevensins.code.ui.theme.ExpressiveNavRow
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
 import com.sevensins.code.ui.theme.ExpressiveSwitchRow
+import com.sevensins.code.ui.theme.FormActionPill
 import com.sevensins.code.ui.theme.FormFieldTitle
 import com.sevensins.code.ui.theme.FormList
 import com.sevensins.code.ui.theme.FormSegmentBar
@@ -563,7 +564,7 @@ internal fun CustomProvidersListPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SmallActionPill(
+                        FormActionPill(
                             icon = Icons.Rounded.Bolt,
                             label = if (isTesting) "Testing…" else "Test",
                             tint = scheme.primary,
@@ -581,14 +582,14 @@ internal fun CustomProvidersListPage(
 
                         Spacer(Modifier.weight(1f))
 
-                        SmallActionPill(
+                        FormActionPill(
                             icon = Icons.Rounded.Edit,
                             label = "Edit",
                             tint = scheme.onSurface,
                             containerColor = scheme.surfaceContainerHigh
                         ) { onEditProvider(prov) }
 
-                        SmallActionPill(
+                        FormActionPill(
                             icon = Icons.Rounded.Delete,
                             label = "Delete",
                             tint = scheme.error,
@@ -1667,41 +1668,6 @@ internal fun OpenCodeInfiniteSetupPage(
 // ─── Shared Helpers ──────────────────────────────────────────────────────────
 
 @Composable
-private fun SmallActionPill(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    containerColor: Color,
-    enabled: Boolean = true,
-    loading: Boolean = false,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .heightIn(min = 34.dp)
-            .clip(CircleShape)
-            .background(containerColor)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        if (loading) {
-            CircularProgressIndicator(strokeWidth = 1.8.dp, color = tint, modifier = Modifier.size(13.dp))
-        } else {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
 private fun ModelSearchPickerDialog(
     availableModels: List<String>,
     initiallySelected: List<String>,
@@ -1974,7 +1940,7 @@ internal fun AgyAccountsPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SmallActionPill(
+                        FormActionPill(
                             icon = Icons.Rounded.DonutLarge,
                             label = "Usage",
                             tint = scheme.primary,
@@ -1987,7 +1953,7 @@ internal fun AgyAccountsPage(
 
                         Spacer(Modifier.weight(1f))
 
-                        SmallActionPill(
+                        FormActionPill(
                             icon = Icons.AutoMirrored.Rounded.Logout,
                             label = "Logout",
                             tint = scheme.error,

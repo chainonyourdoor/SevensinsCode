@@ -14,12 +14,10 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,11 +43,12 @@ import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
 import com.sevensins.code.data.SearchConfigData
-import com.sevensins.code.data.StructuredMemoryData
 import com.sevensins.code.data.TelegramConfigData
 import com.sevensins.code.data.ThemeMode
 import com.sevensins.code.data.ThemePalette
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.FormActionCard
+import com.sevensins.code.ui.theme.FormActionPill
 import com.sevensins.code.ui.theme.FormChoiceChips
 import com.sevensins.code.ui.theme.FormList
 import com.sevensins.code.ui.theme.FormPrimaryButton
@@ -59,6 +58,7 @@ import com.sevensins.code.ui.theme.FormTextField
 import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.SettingsSegmentGap
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -101,7 +101,7 @@ internal fun ConfigEditorSettingsPage(
     FormList {
         section("File") {
             FormSegmentBar(
-                options = listOf("sevensinscode" to "Config", "agents" to "AGENTS.md", "mcp" to "MCP"),
+                options = listOf("sevensinscode" to "sevensinscode.json", "mcp" to "mcp.json"),
                 selected = activeTarget,
                 onSelect = { activeTarget = it }
             )
@@ -130,81 +130,6 @@ internal fun ConfigEditorSettingsPage(
             }
             if (configFile.exists) {
                 FormTonalButton("Delete file", onClick = { confirmDelete = true }, icon = Icons.Rounded.Delete, destructive = true)
-            }
-        }
-    }
-}
-
-// ─── Memory ─────────────────────────────────────────────────────────────────
-
-@Composable
-internal fun MemorySettingsPage(
-    memories: List<StructuredMemoryData>,
-    onUpsertMemory: (folder: String, scope: String, content: String, triggersCsv: String, pinned: Boolean) -> Unit,
-    onDeleteMemory: (String) -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    var memFolder by remember { mutableStateOf("Fact") }
-    var memScope by remember { mutableStateOf("global") }
-    var memContent by remember { mutableStateOf("") }
-    var memTriggers by remember { mutableStateOf("") }
-    var memPinned by remember { mutableStateOf(false) }
-
-    FormList {
-        section("Type") {
-            FormChoiceChips(
-                options = listOf("Fact", "Preference", "Workflow", "Pitfall").map { it to it },
-                selected = memFolder,
-                onSelect = { memFolder = it }
-            )
-        }
-        section("Scope") {
-            FormSegmentBar(
-                options = listOf("global" to "Global", "project" to "This project"),
-                selected = memScope,
-                onSelect = { memScope = it }
-            )
-        }
-        section("Memory note") {
-            FormTextField(memContent, "What should I remember?", singleLine = false, minLines = 3, maxLines = 8) { memContent = it }
-        }
-        section("Trigger keywords") {
-            FormTextField(memTriggers, "Optional, comma-separated") { memTriggers = it }
-        }
-        switchRow("Pin always in prompt", "Always include this note, ignoring triggers", memPinned) { memPinned = it }
-        footer {
-            FormPrimaryButton(
-                label = "Save memory",
-                enabled = memContent.isNotBlank(),
-                icon = Icons.Rounded.Check,
-                onClick = {
-                    onUpsertMemory(memFolder, memScope, memContent.trim(), memTriggers, memPinned)
-                    memContent = ""
-                    memTriggers = ""
-                }
-            )
-        }
-    }
-
-    if (memories.isNotEmpty()) {
-        ExpressiveSectionLabel("Saved memories (${memories.size})")
-        FormList {
-            memories.forEach { m ->
-                section {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = "${m.folder} · ${m.scope}" + if (m.pinned) " · Pinned" else "",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = scheme.primary
-                            )
-                            Text(m.content, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
-                        }
-                        IconButton(onClick = { onDeleteMemory(m.id) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                        }
-                    }
-                }
             }
         }
     }
@@ -280,19 +205,22 @@ internal fun McpSettingsPage(
 
     if (ecosystem.mcpServers.isNotEmpty()) {
         ExpressiveSectionLabel("Servers (${ecosystem.mcpServers.size})")
-        FormList {
-            ecosystem.mcpServers.forEach { srv ->
-                section {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("${srv.name} (${srv.transport})", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                            Text(srv.target, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = scheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = { onDeleteMcp(srv.name) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                        }
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+            ecosystem.mcpServers.forEachIndexed { idx, srv ->
+                FormActionCard(
+                    index = idx,
+                    count = ecosystem.mcpServers.size,
+                    title = "${srv.name} (${srv.transport})",
+                    subtitle = srv.target,
+                    subtitleMono = true,
+                    rightActions = {
+                        FormActionPill(
+                            icon = Icons.Rounded.Delete,
+                            label = "Delete",
+                            tint = scheme.error
+                        ) { onDeleteMcp(srv.name) }
                     }
-                }
+                )
             }
         }
     }
@@ -391,25 +319,24 @@ internal fun AutomationsSettingsPage(
 
     if (automations.isNotEmpty()) {
         ExpressiveSectionLabel("Tasks (${automations.size})")
-        FormList {
-            automations.forEach { a ->
-                section {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(a.name, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                            Text(
-                                "${a.scheduleKind} ${a.scheduleValue} · runs ${a.runCount} · ${a.lastStatus}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
-                                color = scheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = a.enabled, onCheckedChange = { onToggleAutomation(a.id, it) })
-                        IconButton(onClick = { onDeleteAutomation(a.id) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                        }
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+            automations.forEachIndexed { idx, a ->
+                FormActionCard(
+                    index = idx,
+                    count = automations.size,
+                    title = a.name,
+                    subtitle = "${a.scheduleKind} ${a.scheduleValue} · runs ${a.runCount} · ${a.lastStatus}",
+                    subtitleMono = true,
+                    enabledToggle = a.enabled,
+                    onEnabledToggleChange = { onToggleAutomation(a.id, it) },
+                    rightActions = {
+                        FormActionPill(
+                            icon = Icons.Rounded.Delete,
+                            label = "Delete",
+                            tint = scheme.error
+                        ) { onDeleteAutomation(a.id) }
                     }
-                }
+                )
             }
         }
     }
@@ -640,25 +567,33 @@ internal fun ContainerSettingsPage(
 
     if (status.containers.isNotEmpty()) {
         ExpressiveSectionLabel("Containers")
-        FormList {
-            status.containers.forEach { c ->
-                section {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(c.name, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
-                            Text(
-                                text = (if (c.running) "Running" else "Stopped") + (c.daemonPort?.let { " · port $it" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (c.running) statusColors.success else scheme.onSurfaceVariant
-                            )
-                        }
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+            status.containers.forEachIndexed { idx, c ->
+                FormActionCard(
+                    index = idx,
+                    count = status.containers.size,
+                    title = c.name,
+                    subtitle = (if (c.running) "Running" else "Stopped") + (c.daemonPort?.let { " · port $it" } ?: ""),
+                    subtitleMono = true,
+                    trailingHeader = {
+                        FormStatusChip(if (c.running) "Running" else "Stopped", ok = c.running)
+                    },
+                    rightActions = {
                         if (c.running) {
-                            FormTonalButton("Stop", onClick = { onStopContainer(c.name) }, modifier = Modifier.padding(start = 8.dp), destructive = true)
+                            FormActionPill(
+                                icon = Icons.Rounded.Stop,
+                                label = "Stop",
+                                tint = scheme.error
+                            ) { onStopContainer(c.name) }
                         } else {
-                            FormTonalButton("Start", onClick = { onStartContainer(c.name) }, modifier = Modifier.padding(start = 8.dp))
+                            FormActionPill(
+                                icon = Icons.Rounded.PlayArrow,
+                                label = "Start",
+                                tint = statusColors.success
+                            ) { onStartContainer(c.name) }
                         }
                     }
-                }
+                )
             }
         }
     }

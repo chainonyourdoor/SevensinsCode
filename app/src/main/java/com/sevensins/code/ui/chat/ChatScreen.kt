@@ -138,6 +138,7 @@ fun ChatScreen(
     pendingAttachments: List<AttachmentItem>,
     improvingPrompt: Boolean,
     voiceDraftText: String?,
+    isVoiceListening: Boolean = false,
     onConsumeVoiceDraft: () -> Unit,
     onCheckAgyUsage: () -> Unit,
     onImprovePrompt: (draft: String, mode: String, onImproved: (String) -> Unit) -> Unit,
@@ -880,9 +881,13 @@ fun ChatScreen(
                     ) {
                         if (input.isEmpty()) {
                             Text(
-                                text = if (state.busy) "Steer agent or type /…" else "Ask SevensinsCode…",
+                                text = when {
+                                    isVoiceListening -> "Listening… tap mic to stop"
+                                    state.busy -> "Steer agent or type /…"
+                                    else -> "Ask SevensinsCode…"
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = scheme.onSurfaceVariant
+                                color = if (isVoiceListening) scheme.primary else scheme.onSurfaceVariant
                             )
                         }
                         BasicTextField(
@@ -953,12 +958,16 @@ fun ChatScreen(
                                 onClick = onStartVoiceInput,
                                 shape = CircleShape,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = scheme.surfaceContainerHighest,
-                                    contentColor = scheme.onSurfaceVariant
+                                    containerColor = if (isVoiceListening) scheme.errorContainer else scheme.surfaceContainerHighest,
+                                    contentColor = if (isVoiceListening) scheme.onErrorContainer else scheme.onSurfaceVariant
                                 ),
                                 modifier = Modifier.size(40.dp)
                             ) {
-                                Icon(Icons.Rounded.Mic, contentDescription = "Voice input", modifier = Modifier.size(20.dp))
+                                Icon(
+                                    imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                    contentDescription = if (isVoiceListening) "Stop listening" else "Voice input",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                         else -> {

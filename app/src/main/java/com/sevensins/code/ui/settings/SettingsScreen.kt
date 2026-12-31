@@ -140,10 +140,9 @@ enum class SettingsPage(
 ) {
     MODELS("Models & Providers", "Agy Account, Custom Providers & OpenCode Infinite", "AI Models", Icons.Rounded.AutoAwesome, "models providers agy antigravity account google oauth usage quota backup restore api key openai anthropic gemini infinite warp tor fallback discover test"),
     AGENT_PROFILES("Agent Profiles", "SOUL.md, AGENTS.md, profile memory & self-learned skills", "Your Assistant", Icons.Rounded.SmartToy, "agent profile soul md agents md memory skills learn persona hermes"),
-    CODING("Coding & Agent", "Auto-approve, skills & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent skills hooks approval behavior auto approve"),
-    CONFIG_EDITOR("Config & AGENTS.md", "Edit sevensinscode.json, AGENTS.md & mcp.json", "Your Assistant", Icons.Rounded.Description, "config json sevensinscode agents md mcp editor instructions"),
+    CODING("Coding & Agent", "Auto-approve & lifecycle hooks", "Your Assistant", Icons.Rounded.Code, "coding agent hooks approval behavior auto approve"),
+    CONFIG_EDITOR("Config Files", "Edit sevensinscode.json & mcp.json", "Your Assistant", Icons.Rounded.Description, "config json sevensinscode mcp editor"),
     CODE_INTEL("Code Intelligence", "Live repository symbol map for current workspace", "Your Assistant", Icons.Rounded.AccountTree, "codegraph repo map symbols index intelligence"),
-    MEMORY("Memory", "Saved facts, preferences, workflows & project notes", "Your Assistant", Icons.Rounded.Psychology, "memory remember facts preferences pinned triggers"),
     VOICE("Voice & Speech", "Voice input & Android text-to-speech read aloud", "Your Assistant", Icons.Rounded.Mic, "voice speech tts read aloud microphone rate"),
     SEARCH("Web Search", "Exa, Tavily, Brave, Serper & Jina search keys", "Integrations", Icons.Rounded.Language, "web search exa tavily brave serper jina keys"),
     MCP("MCP Servers", "Connect stdio and HTTP Model Context Protocol tools", "Integrations", Icons.Rounded.Extension, "mcp servers tools stdio http integrations"),
@@ -176,7 +175,6 @@ fun SettingsScreen(
     telegramConfig: TelegramConfigData,
     searchConfig: SearchConfigData,
     automations: List<AutomationItemData>,
-    memories: List<StructuredMemoryData>,
     requestLog: List<RequestLogItemData>,
     deviceBridge: DeviceBridgeStatusData,
     droidspacesStatus: DroidspacesStatus,
@@ -232,8 +230,10 @@ fun SettingsScreen(
     onDeleteProfile: (String) -> Unit,
     onSaveProfileFile: (id: String, target: String, content: String) -> Unit,
     onAddProfileMemory: (id: String, content: String) -> Unit,
+    onUpdateProfileMemory: (id: String, memId: String, content: String?, enabled: Boolean?) -> Unit,
     onDeleteProfileMemory: (id: String, memId: String) -> Unit,
     onUpsertProfileSkill: (id: String, slug: String?, name: String, description: String, content: String) -> Unit,
+    onToggleProfileSkill: (id: String, slug: String, enabled: Boolean) -> Unit,
     onDeleteProfileSkill: (id: String, slug: String) -> Unit,
     onApprovePendingSkill: (String) -> Unit,
     onDismissPendingSkill: (String) -> Unit,
@@ -260,8 +260,6 @@ fun SettingsScreen(
     onCreateAutomation: (name: String, prompt: String, cwd: String, kind: String, value: String) -> Unit,
     onToggleAutomation: (String, Boolean) -> Unit,
     onDeleteAutomation: (String) -> Unit,
-    onUpsertMemory: (folder: String, scope: String, content: String, triggersCsv: String, pinned: Boolean) -> Unit,
-    onDeleteMemory: (String) -> Unit,
     onSetAutoApprove: (Boolean) -> Unit,
     onSetStorageMode: (AndroidStorageMode) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
@@ -283,14 +281,24 @@ fun SettingsScreen(
     val statusColors = LocalStatusColors.current
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var modelsSubRoute by remember(initialPage) { mutableStateOf(ModelsSubRoute.HUB) }
+    var profileSubRoute by remember(initialPage) { mutableStateOf(ProfileSubRoute.HUB) }
     var editingProvider by remember { mutableStateOf<CustomProvider?>(null) }
     var showAddAgyDialog by remember { mutableStateOf(false) }
     var showCreateProfileDialog by remember { mutableStateOf(false) }
+    var showAddProfileMemoryDialog by remember { mutableStateOf(false) }
+    var showAddProfileSkillDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     fun navigateBackOneStep() {
-        if (currentPage == SettingsPage.AGENT_PROFILES && selectedProfileDetail != null) {
-            onCloseProfileDetail()
+        if (currentPage == SettingsPage.AGENT_PROFILES && profileSubRoute != ProfileSubRoute.HUB) {
+            when (profileSubRoute) {
+                ProfileSubRoute.MEMORY, ProfileSubRoute.SKILLS -> profileSubRoute = ProfileSubRoute.DETAIL
+                ProfileSubRoute.DETAIL -> {
+                    profileSubRoute = ProfileSubRoute.HUB
+                    onCloseProfileDetail()
+                }
+                ProfileSubRoute.HUB -> Unit
+            }
         } else if (currentPage == SettingsPage.MODELS && modelsSubRoute != ModelsSubRoute.HUB) {
             modelsSubRoute = when (modelsSubRoute) {
                 ModelsSubRoute.PROVIDER_EDITOR -> ModelsSubRoute.CUSTOM_PROVIDERS
@@ -299,6 +307,8 @@ fun SettingsScreen(
         } else if (currentPage != null) {
             currentPage = null
             modelsSubRoute = ModelsSubRoute.HUB
+            profileSubRoute = ProfileSubRoute.HUB
+            onCloseProfileDetail()
         } else {
             onBack()
         }
@@ -309,7 +319,12 @@ fun SettingsScreen(
     }
 
     val topTitle = when {
-        currentPage == SettingsPage.AGENT_PROFILES && selectedProfileDetail != null -> selectedProfileDetail.name
+        currentPage == SettingsPage.AGENT_PROFILES -> when (profileSubRoute) {
+            ProfileSubRoute.HUB -> "Agent Profiles"
+            ProfileSubRoute.DETAIL -> selectedProfileDetail?.name ?: "Agent Profile"
+            ProfileSubRoute.MEMORY -> "Memory"
+            ProfileSubRoute.SKILLS -> "Skills"
+        }
         currentPage == SettingsPage.MODELS -> when (modelsSubRoute) {
             ModelsSubRoute.HUB -> "Models & Providers"
             ModelsSubRoute.AGY_ACCOUNTS -> "Agy Account"
@@ -318,6 +333,12 @@ fun SettingsScreen(
             ModelsSubRoute.OPENCODE_INFINITE -> "OpenCode Infinite"
         }
         else -> currentPage?.title ?: "Settings"
+    }
+
+    val showRefreshAction = when (currentPage) {
+        SettingsPage.CODE_INTEL, SettingsPage.DEBUG, SettingsPage.CONTAINER -> true
+        SettingsPage.MODELS -> modelsSubRoute == ModelsSubRoute.OPENCODE_INFINITE
+        else -> false
     }
 
     Column(
@@ -339,7 +360,7 @@ fun SettingsScreen(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = scheme.onSurface)
             }
             Text(topTitle, style = MaterialTheme.typography.titleLarge, color = scheme.onSurface, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            if (currentPage == SettingsPage.AGENT_PROFILES && selectedProfileDetail == null) {
+            if (currentPage == SettingsPage.AGENT_PROFILES && profileSubRoute == ProfileSubRoute.HUB) {
                 Button(
                     onClick = { showCreateProfileDialog = true },
                     shapes = ButtonDefaults.shapes(),
@@ -349,6 +370,28 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("New")
+                }
+            } else if (currentPage == SettingsPage.AGENT_PROFILES && profileSubRoute == ProfileSubRoute.MEMORY) {
+                Button(
+                    onClick = { showAddProfileMemoryDialog = true },
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add")
+                }
+            } else if (currentPage == SettingsPage.AGENT_PROFILES && profileSubRoute == ProfileSubRoute.SKILLS) {
+                Button(
+                    onClick = { showAddProfileSkillDialog = true },
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add")
                 }
             } else if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.AGY_ACCOUNTS) {
                 Button(
@@ -375,7 +418,7 @@ fun SettingsScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("Add")
                 }
-            } else {
+            } else if (showRefreshAction) {
                 IconButton(onClick = {
                     if (currentPage == SettingsPage.MODELS && modelsSubRoute == ModelsSubRoute.OPENCODE_INFINITE) {
                         onRefreshInfinite(true)
@@ -447,7 +490,6 @@ fun SettingsScreen(
                                             }
                                         }
                                         SettingsPage.MCP -> if (ecosystem.mcpServers.isNotEmpty()) "${ecosystem.mcpServers.size}" else null
-                                        SettingsPage.MEMORY -> if (memories.isNotEmpty()) "${memories.size}" else null
                                         SettingsPage.AUTOMATIONS -> if (automations.isNotEmpty()) "${automations.size}" else null
                                         SettingsPage.TELEGRAM -> if (telegramConfig.enabled) "On" else null
                                         SettingsPage.CONTAINER -> droidspacesStatus.selectedContainer.ifBlank { null }
@@ -576,29 +618,55 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.AGENT_PROFILES -> {
-                    if (selectedProfileDetail != null) {
-                        AgentProfileEditorPage(
-                            detail = selectedProfileDetail,
-                            pendingSkills = profilesOverview.pendingSkills,
-                            onUpdateMeta = onUpdateProfileMeta,
-                            onSaveFile = onSaveProfileFile,
-                            onAddMemory = onAddProfileMemory,
-                            onDeleteMemory = onDeleteProfileMemory,
-                            onUpsertSkill = onUpsertProfileSkill,
-                            onDeleteSkill = onDeleteProfileSkill,
-                            onApproveSkill = onApprovePendingSkill,
-                            onDismissSkill = onDismissPendingSkill
-                        )
-                    } else {
-                        AgentProfilesHubPage(
+                    val activeDetail = selectedProfileDetail ?: profilesOverview.active
+                    when (profileSubRoute) {
+                        ProfileSubRoute.HUB -> AgentProfilesHubPage(
                             overview = profilesOverview,
                             showCreateDialog = showCreateProfileDialog,
                             onDismissCreateDialog = { showCreateProfileDialog = false },
                             onRefresh = onRefreshProfiles,
-                            onCreateProfile = onCreateProfile,
+                            onCreateProfile = { name, desc, autoLearn ->
+                                onCreateProfile(name, desc, autoLearn)
+                                profileSubRoute = ProfileSubRoute.DETAIL
+                            },
                             onActivateProfile = onActivateProfile,
-                            onEditProfile = onOpenProfileDetail,
+                            onOpenProfile = { id ->
+                                onOpenProfileDetail(id)
+                                profileSubRoute = ProfileSubRoute.DETAIL
+                            },
                             onDeleteProfile = onDeleteProfile,
+                            onApproveSkill = onApprovePendingSkill,
+                            onDismissSkill = onDismissPendingSkill
+                        )
+
+                        ProfileSubRoute.DETAIL -> AgentProfileDetailPage(
+                            detail = activeDetail,
+                            pendingSkillsCount = profilesOverview.pendingSkills.count { it.profileId == activeDetail.id },
+                            onUpdateMeta = onUpdateProfileMeta,
+                            onSaveFile = onSaveProfileFile,
+                            onOpenMemoryPage = { profileSubRoute = ProfileSubRoute.MEMORY },
+                            onOpenSkillsPage = { profileSubRoute = ProfileSubRoute.SKILLS }
+                        )
+
+                        ProfileSubRoute.MEMORY -> AgentProfileMemoryPage(
+                            detail = activeDetail,
+                            showAddDialog = showAddProfileMemoryDialog,
+                            onDismissAddDialog = { showAddProfileMemoryDialog = false },
+                            onOpenAddDialog = { showAddProfileMemoryDialog = true },
+                            onAddMemory = onAddProfileMemory,
+                            onUpdateMemory = onUpdateProfileMemory,
+                            onDeleteMemory = onDeleteProfileMemory
+                        )
+
+                        ProfileSubRoute.SKILLS -> AgentProfileSkillsPage(
+                            detail = activeDetail,
+                            pendingSkills = profilesOverview.pendingSkills,
+                            showAddDialog = showAddProfileSkillDialog,
+                            onDismissAddDialog = { showAddProfileSkillDialog = false },
+                            onOpenAddDialog = { showAddProfileSkillDialog = true },
+                            onUpsertSkill = onUpsertProfileSkill,
+                            onToggleSkill = onToggleProfileSkill,
+                            onDeleteSkill = onDeleteProfileSkill,
                             onApproveSkill = onApprovePendingSkill,
                             onDismissSkill = onDismissPendingSkill
                         )
@@ -608,21 +676,6 @@ fun SettingsScreen(
                 SettingsPage.CODING -> {
                     FormList {
                         switchRow("Auto-approve tool calls", "Skip confirmation prompts for shell, file edits, and git actions", autoApprove, onSetAutoApprove)
-                    }
-                    ExpressiveSectionLabel("Discovered Skills (${ecosystem.skills.size})")
-                    if (ecosystem.skills.isEmpty()) {
-                        ExpressiveCard {
-                            Text("Place SKILL.md files in ~/.sevensinscode/skills or project .skills/ to extend workflows.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
-                        }
-                    } else {
-                        FormList {
-                            ecosystem.skills.forEach { sk ->
-                                section {
-                                    Text("${sk.name} · ${sk.source}", style = MaterialTheme.typography.titleSmall)
-                                    if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                                }
-                            }
-                        }
                     }
                     ExpressiveSectionLabel("Lifecycle Hooks (${hooks.size})")
                     if (hooks.isEmpty()) {
@@ -663,8 +716,6 @@ fun SettingsScreen(
                         }
                     }
                 }
-
-                SettingsPage.MEMORY -> MemorySettingsPage(memories, onUpsertMemory, onDeleteMemory)
 
                 SettingsPage.VOICE -> VoiceSettingsPage(ttsAutoSpeak, ttsSpeechRate, onSetTtsAutoSpeak, onSetTtsSpeechRate, onTestTts)
 

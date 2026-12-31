@@ -797,6 +797,7 @@ pub async fn execute_tool(name: &str, args: &Value, ctx: &ToolContext) -> ToolEx
             let active = crate::profiles::active_profile_meta(&ctx.paths);
             let prof_hit = crate::profiles::load_profile_skills(&ctx.paths, &active.id)
                 .into_iter()
+                .filter(|s| s.enabled)
                 .find(|s| s.name.eq_ignore_ascii_case(sname) || s.slug.eq_ignore_ascii_case(sname));
             if let Some(sk) = prof_hit {
                 ToolExecResult::ok(

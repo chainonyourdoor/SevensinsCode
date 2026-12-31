@@ -1631,6 +1631,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateAgentProfileMemory(id: String, memId: String, content: String? = null, enabled: Boolean? = null) {
+        viewModelScope.launch {
+            daemonClient.updateProfileMemory(id, memId, content, enabled)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                    if (content != null) showToast("Memory updated")
+                }
+                .onFailure { showToast(it.message ?: "Update memory failed") }
+        }
+    }
+
     fun deleteAgentProfileMemory(id: String, memId: String) {
         viewModelScope.launch {
             daemonClient.deleteProfileMemory(id, memId)
@@ -1652,6 +1664,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { showToast(it.message ?: "Save skill failed") }
         }
+    }
+
+    fun toggleAgentProfileSkill(id: String, slug: String, enabled: Boolean) {
+        viewModelScope.launch {
+            daemonClient.toggleProfileSkill(id, slug, enabled)
+                .onSuccess { (detail, ov) ->
+                    _profilesOverview.value = ov
+                    _selectedProfileDetail.value = detail
+                }
+                .onFailure { showToast(it.message ?: "Toggle skill failed") }
+        }
+    }
+
+    fun notifyMessage(msg: String) {
+        showToast(msg)
     }
 
     fun deleteAgentProfileSkill(id: String, slug: String) {

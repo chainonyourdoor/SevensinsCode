@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -57,12 +59,24 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
     private val voiceDraft = MutableStateFlow<String?>(null)
+    private val voiceListening = MutableStateFlow(false)
+    private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val audioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecognitionNow()
+        } else {
+            vm.notifyMessage("Microphone permission is required for voice input")
+        }
+    }
 
     private val attachLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -126,6 +140,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs by vm.prefs.collectAsState()
             val spokenText by voiceDraft.collectAsState()
+            val listening by voiceListening.collectAsState()
 
             LaunchedEffect(prefs.hideScreenPreview) {
                 if (prefs.hideScreenPreview) {
@@ -145,6 +160,7 @@ class MainActivity : ComponentActivity() {
                 SevensinsCodeApp(
                     vm = vm,
                     voiceDraftText = spokenText,
+                    isVoiceListening = listening,
                     onConsumeVoiceDraft = { voiceDraft.value = null },
                     onPickAttachment = { attachLauncher.launch(arrayOf("*/*")) },
                     onBackupAgyVault = { agyBackupLauncher.launch("sevensins-agy-accounts.zip") },
@@ -162,17 +178,90 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
     }
 
     private fun launchVoiceRecognition() {
+        if (voiceListening.value) {
+            runCatching { speechRecognizer?.stopListening() }
+            voiceListening.value = false
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        startVoiceRecognitionNow()
+    }
+
+    private fun startVoiceRecognitionNow() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to SevensinsCode")
         }
+
+        // 1) Try native system SpeechRecognizer directly in-app (no external Activity needed)
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            runCatching {
+                speechRecognizer?.destroy()
+                val sr = SpeechRecognizer.createSpeechRecognizer(this)
+                speechRecognizer = sr
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        voiceListening.value = true
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        voiceListening.value = false
+                    }
+
+                    override fun onError(error: Int) {
+                        voiceListening.value = false
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that — try again"
+                            SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission denied"
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice recognition needs network or offline speech pack"
+                            else -> "Voice input error ($error)"
+                        }
+                        vm.notifyMessage(msg)
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        voiceListening.value = false
+                        val spoken = results
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                        if (!spoken.isNullOrBlank()) {
+                            voiceDraft.value = spoken
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                voiceListening.value = true
+                sr.startListening(intent)
+            }.onSuccess { return }
+        }
+
+        // 2) Fallback to external speech recognizer activity intent
+        voiceListening.value = false
         runCatching { voiceLauncher.launch(intent) }
+            .onFailure {
+                vm.notifyMessage("No speech recognition service installed on this device")
+            }
     }
 
     private fun speakText(raw: String, rate: Float) {
@@ -202,6 +291,7 @@ class MainActivity : ComponentActivity() {
 private fun SevensinsCodeApp(
     vm: MainViewModel,
     voiceDraftText: String?,
+    isVoiceListening: Boolean,
     onConsumeVoiceDraft: () -> Unit,
     onPickAttachment: () -> Unit,
     onBackupAgyVault: () -> Unit,
@@ -238,7 +328,6 @@ private fun SevensinsCodeApp(
     val telegramConfig by vm.telegramConfig.collectAsState()
     val searchConfig by vm.searchConfig.collectAsState()
     val automations by vm.automations.collectAsState()
-    val memories by vm.memories.collectAsState()
     val requestLog by vm.requestLog.collectAsState()
     val deviceBridge by vm.deviceBridgeStatus.collectAsState()
     val pendingAttachments by vm.pendingAttachments.collectAsState()
@@ -390,6 +479,7 @@ private fun SevensinsCodeApp(
                             pendingAttachments = pendingAttachments,
                             improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
+                            isVoiceListening = isVoiceListening,
                             onConsumeVoiceDraft = onConsumeVoiceDraft,
                             onCheckAgyUsage = { vm.fetchAgyUsage(null) },
                             onImprovePrompt = vm::improvePrompt,
@@ -579,7 +669,6 @@ private fun SevensinsCodeApp(
                         telegramConfig = telegramConfig,
                         searchConfig = searchConfig,
                         automations = automations,
-                        memories = memories,
                         requestLog = requestLog,
                         deviceBridge = deviceBridge,
                         droidspacesStatus = droidspacesStatus,
@@ -639,8 +728,10 @@ private fun SevensinsCodeApp(
                         onDeleteProfile = vm::deleteAgentProfile,
                         onSaveProfileFile = vm::saveAgentProfileFile,
                         onAddProfileMemory = vm::addAgentProfileMemory,
+                        onUpdateProfileMemory = vm::updateAgentProfileMemory,
                         onDeleteProfileMemory = vm::deleteAgentProfileMemory,
                         onUpsertProfileSkill = vm::upsertAgentProfileSkill,
+                        onToggleProfileSkill = vm::toggleAgentProfileSkill,
                         onDeleteProfileSkill = vm::deleteAgentProfileSkill,
                         onApprovePendingSkill = vm::approvePendingSkill,
                         onDismissPendingSkill = vm::dismissPendingSkill,
@@ -667,8 +758,6 @@ private fun SevensinsCodeApp(
                         onCreateAutomation = vm::createAutomation,
                         onToggleAutomation = vm::toggleAutomation,
                         onDeleteAutomation = vm::deleteAutomation,
-                        onUpsertMemory = vm::upsertMemory,
-                        onDeleteMemory = vm::deleteMemory,
                         onSetAutoApprove = vm::setAutoApprove,
                         onSetStorageMode = vm::setStorageMode,
                         onSetThemeMode = vm::setThemeMode,

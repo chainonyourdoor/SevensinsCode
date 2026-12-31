@@ -2,8 +2,8 @@ use super::AppState;
 use crate::profiles::{
     activate_profile, add_profile_memory, approve_pending_skill, build_profiles_overview,
     create_profile, delete_profile, delete_profile_memory, delete_profile_skill,
-    dismiss_pending_skill, load_profile_detail, save_profile_file, update_profile_meta,
-    upsert_profile_skill,
+    dismiss_pending_skill, load_profile_detail, save_profile_file, toggle_profile_skill,
+    update_profile_memory, update_profile_meta, upsert_profile_skill,
 };
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
@@ -168,6 +168,34 @@ pub(super) async fn add_profile_memory_route(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct UpdateProfileMemoryBody {
+    content: Option<String>,
+    enabled: Option<bool>,
+}
+
+pub(super) async fn update_profile_memory_route(
+    State(state): State<AppState>,
+    AxumPath((id, mem_id)): AxumPath<(String, String)>,
+    Json(body): Json<UpdateProfileMemoryBody>,
+) -> impl IntoResponse {
+    match update_profile_memory(
+        &state.paths,
+        &id,
+        &mem_id,
+        body.content.as_deref(),
+        body.enabled,
+    ) {
+        Ok(detail) => Json(json!({
+            "ok": true,
+            "profile": detail,
+            "overview": build_profiles_overview(&state.paths)
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
 pub(super) async fn delete_profile_memory_route(
     State(state): State<AppState>,
     AxumPath((id, mem_id)): AxumPath<(String, String)>,
@@ -190,6 +218,7 @@ pub(super) struct UpsertProfileSkillBody {
     #[serde(default)]
     description: String,
     content: String,
+    enabled: Option<bool>,
 }
 
 pub(super) async fn upsert_profile_skill_route(
@@ -204,8 +233,30 @@ pub(super) async fn upsert_profile_skill_route(
         &body.name,
         &body.description,
         &body.content,
+        body.enabled,
         "manual",
     ) {
+        Ok(detail) => Json(json!({
+            "ok": true,
+            "profile": detail,
+            "overview": build_profiles_overview(&state.paths)
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ToggleProfileSkillBody {
+    enabled: bool,
+}
+
+pub(super) async fn toggle_profile_skill_route(
+    State(state): State<AppState>,
+    AxumPath((id, slug)): AxumPath<(String, String)>,
+    Json(body): Json<ToggleProfileSkillBody>,
+) -> impl IntoResponse {
+    match toggle_profile_skill(&state.paths, &id, &slug, body.enabled) {
         Ok(detail) => Json(json!({
             "ok": true,
             "profile": detail,

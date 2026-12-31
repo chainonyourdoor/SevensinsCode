@@ -48,6 +48,8 @@ pub struct ProfilesStore {
 pub struct ProfileMemoryItem {
     pub id: String,
     pub content: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -60,6 +62,8 @@ pub struct ProfileSkillItem {
     pub description: String,
     #[serde(default)]
     pub content: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub learned_from: String,
     #[serde(default)]
@@ -249,7 +253,7 @@ fn save_profile_memories(
         .map_err(|e| format!("Failed saving profile memories: {e}"))?;
 
     let mut md = String::from("# MEMORY.md\n\n");
-    for item in items {
+    for item in items.iter().filter(|i| i.enabled) {
         md.push_str("- ");
         md.push_str(item.content.trim());
         md.push('\n');
@@ -283,6 +287,7 @@ pub fn load_profile_skills(paths: &DaemonPaths, profile_id: &str) -> Vec<Profile
 fn parse_skill_md(slug: &str, raw: &str) -> ProfileSkillItem {
     let mut name = slug.replace('-', " ");
     let mut description = String::new();
+    let mut enabled = true;
     let mut learned_from = String::new();
     let mut created_at = 0i64;
     let mut updated_at = 0i64;
@@ -299,6 +304,7 @@ fn parse_skill_md(slug: &str, raw: &str) -> ProfileSkillItem {
                     match key.as_str() {
                         "name" if !val.is_empty() => name = val,
                         "description" => description = val,
+                        "enabled" => enabled = !val.eq_ignore_ascii_case("false"),
                         "learned_from" => learned_from = val,
                         "created_at" => created_at = val.parse().unwrap_or(0),
                         "updated_at" => updated_at = val.parse().unwrap_or(0),
@@ -314,6 +320,7 @@ fn parse_skill_md(slug: &str, raw: &str) -> ProfileSkillItem {
         name,
         description,
         content: body.trim().to_string(),
+        enabled,
         learned_from,
         created_at,
         updated_at,
@@ -325,7 +332,8 @@ fn format_skill_md(skill: &ProfileSkillItem) -> String {
     let clean_desc = skill.description.replace('\n', " ").replace('"', "'");
     let clean_from = skill.learned_from.replace('\n', " ").replace('"', "'");
     format!(
-        "---\nname: \"{clean_name}\"\ndescription: \"{clean_desc}\"\nlearned_from: \"{clean_from}\"\ncreated_at: {}\nupdated_at: {}\n---\n\n{}\n",
+        "---\nname: \"{clean_name}\"\ndescription: \"{clean_desc}\"\nenabled: {}\nlearned_from: \"{clean_from}\"\ncreated_at: {}\nupdated_at: {}\n---\n\n{}\n",
+        skill.enabled,
         skill.created_at,
         skill.updated_at,
         skill.content.trim()
@@ -557,11 +565,38 @@ pub fn add_profile_memory(
             ProfileMemoryItem {
                 id: format!("pm-{}", &uuid::Uuid::new_v4().to_string()[..8]),
                 content: clean.to_string(),
+                enabled: true,
                 created_at: now_ms(),
             },
         );
         save_profile_memories(paths, profile_id, &items)?;
     }
+    load_profile_detail(paths, profile_id)
+}
+
+pub fn update_profile_memory(
+    paths: &DaemonPaths,
+    profile_id: &str,
+    memory_id: &str,
+    content: Option<&str>,
+    enabled: Option<bool>,
+) -> Result<AgentProfileDetail, String> {
+    let mut items = load_profile_memories(paths, profile_id);
+    let item = items
+        .iter_mut()
+        .find(|i| i.id == memory_id)
+        .ok_or_else(|| "Memory item not found".to_string())?;
+    if let Some(c) = content {
+        let clean = c.trim();
+        if clean.is_empty() {
+            return Err("Memory content cannot be empty".to_string());
+        }
+        item.content = clean.to_string();
+    }
+    if let Some(en) = enabled {
+        item.enabled = en;
+    }
+    save_profile_memories(paths, profile_id, &items)?;
     load_profile_detail(paths, profile_id)
 }
 
@@ -583,6 +618,7 @@ pub fn upsert_profile_skill(
     name: &str,
     description: &str,
     content: &str,
+    enabled: Option<bool>,
     learned_from: &str,
 ) -> Result<AgentProfileDetail, String> {
     let clean_name = name.trim();
@@ -613,6 +649,9 @@ pub fn upsert_profile_skill(
         name: clean_name.to_string(),
         description: description.trim().to_string(),
         content: clean_content.to_string(),
+        enabled: enabled
+            .or_else(|| existing.as_ref().map(|e| e.enabled))
+            .unwrap_or(true),
         learned_from: if learned_from.trim().is_empty() {
             existing.as_ref().map(|e| e.learned_from.clone()).unwrap_or_default()
         } else {
@@ -623,6 +662,23 @@ pub fn upsert_profile_skill(
     };
     atomic_write(&skill_dir.join("SKILL.md"), format_skill_md(&item).as_bytes(), 0o600)
         .map_err(|e| format!("Failed saving skill: {e}"))?;
+    load_profile_detail(paths, profile_id)
+}
+
+pub fn toggle_profile_skill(
+    paths: &DaemonPaths,
+    profile_id: &str,
+    slug: &str,
+    enabled: bool,
+) -> Result<AgentProfileDetail, String> {
+    let clean_slug = sanitize_slug(slug);
+    let path = profile_skills_dir(paths, profile_id).join(&clean_slug).join("SKILL.md");
+    let raw = fs::read_to_string(&path).map_err(|_| "Skill not found".to_string())?;
+    let mut item = parse_skill_md(&clean_slug, &raw);
+    item.enabled = enabled;
+    item.updated_at = now_ms();
+    atomic_write(&path, format_skill_md(&item).as_bytes(), 0o600)
+        .map_err(|e| format!("Failed updating skill: {e}"))?;
     load_profile_detail(paths, profile_id)
 }
 
@@ -728,6 +784,7 @@ pub fn approve_pending_skill(paths: &DaemonPaths, proposal_id: &str) -> Result<P
         &prop.name,
         &prop.description,
         &prop.content,
+        Some(true),
         &format!("session:{}", prop.session_id),
     )?;
     save_pending_skills(paths, &pending)?;
@@ -815,17 +872,21 @@ pub fn build_profile_prompt_block(paths: &DaemonPaths, user_text: &str) -> Strin
         let clipped: String = detail.agents.trim().chars().take(4500).collect();
         out.push_str(&format!("\n### Profile Operating Rules (AGENTS.md)\n{clipped}\n"));
     }
-    if !detail.memories.is_empty() {
+    let enabled_mems: Vec<&ProfileMemoryItem> =
+        detail.memories.iter().filter(|m| m.enabled).collect();
+    if !enabled_mems.is_empty() {
         out.push_str("\n### Profile Memory\n");
-        for m in detail.memories.iter().take(24) {
+        for m in enabled_mems.into_iter().take(24) {
             out.push_str(&format!("- {}\n", m.content.trim()));
         }
     }
-    if !detail.skills.is_empty() {
+    let enabled_skills: Vec<&ProfileSkillItem> =
+        detail.skills.iter().filter(|s| s.enabled).collect();
+    if !enabled_skills.is_empty() {
         let low_q = user_text.to_ascii_lowercase();
         let mut matched_slugs = BTreeSet::new();
         out.push_str("\n### Profile Skills\n");
-        for sk in &detail.skills {
+        for sk in &enabled_skills {
             out.push_str(&format!("- **{}** (`{}`): {}\n", sk.name, sk.slug, sk.description));
             let name_hit = low_q.contains(&sk.name.to_ascii_lowercase())
                 || low_q.contains(&sk.slug.replace('-', " "));
@@ -835,11 +896,11 @@ pub fn build_profile_prompt_block(paths: &DaemonPaths, user_text: &str) -> Strin
                 .filter(|w| w.len() >= 5)
                 .take(8)
                 .any(|w| low_q.contains(&w.to_ascii_lowercase()));
-            if name_hit || word_hit || detail.skills.len() <= 3 {
+            if name_hit || word_hit || enabled_skills.len() <= 3 {
                 matched_slugs.insert(sk.slug.clone());
             }
         }
-        for sk in detail.skills.iter().filter(|s| matched_slugs.contains(&s.slug)).take(3) {
+        for sk in enabled_skills.iter().filter(|s| matched_slugs.contains(&s.slug)).take(3) {
             let body: String = sk.content.chars().take(2000).collect();
             out.push_str(&format!("\n#### Skill: {}\n{}\n", sk.name, body));
         }
@@ -863,6 +924,7 @@ pub fn list_active_profile_skill_items(paths: &DaemonPaths) -> Vec<crate::ecosys
     let dir = profile_skills_dir(paths, &pid);
     load_profile_skills(paths, &pid)
         .into_iter()
+        .filter(|s| s.enabled)
         .map(|s| crate::ecosystem::SkillItem {
             name: s.name,
             description: s.description,
@@ -907,6 +969,16 @@ mod tests {
         assert!(block.contains("Rust Architect"));
         assert!(block.contains("Prefer zero-copy parsers"));
         assert!(block.contains("Gradle CI Cache Fix"));
+
+        // Verify native toggle disabled excludes memory and skill from prompt
+        let mem_id = after_mem.memories[0].id.clone();
+        let toggled_mem = update_profile_memory(&paths, &created.id, &mem_id, Some("Edited mem"), Some(false)).unwrap();
+        assert!(!toggled_mem.memories[0].enabled);
+        let toggled_sk = toggle_profile_skill(&paths, &created.id, "gradle-ci-cache-fix", false).unwrap();
+        assert!(!toggled_sk.skills[0].enabled);
+        let block2 = build_profile_prompt_block(&paths, "help me with gradle ci cache");
+        assert!(!block2.contains("Edited mem"));
+        assert!(!block2.contains("Gradle CI Cache Fix"));
 
         let _ = fs::remove_dir_all(dir);
     }

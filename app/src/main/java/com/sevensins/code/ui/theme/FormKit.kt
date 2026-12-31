@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,12 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -317,6 +320,125 @@ fun FormList(modifier: Modifier = Modifier, build: FormScope.() -> Unit) {
         val footer = scope.footerContent
         if (footer != null) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { footer() }
+        }
+    }
+}
+
+/*
+ * Unified Action Card & Compact Pill Buttons (matches Custom Provider style everywhere).
+ * Use FormActionPill + FormActionCard for every list card that has actions (Test, Usage,
+ * Activate, Preview, Edit, Delete, Logout, Start/Stop) so button sizing & layout stay identical.
+ */
+
+@Composable
+fun FormActionPill(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .heightIn(min = 34.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (loading) {
+            CircularProgressIndicator(strokeWidth = 1.8.dp, color = tint, modifier = Modifier.size(13.dp))
+        } else {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun FormActionCard(
+    index: Int,
+    count: Int,
+    title: String,
+    subtitle: String? = null,
+    subtitleMono: Boolean = false,
+    subtitleMaxLines: Int = 2,
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trailingHeader: (@Composable () -> Unit)? = null,
+    enabledToggle: Boolean? = null,
+    onEnabledToggleChange: ((Boolean) -> Unit)? = null,
+    bodyExtra: (@Composable ColumnScope.() -> Unit)? = null,
+    leftActions: (@Composable RowScope.() -> Unit)? = null,
+    rightActions: (@Composable RowScope.() -> Unit)? = null
+) {
+    val scheme = MaterialTheme.colorScheme
+    ExpressiveSegment(index = index, count = count, selected = selected, onClick = onClick) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (enabledToggle == false) scheme.onSurface.copy(alpha = 0.55f) else scheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            fontFamily = if (subtitleMono) JetBrainsMonoFamily else null,
+                            fontSize = if (subtitleMono) 11.sp else 12.5.sp,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = subtitleMaxLines,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (trailingHeader != null) {
+                    trailingHeader()
+                }
+                if (enabledToggle != null && onEnabledToggleChange != null) {
+                    Switch(checked = enabledToggle, onCheckedChange = onEnabledToggleChange)
+                }
+            }
+
+            if (bodyExtra != null) {
+                bodyExtra()
+            }
+
+            if (leftActions != null || rightActions != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (leftActions != null) leftActions()
+                    Spacer(Modifier.weight(1f))
+                    if (rightActions != null) rightActions()
+                }
+            }
         }
     }
 }

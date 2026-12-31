@@ -663,6 +663,7 @@ data class StructuredMemoryData(
 data class ProfileMemoryItem(
     val id: String,
     val content: String,
+    val enabled: Boolean = true,
     val createdAt: Long = 0L
 )
 
@@ -671,6 +672,7 @@ data class ProfileSkillItem(
     val name: String,
     val description: String = "",
     val content: String = "",
+    val enabled: Boolean = true,
     val learnedFrom: String = "",
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L

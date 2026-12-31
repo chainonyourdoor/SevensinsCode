@@ -1583,6 +1583,21 @@ class DaemonClient(
                 parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
         }
 
+    suspend fun updateProfileMemory(
+        id: String,
+        memId: String,
+        content: String? = null,
+        enabled: Boolean? = null
+    ): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> {
+        val body = JSONObject()
+        if (content != null) body.put("content", content)
+        if (enabled != null) body.put("enabled", enabled)
+        return apiRequest("PUT", "/api/profiles/${enc(id)}/memories/${enc(memId)}", body).map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
+    }
+
     suspend fun deleteProfileMemory(id: String, memId: String): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
         apiRequest("DELETE", "/api/profiles/${enc(id)}/memories/${enc(memId)}").map { o ->
             parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
@@ -1594,18 +1609,34 @@ class DaemonClient(
         slug: String?,
         name: String,
         description: String,
-        content: String
+        content: String,
+        enabled: Boolean? = null
     ): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> {
         val body = JSONObject()
             .put("name", name)
             .put("description", description)
             .put("content", content)
         if (!slug.isNullOrBlank()) body.put("slug", slug)
+        if (enabled != null) body.put("enabled", enabled)
         return apiRequest("POST", "/api/profiles/${enc(id)}/skills", body).map { o ->
             parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
                 parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
         }
     }
+
+    suspend fun toggleProfileSkill(
+        id: String,
+        slug: String,
+        enabled: Boolean
+    ): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
+        apiRequest(
+            "PUT",
+            "/api/profiles/${enc(id)}/skills/${enc(slug)}",
+            JSONObject().put("enabled", enabled)
+        ).map { o ->
+            parseProfileDetail(o.optJSONObject("profile") ?: JSONObject()) to
+                parseProfilesOverview(o.optJSONObject("overview") ?: JSONObject())
+        }
 
     suspend fun deleteProfileSkill(id: String, slug: String): Result<Pair<AgentProfileDetail, ProfilesOverviewData>> =
         apiRequest("DELETE", "/api/profiles/${enc(id)}/skills/${enc(slug)}").map { o ->
@@ -2180,6 +2211,7 @@ class DaemonClient(
                         ProfileMemoryItem(
                             id = m.optString("id", ""),
                             content = m.optString("content", ""),
+                            enabled = m.optBoolean("enabled", true),
                             createdAt = m.optLong("created_at", 0L)
                         )
                     )
@@ -2197,6 +2229,7 @@ class DaemonClient(
                             name = s.optString("name", ""),
                             description = s.optString("description", ""),
                             content = s.optString("content", ""),
+                            enabled = s.optBoolean("enabled", true),
                             learnedFrom = s.optString("learned_from", ""),
                             createdAt = s.optLong("created_at", 0L),
                             updatedAt = s.optLong("updated_at", 0L)

@@ -6,24 +6,30 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -32,33 +38,44 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.AgentProfileDetail
 import com.sevensins.code.data.AgentProfileSummary
 import com.sevensins.code.data.PendingSkillProposal
+import com.sevensins.code.data.ProfileMemoryItem
+import com.sevensins.code.data.ProfileSkillItem
 import com.sevensins.code.data.ProfilesOverviewData
 import com.sevensins.code.ui.theme.BadgeTone
 import com.sevensins.code.ui.theme.ExpressiveCard
 import com.sevensins.code.ui.theme.ExpressiveIconBadge
+import com.sevensins.code.ui.theme.ExpressiveNavRow
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
+import com.sevensins.code.ui.theme.FormActionCard
+import com.sevensins.code.ui.theme.FormActionPill
 import com.sevensins.code.ui.theme.FormFieldTitle
 import com.sevensins.code.ui.theme.FormList
 import com.sevensins.code.ui.theme.FormPrimaryButton
-import com.sevensins.code.ui.theme.FormSegmentBar
 import com.sevensins.code.ui.theme.FormStatusChip
 import com.sevensins.code.ui.theme.FormTextField
-import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
+import com.sevensins.code.ui.theme.SettingsSegmentGap
+
+internal enum class ProfileSubRoute {
+    HUB,
+    DETAIL,
+    MEMORY,
+    SKILLS
+}
+
+// ─── 1) Profiles Hub (Unified FormActionCard pill style matching Custom Provider) ─
 
 @Composable
 internal fun AgentProfilesHubPage(
@@ -68,7 +85,7 @@ internal fun AgentProfilesHubPage(
     onRefresh: () -> Unit,
     onCreateProfile: (name: String, description: String, autoLearnSkills: Boolean) -> Unit,
     onActivateProfile: (String) -> Unit,
-    onEditProfile: (String) -> Unit,
+    onOpenProfile: (String) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onApproveSkill: (String) -> Unit,
     onDismissSkill: (String) -> Unit
@@ -83,7 +100,7 @@ internal fun AgentProfilesHubPage(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Delete Agent Profile?") },
-            text = { Text("Delete '${target.name}' along with its SOUL.md, AGENTS.md, memory, and skills?") },
+            text = { Text("Delete '${target.name}' and its SOUL.md, AGENTS.md, memory, and skills from Linux?") },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteProfile(target.id)
@@ -143,15 +160,15 @@ internal fun AgentProfilesHubPage(
 
     if (overview.pendingSkills.isNotEmpty()) {
         ExpressiveSectionLabel("Pending Learned Skills (${overview.pendingSkills.size})")
-        FormList {
-            overview.pendingSkills.forEach { prop ->
-                section {
-                    PendingSkillInlineRow(
-                        proposal = prop,
-                        onApprove = { onApproveSkill(prop.id) },
-                        onDismiss = { onDismissSkill(prop.id) }
-                    )
-                }
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+            overview.pendingSkills.forEachIndexed { idx, prop ->
+                PendingSkillActionCard(
+                    index = idx,
+                    count = overview.pendingSkills.size,
+                    proposal = prop,
+                    onApprove = { onApproveSkill(prop.id) },
+                    onDismiss = { onDismissSkill(prop.id) }
+                )
             }
         }
     }
@@ -169,350 +186,567 @@ internal fun AgentProfilesHubPage(
         return
     }
 
-    FormList {
-        overview.profiles.forEach { prof ->
-            section(
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        overview.profiles.forEachIndexed { idx, prof ->
+            val sub = buildString {
+                if (prof.description.isNotBlank()) {
+                    append(prof.description)
+                    append(" · ")
+                }
+                append("${prof.memoriesCount} memory · ${prof.skillsCount} skill(s)")
+            }
+            FormActionCard(
+                index = idx,
+                count = overview.profiles.size,
+                title = prof.name,
+                subtitle = sub,
+                subtitleMono = true,
                 selected = prof.active,
-                onClick = { onEditProfile(prof.id) }
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ExpressiveIconBadge(
-                        icon = Icons.Rounded.SmartToy,
-                        tone = if (prof.active) BadgeTone.PRIMARY else BadgeTone.SECONDARY
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                onClick = { onOpenProfile(prof.id) },
+                trailingHeader = if (prof.active) {
+                    {
+                        Surface(
+                            shape = CircleShape,
+                            color = statusColors.success.copy(alpha = 0.16f)
                         ) {
                             Text(
-                                text = prof.name,
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Active",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (prof.active) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = statusColors.success.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = "Active",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = statusColors.success,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
-                        if (prof.description.isNotBlank()) {
-                            Text(
-                                text = prof.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = statusColors.success,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                             )
                         }
-                        Text(
-                            text = "${prof.memoriesCount} memory · ${prof.skillsCount} skill(s)" +
-                                if (prof.autoLearnSkills) " · Auto-learn on" else " · Auto-learn off",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceVariant
-                        )
                     }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                } else null,
+                leftActions = {
                     if (!prof.active) {
-                        FormTonalButton(
-                            label = "Activate",
+                        FormActionPill(
                             icon = Icons.Rounded.Check,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onActivateProfile(prof.id) }
-                        )
+                            label = "Activate",
+                            tint = scheme.primary
+                        ) { onActivateProfile(prof.id) }
                     }
-                    FormTonalButton(
-                        label = "Configure",
+                },
+                rightActions = {
+                    FormActionPill(
                         icon = Icons.Rounded.Edit,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onEditProfile(prof.id) }
-                    )
+                        label = "Configure",
+                        tint = scheme.onSurface
+                    ) { onOpenProfile(prof.id) }
                     if (overview.profiles.size > 1) {
-                        IconButton(onClick = { confirmDelete = prof }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete profile", tint = scheme.error)
-                        }
+                        FormActionPill(
+                            icon = Icons.Rounded.Delete,
+                            label = "Delete",
+                            tint = scheme.error
+                        ) { confirmDelete = prof }
                     }
                 }
-            }
+            )
         }
     }
 }
 
+// ─── 2) Profile Detail Hub (Card Menus: SOUL.md dialog, AGENTS.md dialog, Memory page, Skills page) ─
+
 @Composable
-internal fun AgentProfileEditorPage(
+internal fun AgentProfileDetailPage(
     detail: AgentProfileDetail,
-    pendingSkills: List<PendingSkillProposal>,
+    pendingSkillsCount: Int,
     onUpdateMeta: (id: String, name: String, description: String, autoLearnSkills: Boolean) -> Unit,
     onSaveFile: (id: String, target: String, content: String) -> Unit,
+    onOpenMemoryPage: () -> Unit,
+    onOpenSkillsPage: () -> Unit
+) {
+    var nameDraft by remember(detail.id, detail.name) { mutableStateOf(detail.name) }
+    var descDraft by remember(detail.id, detail.description) { mutableStateOf(detail.description) }
+    var autoLearnDraft by remember(detail.id, detail.autoLearnSkills) { mutableStateOf(detail.autoLearnSkills) }
+    var editingDoc by remember(detail.id) { mutableStateOf<String?>(null) } // "soul" | "agents" | null
+
+    val metaDirty = nameDraft.trim() != detail.name || descDraft.trim() != detail.description
+    val enabledMemCount = detail.memories.count { it.enabled }
+    val enabledSkillCount = detail.skills.count { it.enabled }
+
+    if (editingDoc != null) {
+        val isSoul = editingDoc == "soul"
+        ProfileMarkdownEditorDialog(
+            title = if (isSoul) "SOUL.md" else "AGENTS.md",
+            subtitle = if (isSoul) {
+                "/var/lib/sevensinscode/profiles/${detail.id}/SOUL.md"
+            } else {
+                "/var/lib/sevensinscode/profiles/${detail.id}/AGENTS.md"
+            },
+            initialContent = if (isSoul) detail.soul else detail.agents,
+            placeholder = if (isSoul) {
+                "# SOUL.md\nDefine personality, tone, and principles…"
+            } else {
+                "# AGENTS.md\nDefine operating rules, coding workflow, and verification habits…"
+            },
+            onDismiss = { editingDoc = null },
+            onSave = { content ->
+                onSaveFile(detail.id, editingDoc!!, content)
+                editingDoc = null
+            }
+        )
+    }
+
+    ExpressiveSectionLabel("Profile Identity")
+    FormList {
+        section("Profile name") {
+            FormTextField(nameDraft, "Agent name") { nameDraft = it }
+        }
+        section("Description") {
+            FormTextField(descDraft, "Short description of role") { descDraft = it }
+        }
+        switchRow(
+            title = "Auto-learn skills",
+            subtitle = "Propose newly learned reusable skills with an Add / Dismiss card in chat",
+            checked = autoLearnDraft,
+            onCheckedChange = {
+                autoLearnDraft = it
+                onUpdateMeta(detail.id, nameDraft.trim().ifBlank { detail.name }, descDraft.trim(), it)
+            }
+        )
+        if (metaDirty) {
+            footer {
+                FormPrimaryButton(
+                    label = "Save profile details",
+                    icon = Icons.Rounded.Check,
+                    enabled = nameDraft.isNotBlank(),
+                    onClick = {
+                        onUpdateMeta(detail.id, nameDraft.trim(), descDraft.trim(), autoLearnDraft)
+                    }
+                )
+            }
+        }
+    }
+
+    ExpressiveSectionLabel("Configuration")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        ExpressiveNavRow(
+            index = 0,
+            count = 4,
+            title = "SOUL.md",
+            subtitle = firstPreviewLine(detail.soul, "Tap to edit persona, voice & core principles"),
+            icon = Icons.Rounded.Psychology,
+            tone = BadgeTone.PRIMARY,
+            badgeText = if (detail.soul.isBlank()) "Empty" else null,
+            onClick = { editingDoc = "soul" }
+        )
+        ExpressiveNavRow(
+            index = 1,
+            count = 4,
+            title = "AGENTS.md",
+            subtitle = firstPreviewLine(detail.agents, "Tap to edit operating rules & coding workflow"),
+            icon = Icons.Rounded.Description,
+            tone = BadgeTone.SECONDARY,
+            badgeText = if (detail.agents.isBlank()) "Empty" else null,
+            onClick = { editingDoc = "agents" }
+        )
+        ExpressiveNavRow(
+            index = 2,
+            count = 4,
+            title = "Memory",
+            subtitle = if (detail.memories.isEmpty()) "No profile memories saved yet"
+            else "$enabledMemCount enabled · ${detail.memories.size} total",
+            icon = Icons.Rounded.BookmarkBorder,
+            tone = BadgeTone.TERTIARY,
+            badgeText = "${detail.memories.size}",
+            onClick = onOpenMemoryPage
+        )
+        ExpressiveNavRow(
+            index = 3,
+            count = 4,
+            title = "Skills",
+            subtitle = if (detail.skills.isEmpty()) "No skills installed yet · auto-learn proposals appear here"
+            else "$enabledSkillCount enabled · ${detail.skills.size} total",
+            icon = Icons.Rounded.AutoAwesome,
+            tone = BadgeTone.PRIMARY,
+            badgeText = if (pendingSkillsCount > 0) "$pendingSkillsCount new" else "${detail.skills.size}",
+            onClick = onOpenSkillsPage
+        )
+    }
+}
+
+// ─── 3) Dedicated Memory Sub-Page (Top-right Switch + Edit & Delete Pills) ──
+
+@Composable
+internal fun AgentProfileMemoryPage(
+    detail: AgentProfileDetail,
+    showAddDialog: Boolean,
+    onDismissAddDialog: () -> Unit,
+    onOpenAddDialog: () -> Unit,
     onAddMemory: (id: String, content: String) -> Unit,
-    onDeleteMemory: (id: String, memId: String) -> Unit,
+    onUpdateMemory: (id: String, memId: String, content: String?, enabled: Boolean?) -> Unit,
+    onDeleteMemory: (id: String, memId: String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var editingMemory by remember { mutableStateOf<ProfileMemoryItem?>(null) }
+    var confirmDelete by remember { mutableStateOf<ProfileMemoryItem?>(null) }
+
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete memory?") },
+            text = { Text(target.content.take(180)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteMemory(detail.id, target.id)
+                    confirmDelete = null
+                }) { Text("Delete", color = scheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddDialog || editingMemory != null) {
+        val target = editingMemory
+        var draft by remember(target?.id, showAddDialog) { mutableStateOf(target?.content.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = {
+                editingMemory = null
+                onDismissAddDialog()
+            },
+            title = { Text(if (target == null) "Add Memory" else "Edit Memory") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FormFieldTitle("Synced directly to MEMORY.md on Linux")
+                    FormTextField(
+                        value = draft,
+                        placeholder = "Fact, preference, or standing instruction…",
+                        singleLine = false,
+                        minLines = 4,
+                        maxLines = 10
+                    ) { draft = it }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.isNotBlank(),
+                    onClick = {
+                        if (target == null) {
+                            onAddMemory(detail.id, draft.trim())
+                        } else {
+                            onUpdateMemory(detail.id, target.id, draft.trim(), null)
+                        }
+                        editingMemory = null
+                        onDismissAddDialog()
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    editingMemory = null
+                    onDismissAddDialog()
+                }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (detail.memories.isEmpty()) {
+        ExpressiveCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ExpressiveIconBadge(icon = Icons.Rounded.BookmarkBorder, tone = BadgeTone.TERTIARY, size = 48.dp)
+                Text("No memories in ${detail.name}", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                Text(
+                    text = "Add persistent facts, preferences, or standing rules synced directly to Linux.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(onClick = onOpenAddDialog, shape = CircleShape) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Memory")
+                }
+            }
+        }
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        detail.memories.forEachIndexed { idx, mem ->
+            FormActionCard(
+                index = idx,
+                count = detail.memories.size,
+                title = mem.content,
+                subtitle = if (mem.enabled) "Active in prompts & MEMORY.md" else "Disabled (paused)",
+                subtitleMono = true,
+                enabledToggle = mem.enabled,
+                onEnabledToggleChange = { checked ->
+                    onUpdateMemory(detail.id, mem.id, null, checked)
+                },
+                rightActions = {
+                    FormActionPill(
+                        icon = Icons.Rounded.Edit,
+                        label = "Edit",
+                        tint = scheme.onSurface
+                    ) { editingMemory = mem }
+                    FormActionPill(
+                        icon = Icons.Rounded.Delete,
+                        label = "Delete",
+                        tint = scheme.error
+                    ) { confirmDelete = mem }
+                }
+            )
+        }
+    }
+}
+
+// ─── 4) Dedicated Skills Sub-Page (Top-right Switch + Preview / Edit / Delete Pills) ─
+
+@Composable
+internal fun AgentProfileSkillsPage(
+    detail: AgentProfileDetail,
+    pendingSkills: List<PendingSkillProposal>,
+    showAddDialog: Boolean,
+    onDismissAddDialog: () -> Unit,
+    onOpenAddDialog: () -> Unit,
     onUpsertSkill: (id: String, slug: String?, name: String, description: String, content: String) -> Unit,
+    onToggleSkill: (id: String, slug: String, enabled: Boolean) -> Unit,
     onDeleteSkill: (id: String, slug: String) -> Unit,
     onApproveSkill: (String) -> Unit,
     onDismissSkill: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    var tab by remember(detail.id) { mutableIntStateOf(0) }
+    var editingSkill by remember { mutableStateOf<ProfileSkillItem?>(null) }
+    var confirmDelete by remember { mutableStateOf<ProfileSkillItem?>(null) }
+    var previewSlug by remember { mutableStateOf<String?>(null) }
 
-    var nameDraft by remember(detail.id, detail.name) { mutableStateOf(detail.name) }
-    var descDraft by remember(detail.id, detail.description) { mutableStateOf(detail.description) }
-    var autoLearnDraft by remember(detail.id, detail.autoLearnSkills) { mutableStateOf(detail.autoLearnSkills) }
-    var soulDraft by remember(detail.id, detail.soul) { mutableStateOf(detail.soul) }
-    var agentsDraft by remember(detail.id, detail.agents) { mutableStateOf(detail.agents) }
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete skill?") },
+            text = { Text("Remove '${target.name}' (SKILL.md) from ${detail.name} on Linux?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteSkill(detail.id, target.slug)
+                    confirmDelete = null
+                }) { Text("Delete", color = scheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
 
-    var newMemory by remember(detail.id) { mutableStateOf("") }
-    var newSkillName by remember(detail.id) { mutableStateOf("") }
-    var newSkillDesc by remember(detail.id) { mutableStateOf("") }
-    var newSkillBody by remember(detail.id) { mutableStateOf("") }
-    var expandedSkillSlug by remember(detail.id) { mutableStateOf<String?>(null) }
+    if (showAddDialog || editingSkill != null) {
+        val target = editingSkill
+        var sName by remember(target?.slug, showAddDialog) { mutableStateOf(target?.name.orEmpty()) }
+        var sDesc by remember(target?.slug, showAddDialog) { mutableStateOf(target?.description.orEmpty()) }
+        var sBody by remember(target?.slug, showAddDialog) { mutableStateOf(target?.content.orEmpty()) }
 
-    FormSegmentBar(
-        options = listOf(0 to "SOUL", 1 to "AGENTS", 2 to "Memory", 3 to "Skills"),
-        selected = tab,
-        onSelect = { tab = it }
-    )
-
-    when (tab) {
-        0 -> {
-            FormList {
-                section("Profile name") {
-                    FormTextField(nameDraft, "Agent name") { nameDraft = it }
+        AlertDialog(
+            onDismissRequest = {
+                editingSkill = null
+                onDismissAddDialog()
+            },
+            title = { Text(if (target == null) "Add Skill" else "Edit Skill") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FormFieldTitle("Skill name")
+                    FormTextField(sName, "e.g. Android Compose Release") { sName = it }
+                    FormFieldTitle("Description")
+                    FormTextField(sDesc, "When should the agent apply this skill?") { sDesc = it }
+                    FormFieldTitle("Instructions (SKILL.md)")
+                    FormTextField(
+                        value = sBody,
+                        placeholder = "Step-by-step reusable instructions…",
+                        mono = true,
+                        singleLine = false,
+                        minLines = 6,
+                        maxLines = 14
+                    ) { sBody = it }
                 }
-                section("Description") {
-                    FormTextField(descDraft, "Short description of role") { descDraft = it }
-                }
-                switchRow(
-                    title = "Auto-learn skills",
-                    subtitle = "Propose newly learned reusable skills with an Add / Dismiss card in chat",
-                    checked = autoLearnDraft,
-                    onCheckedChange = {
-                        autoLearnDraft = it
-                        onUpdateMeta(detail.id, nameDraft.trim().ifBlank { detail.name }, descDraft.trim(), it)
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = sName.isNotBlank() && sBody.isNotBlank(),
+                    onClick = {
+                        onUpsertSkill(detail.id, target?.slug, sName.trim(), sDesc.trim(), sBody.trim())
+                        editingSkill = null
+                        onDismissAddDialog()
                     }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    editingSkill = null
+                    onDismissAddDialog()
+                }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val profilePending = pendingSkills.filter { it.profileId == detail.id }
+    if (profilePending.isNotEmpty()) {
+        ExpressiveSectionLabel("Awaiting Approval (${profilePending.size})")
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+            profilePending.forEachIndexed { idx, prop ->
+                PendingSkillActionCard(
+                    index = idx,
+                    count = profilePending.size,
+                    proposal = prop,
+                    onApprove = { onApproveSkill(prop.id) },
+                    onDismiss = { onDismissSkill(prop.id) }
                 )
-                section("SOUL.md (Persona & Voice)") {
-                    FormTextField(
-                        value = soulDraft,
-                        placeholder = "# SOUL.md\nDefine personality, tone, and principles…",
-                        mono = true,
-                        singleLine = false,
-                        minLines = 10,
-                        maxLines = 22
-                    ) { soulDraft = it }
-                }
-                footer {
-                    FormPrimaryButton(
-                        label = "Save SOUL & Profile",
-                        icon = Icons.Rounded.Check,
-                        onClick = {
-                            onUpdateMeta(detail.id, nameDraft.trim().ifBlank { detail.name }, descDraft.trim(), autoLearnDraft)
-                            onSaveFile(detail.id, "soul", soulDraft)
-                        }
-                    )
+            }
+        }
+    }
+
+    if (detail.skills.isEmpty()) {
+        ExpressiveCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ExpressiveIconBadge(icon = Icons.Rounded.AutoAwesome, tone = BadgeTone.PRIMARY, size = 48.dp)
+                Text("No skills in ${detail.name}", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                Text(
+                    text = "Add reusable skills manually or approve newly learned skills suggested during chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(onClick = onOpenAddDialog, shape = CircleShape) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Skill")
                 }
             }
         }
+        return
+    }
 
-        1 -> {
-            FormList {
-                section("AGENTS.md (Operating Rules & Workflow)") {
-                    FormTextField(
-                        value = agentsDraft,
-                        placeholder = "# AGENTS.md\nDefine coding rules, verification habits, and tool conventions…",
-                        mono = true,
-                        singleLine = false,
-                        minLines = 12,
-                        maxLines = 24
-                    ) { agentsDraft = it }
-                }
-                footer {
-                    FormPrimaryButton(
-                        label = "Save AGENTS.md",
-                        icon = Icons.Rounded.Check,
-                        onClick = { onSaveFile(detail.id, "agents", agentsDraft) }
-                    )
-                }
-            }
-        }
-
-        2 -> {
-            FormList {
-                section("Add profile memory") {
-                    FormTextField(
-                        value = newMemory,
-                        placeholder = "Fact, preference, or standing instruction for this profile…",
-                        singleLine = false,
-                        minLines = 3,
-                        maxLines = 6
-                    ) { newMemory = it }
-                }
-                footer {
-                    FormPrimaryButton(
-                        label = "Add memory",
-                        icon = Icons.Rounded.Add,
-                        enabled = newMemory.isNotBlank(),
-                        onClick = {
-                            onAddMemory(detail.id, newMemory.trim())
-                            newMemory = ""
-                        }
-                    )
-                }
-            }
-
-            if (detail.memories.isNotEmpty()) {
-                ExpressiveSectionLabel("Saved Profile Memory (${detail.memories.size})")
-                FormList {
-                    detail.memories.forEach { m ->
-                        section {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = m.content,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = scheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { onDeleteMemory(detail.id, m.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.error)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        3 -> {
-            val profilePending = pendingSkills.filter { it.profileId == detail.id }
-            if (profilePending.isNotEmpty()) {
-                ExpressiveSectionLabel("Awaiting Approval (${profilePending.size})")
-                FormList {
-                    profilePending.forEach { prop ->
-                        section {
-                            PendingSkillInlineRow(
-                                proposal = prop,
-                                onApprove = { onApproveSkill(prop.id) },
-                                onDismiss = { onDismissSkill(prop.id) }
+    ExpressiveSectionLabel("Installed Skills (${detail.skills.size})")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        detail.skills.forEachIndexed { idx, sk ->
+            val previewing = previewSlug == sk.slug
+            FormActionCard(
+                index = idx,
+                count = detail.skills.size,
+                title = sk.name,
+                subtitle = sk.description.ifBlank { sk.slug },
+                enabledToggle = sk.enabled,
+                onEnabledToggleChange = { checked ->
+                    onToggleSkill(detail.id, sk.slug, checked)
+                },
+                bodyExtra = if (previewing && sk.content.isNotBlank()) {
+                    {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = sk.content,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = scheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
                             )
                         }
                     }
+                } else null,
+                leftActions = {
+                    FormActionPill(
+                        icon = if (previewing) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        label = if (previewing) "Hide" else "Preview",
+                        tint = scheme.primary
+                    ) { previewSlug = if (previewing) null else sk.slug }
+                },
+                rightActions = {
+                    FormActionPill(
+                        icon = Icons.Rounded.Edit,
+                        label = "Edit",
+                        tint = scheme.onSurface
+                    ) { editingSkill = sk }
+                    FormActionPill(
+                        icon = Icons.Rounded.Delete,
+                        label = "Delete",
+                        tint = scheme.error
+                    ) { confirmDelete = sk }
                 }
-            }
-
-            ExpressiveSectionLabel("Installed Skills (${detail.skills.size})")
-            if (detail.skills.isEmpty()) {
-                ExpressiveCard {
-                    Text(
-                        text = "No skills in this profile yet. Add one below or approve skills learned during chat.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            } else {
-                FormList {
-                    detail.skills.forEach { sk ->
-                        val expanded = expandedSkillSlug == sk.slug
-                        section(onClick = { expandedSkillSlug = if (expanded) null else sk.slug }) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(sk.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
-                                    if (sk.description.isNotBlank()) {
-                                        Text(sk.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                                    }
-                                }
-                                Icon(
-                                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = null,
-                                    tint = scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                IconButton(onClick = { onDeleteSkill(detail.id, sk.slug) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete skill", tint = scheme.error, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            if (expanded && sk.content.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = scheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = sk.content,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 11.sp,
-                                        lineHeight = 16.sp,
-                                        color = scheme.onSurface,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            ExpressiveSectionLabel("Add Skill Manually")
-            FormList {
-                section("Skill name") {
-                    FormTextField(newSkillName, "e.g. Android Compose Release Checklist") { newSkillName = it }
-                }
-                section("Description") {
-                    FormTextField(newSkillDesc, "When should the agent use this skill?") { newSkillDesc = it }
-                }
-                section("Instructions (SKILL.md)") {
-                    FormTextField(
-                        value = newSkillBody,
-                        placeholder = "Step-by-step instructions, commands, or rules…",
-                        mono = true,
-                        singleLine = false,
-                        minLines = 5,
-                        maxLines = 14
-                    ) { newSkillBody = it }
-                }
-                footer {
-                    FormPrimaryButton(
-                        label = "Add skill to profile",
-                        icon = Icons.Rounded.Add,
-                        enabled = newSkillName.isNotBlank() && newSkillBody.isNotBlank(),
-                        onClick = {
-                            onUpsertSkill(detail.id, null, newSkillName.trim(), newSkillDesc.trim(), newSkillBody.trim())
-                            newSkillName = ""
-                            newSkillDesc = ""
-                            newSkillBody = ""
-                        }
-                    )
-                }
-            }
+            )
         }
     }
 }
 
+// ─── Shared Dialogs & Helpers ───────────────────────────────────────────────
+
 @Composable
-private fun PendingSkillInlineRow(
+private fun ProfileMarkdownEditorDialog(
+    title: String,
+    subtitle: String,
+    initialContent: String,
+    placeholder: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var draft by remember(title, initialContent) { mutableStateOf(initialContent) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title)
+                Text(
+                    text = subtitle,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.5.sp,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FormTextField(
+                    value = draft,
+                    placeholder = placeholder,
+                    mono = true,
+                    singleLine = false,
+                    minLines = 10,
+                    maxLines = 20
+                ) { draft = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(draft) }) { Text("Save") }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (draft.isNotBlank()) {
+                    TextButton(onClick = { draft = "" }) { Text("Clear", color = scheme.error) }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PendingSkillActionCard(
+    index: Int,
+    count: Int,
     proposal: PendingSkillProposal,
     onApprove: () -> Unit,
     onDismiss: () -> Unit
@@ -520,73 +754,63 @@ private fun PendingSkillInlineRow(
     val scheme = MaterialTheme.colorScheme
     var previewOpen by remember(proposal.id) { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(16.dp))
-            Text(
-                text = "New skill has learned",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.primary,
-                modifier = Modifier.weight(1f)
-            )
-            if (proposal.profileName.isNotBlank()) {
-                FormStatusChip(proposal.profileName, ok = true)
-            }
-        }
-        Text(
-            text = proposal.name,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = scheme.onSurface
-        )
-        if (proposal.description.isNotBlank()) {
-            Text(
-                text = proposal.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant
-            )
-        }
-        if (proposal.content.isNotBlank()) {
-            Text(
-                text = if (previewOpen) "Hide instructions" else "Preview instructions",
-                style = MaterialTheme.typography.labelMedium,
-                color = scheme.primary,
-                modifier = Modifier.clickable { previewOpen = !previewOpen }
-            )
-            if (previewOpen) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = scheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = proposal.content,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = scheme.onSurface,
-                        modifier = Modifier.padding(10.dp)
-                    )
+    FormActionCard(
+        index = index,
+        count = count,
+        title = proposal.name,
+        subtitle = proposal.description.ifBlank { "New skill has learned" },
+        trailingHeader = {
+            FormStatusChip("New skill", ok = true)
+        },
+        bodyExtra = if (proposal.content.isNotBlank()) {
+            {
+                Text(
+                    text = if (previewOpen) "Hide instructions" else "Preview instructions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.primary,
+                    modifier = Modifier.clickable { previewOpen = !previewOpen }
+                )
+                if (previewOpen) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = scheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = proposal.content,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = scheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FormTonalButton(
-                label = "Dismiss",
+        } else null,
+        leftActions = {
+            FormActionPill(
                 icon = Icons.Rounded.Close,
-                modifier = Modifier.weight(1f),
-                onClick = onDismiss
-            )
-            FormPrimaryButton(
-                label = "Add",
+                label = "Dismiss",
+                tint = scheme.onSurfaceVariant
+            ) { onDismiss() }
+        },
+        rightActions = {
+            FormActionPill(
                 icon = Icons.Rounded.Add,
-                modifier = Modifier.weight(1f),
-                onClick = onApprove
-            )
+                label = "Add",
+                tint = scheme.primary
+            ) { onApprove() }
         }
-    }
+    )
+}
+
+private fun firstPreviewLine(markdown: String, fallback: String): String {
+    val line = markdown
+        .lines()
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+        ?.removePrefix("- ")
+        ?.trim()
+    return if (line.isNullOrBlank()) fallback else line
 }
