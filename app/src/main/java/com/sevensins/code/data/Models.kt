@@ -458,9 +458,13 @@ data class AgyAccountItem(
 
 data class AgyOverviewData(
     val installed: Boolean = false,
+    val installedVersion: String? = null,
+    val latestVersion: String? = null,
+    val updateAvailable: Boolean = false,
     val activeProfileId: String? = null,
     val accounts: List<AgyAccountItem> = emptyList(),
-    val modelsCount: Int = 0
+    val modelsCount: Int = 0,
+    val job: EnvToolJobData? = null
 )
 
 data class AgyOAuthStateData(

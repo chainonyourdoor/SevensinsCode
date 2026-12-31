@@ -1,5 +1,5 @@
-use super::AppState;
-use crate::agy;
+use super::{AppState, ToolJobState};
+use crate::agy::{self, AGY_PROVIDER_ID};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
@@ -8,8 +8,96 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-pub(super) async fn get_agy_overview(State(state): State<AppState>) -> impl IntoResponse {
-    Json(agy::build_overview(&state.paths).await).into_response()
+#[derive(Deserialize)]
+pub(super) struct OverviewQuery {
+    #[serde(default)]
+    check_updates: Option<String>,
+}
+
+pub(super) async fn get_agy_overview(
+    State(state): State<AppState>,
+    Query(q): Query<OverviewQuery>,
+) -> impl IntoResponse {
+    let check_updates = matches!(
+        q.check_updates.as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
+    Json(agy::build_overview(&state.paths, &state.http, check_updates, &state.tool_jobs).await)
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct BinaryActionBody {
+    action: String, // "install" | "update" | "uninstall"
+}
+
+pub(super) async fn run_agy_binary_action(
+    State(state): State<AppState>,
+    Json(body): Json<BinaryActionBody>,
+) -> impl IntoResponse {
+    let action = body.action.trim().to_ascii_lowercase();
+    if !matches!(action.as_str(), "install" | "update" | "uninstall") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "action must be install, update, or uninstall" })),
+        )
+            .into_response();
+    }
+
+    {
+        let mut jobs = state.tool_jobs.lock().unwrap();
+        if let Some(existing) = jobs.get(AGY_PROVIDER_ID) {
+            if existing.status == "running" {
+                return Json(json!({ "ok": true, "already_running": true, "job": existing }))
+                    .into_response();
+            }
+        }
+        jobs.insert(
+            AGY_PROVIDER_ID.to_string(),
+            ToolJobState {
+                tool_id: AGY_PROVIDER_ID.to_string(),
+                action: action.clone(),
+                status: "running".to_string(),
+                phase: "Starting...".to_string(),
+                progress: 0.03,
+                log: String::new(),
+                error: None,
+            },
+        );
+    }
+
+    let paths = state.paths.clone();
+    let http = state.http.clone();
+    let jobs = state.tool_jobs.clone();
+    let engine = state.engine.clone();
+    let action_bg = action.clone();
+
+    tokio::spawn(async move {
+        let res: Result<(), String> = if action_bg == "uninstall" {
+            agy::uninstall_binary(&paths, &jobs).await
+        } else {
+            agy::install_or_update_binary(&paths, &http, &jobs, &action_bg)
+                .await
+                .map(|_| ())
+        };
+        engine.agy_acp.reset().await;
+        if let Err(err) = res {
+            if let Ok(mut map) = jobs.lock() {
+                if let Some(j) = map.get_mut(AGY_PROVIDER_ID) {
+                    j.status = "error".to_string();
+                    j.phase = "Failed".to_string();
+                    j.error = Some(err.clone());
+                    if !j.log.is_empty() {
+                        j.log.push('\n');
+                    }
+                    j.log.push_str(&err);
+                }
+            }
+        }
+        engine.broadcast_state().await;
+    });
+
+    Json(json!({ "ok": true, "action": action })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -28,7 +116,7 @@ pub(super) async fn switch_agy_account(
             state.engine.broadcast_state().await;
             Json(json!({
                 "ok": true,
-                "overview": agy::build_overview(&state.paths).await
+                "overview": agy::build_overview(&state.paths, &state.http, false, &state.tool_jobs).await
             }))
             .into_response()
         }
@@ -45,7 +133,7 @@ pub(super) async fn logout_agy_account(
     state.engine.broadcast_state().await;
     Json(json!({
         "ok": true,
-        "overview": agy::build_overview(&state.paths).await
+        "overview": agy::build_overview(&state.paths, &state.http, false, &state.tool_jobs).await
     }))
     .into_response()
 }
@@ -111,7 +199,7 @@ pub(super) async fn import_agy_vault(
             Json(json!({
                 "ok": true,
                 "imported_count": count,
-                "overview": agy::build_overview(&state.paths).await
+                "overview": agy::build_overview(&state.paths, &state.http, false, &state.tool_jobs).await
             }))
             .into_response()
         }

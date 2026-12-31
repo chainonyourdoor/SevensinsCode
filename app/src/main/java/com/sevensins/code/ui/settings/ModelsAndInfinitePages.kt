@@ -184,7 +184,7 @@ internal fun ModelsProvidersHubPage(
             count = 2,
             title = "Agy Account",
             subtitle = when {
-                !agyOverview.installed -> "Antigravity CLI (agy) not detected in container"
+                !agyOverview.installed -> "Agy binary not installed · tap to install"
                 activeAgy != null -> "${activeAgy.email} · ${agyOverview.accounts.size} account(s)"
                 else -> "Sign in with Google or restore backup to use Antigravity models"
             },
@@ -1751,12 +1751,15 @@ private fun ModelSearchPickerDialog(
 @Composable
 internal fun AgyAccountsPage(
     overview: AgyOverviewData,
+    agyJob: EnvToolJobData?,
+    checkingUpdates: Boolean,
     oauth: AgyOAuthStateData,
     quota: AgyQuotaData,
     showAddDialog: Boolean,
     onDismissAddDialog: () -> Unit,
     onOpenAddDialog: () -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: (Boolean) -> Unit,
+    onRunBinaryAction: (String) -> Unit,
     onSwitchAccount: (String) -> Unit,
     onLogoutAccount: (String) -> Unit,
     onFetchUsage: (String?) -> Unit,
@@ -1769,11 +1772,32 @@ internal fun AgyAccountsPage(
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
     var confirmLogout by remember { mutableStateOf<AgyAccountItem?>(null) }
+    var confirmUninstall by remember { mutableStateOf(false) }
     var showQuotaSheet by remember { mutableStateOf(false) }
     var quotaTargetProfileId by remember { mutableStateOf<String?>(null) }
+    val activeJob = agyJob ?: overview.job
+    val showProgressCard = activeJob != null && (activeJob.status == "running" || activeJob.status == "error")
+    val isBusy = activeJob?.status == "running"
 
     LaunchedEffect(Unit) {
-        onRefresh()
+        onRefresh(true)
+    }
+
+    if (confirmUninstall) {
+        AlertDialog(
+            onDismissRequest = { confirmUninstall = false },
+            title = { Text("Remove Agy Binary?") },
+            text = { Text("Removes only the standalone agy binary from this container. Your signed-in account backup stays preserved.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUninstall = false
+                    onRunBinaryAction("uninstall")
+                }) { Text("Uninstall", color = scheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUninstall = false }) { Text("Cancel") }
+            }
+        )
     }
 
     confirmLogout?.let { target ->
@@ -1819,23 +1843,198 @@ internal fun AgyAccountsPage(
         )
     }
 
-    if (!overview.installed) {
-        ExpressiveCard {
-            Row(
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        ExpressiveSectionLabel("Agy Binary")
+        TextButton(
+            onClick = { onRefresh(true) },
+            enabled = !checkingUpdates && !isBusy
+        ) {
+            if (checkingUpdates) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Checking…")
+            } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Check updates")
+            }
+        }
+    }
+
+    val binSegCount = if (showProgressCard) 2 else 1
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        ExpressiveSegment(index = 0, count = binSegCount) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = scheme.error)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Antigravity CLI (agy) not found", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                    Text(
-                        text = "Install the agy CLI inside this Linux container first to sign in and use Antigravity models.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ExpressiveIconBadge(
+                        icon = Icons.Rounded.Bolt,
+                        tone = if (overview.installed) BadgeTone.PRIMARY else BadgeTone.SECONDARY
                     )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Standalone agy binary",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = if (overview.installed) {
+                                "Installed in /usr/local/bin/agy · idle when not using Agy models"
+                            } else {
+                                "Required only when using Agy models (0 overhead when idle)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (overview.installed && !overview.installedVersion.isNullOrBlank()) {
+                    val verText = if (overview.updateAvailable && !overview.latestVersion.isNullOrBlank()) {
+                        "v${overview.installedVersion} → v${overview.latestVersion}"
+                    } else {
+                        "v${overview.installedVersion}"
+                    }
+                    Text(
+                        text = verText,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = if (overview.updateAvailable) scheme.primary else scheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!overview.installed) {
+                        FormActionPill(
+                            icon = Icons.Rounded.Download,
+                            label = if (isBusy) "Installing…" else "Install binary",
+                            tint = scheme.primary,
+                            containerColor = scheme.surfaceContainerHigh,
+                            loading = isBusy,
+                            enabled = !isBusy
+                        ) { onRunBinaryAction("install") }
+                    } else {
+                        if (overview.updateAvailable) {
+                            FormActionPill(
+                                icon = Icons.Rounded.ArrowUpward,
+                                label = if (isBusy) "Updating…" else "Update",
+                                tint = scheme.primary,
+                                containerColor = scheme.surfaceContainerHigh,
+                                loading = isBusy,
+                                enabled = !isBusy
+                            ) { onRunBinaryAction("update") }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = statusColors.success.copy(alpha = 0.16f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = statusColors.success,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Latest",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusColors.success
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        FormActionPill(
+                            icon = Icons.Rounded.Delete,
+                            label = "Uninstall",
+                            tint = scheme.error,
+                            containerColor = scheme.surfaceContainerHigh,
+                            enabled = !isBusy
+                        ) { confirmUninstall = true }
+                    }
+                }
+            }
+        }
+
+        if (showProgressCard && activeJob != null) {
+            val isErr = activeJob.status == "error"
+            ExpressiveSegment(index = 1, count = binSegCount) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isErr) scheme.errorContainer.copy(alpha = 0.45f) else scheme.surfaceContainerHigh)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isErr) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = scheme.error, modifier = Modifier.size(16.dp))
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = scheme.primary)
+                        }
+                        Text(
+                            text = "${activeJob.action.replaceFirstChar { it.uppercase() }} agy binary · ${activeJob.phase}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isErr) scheme.error else scheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!isErr) {
+                            Text(
+                                text = "${(activeJob.progress * 100).toInt()}%",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = scheme.primary
+                            )
+                        }
+                    }
+                    if (!isErr) {
+                        if (activeJob.progress <= 0.1f) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { activeJob.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    val tailLines = activeJob.log.lines().filter { it.isNotBlank() }.takeLast(4).joinToString("\n")
+                    if (tailLines.isNotBlank()) {
+                        Text(
+                            text = tailLines,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

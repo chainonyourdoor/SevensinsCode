@@ -2256,6 +2256,8 @@ mod tests {
 
     #[tokio::test]
     async fn send_prompt_and_config_do_not_deadlock_when_no_active_session() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = std::env::temp_dir().join(format!("sevensins_deadlock_{}", uuid::Uuid::new_v4()));
         let ws = dir.join("ws");
         std::fs::create_dir_all(&ws).unwrap();

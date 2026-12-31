@@ -1,14 +1,21 @@
 use crate::config::{atomic_write, DaemonPaths};
+use crate::infinite::is_update_available;
 use crate::providers::{ApiMode, CustomProvider};
+use crate::routes::ToolJobState;
+use flate2::read::GzDecoder;
+use futures_util::StreamExt;
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tar::Archive;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
@@ -17,6 +24,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub const AGY_PROVIDER_ID: &str = "agy";
 pub const AGY_PROVIDER_NAME: &str = "Agy Account";
+const AGY_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/wallentx/antigravity-cli-termux/releases/latest";
 
 const AGY_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
 const VAULT_ENTRY_LIMIT: usize = 4 * 1024 * 1024;
@@ -51,6 +60,8 @@ pub struct AgyStateFile {
     pub profile_emails: BTreeMap<String, String>,
     #[serde(default)]
     pub cached_models: Vec<AgyCatalogModel>,
+    #[serde(default)]
+    pub cached_latest_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -814,14 +825,395 @@ pub async fn fetch_agy_usage(paths: &DaemonPaths, profile_id: Option<&str>) -> V
     }
 }
 
-pub async fn build_overview(paths: &DaemonPaths) -> Value {
+fn normalize_version_str(raw: &str) -> Option<String> {
+    let token = raw
+        .split_whitespace()
+        .find(|s| s.chars().any(|c| c.is_ascii_digit()))?
+        .trim()
+        .trim_start_matches('v')
+        .trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
+        .to_string();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+pub async fn detect_installed_version(paths: &DaemonPaths) -> Option<String> {
+    let bin = find_agy_binary(paths)?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(4),
+        Command::new(&bin)
+            .arg("--version")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await;
+    if let Ok(Ok(o)) = out {
+        if o.status.success() {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            if let Some(ver) = normalize_version_str(&stdout) {
+                return Some(ver);
+            }
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            if let Some(ver) = normalize_version_str(&stderr) {
+                return Some(ver);
+            }
+        }
+    }
+    fs::read_to_string(paths.data_dir.join("agy.version"))
+        .ok()
+        .and_then(|s| normalize_version_str(&s))
+}
+
+async fn fetch_latest_agy_release(http: &Client) -> Result<(String, String), String> {
+    let resp = http
+        .get(AGY_RELEASE_API_URL)
+        .header("User-Agent", "SevensinsCode")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Failed checking GitHub release: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub release API returned HTTP {}", resp.status()));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+    let tag = val
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .and_then(normalize_version_str)
+        .unwrap_or_default();
+    let url = val
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().find_map(|asset| {
+                let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
+                if name.ends_with(".tar.gz") {
+                    asset
+                        .get("browser_download_url")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| "No .tar.gz asset found in latest agy release".to_string())?;
+    Ok((tag, url))
+}
+
+fn update_agy_job(
+    jobs: &Arc<StdMutex<HashMap<String, ToolJobState>>>,
+    action: &str,
+    status: &str,
+    phase: &str,
+    progress: f32,
+    log_line: Option<&str>,
+    error: Option<String>,
+) {
+    if let Ok(mut map) = jobs.lock() {
+        let entry = map
+            .entry(AGY_PROVIDER_ID.to_string())
+            .or_insert_with(|| ToolJobState {
+                tool_id: AGY_PROVIDER_ID.to_string(),
+                action: action.to_string(),
+                status: status.to_string(),
+                phase: phase.to_string(),
+                progress,
+                log: String::new(),
+                error: None,
+            });
+        entry.action = action.to_string();
+        entry.status = status.to_string();
+        entry.phase = phase.to_string();
+        entry.progress = progress.clamp(0.0, 1.0);
+        if let Some(line) = log_line {
+            if !entry.log.is_empty() {
+                entry.log.push('\n');
+            }
+            entry.log.push_str(line);
+        }
+        entry.error = error;
+    }
+}
+
+fn extract_agy_binary_from_tgz(archive: &Path, dest: &Path) -> Result<bool, String> {
+    let file = File::open(archive).map_err(|e| format!("Failed opening archive: {e}"))?;
+    let gz = GzDecoder::new(file);
+    let mut tar = Archive::new(gz);
+    let entries = tar
+        .entries()
+        .map_err(|e| format!("Failed reading tar entries: {e}"))?;
+    for entry_res in entries {
+        let mut entry = entry_res.map_err(|e| format!("Invalid tar entry: {e}"))?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry
+            .path()
+            .map_err(|e| format!("Invalid tar entry path: {e}"))?;
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname == "agy.va39" || fname == "agy" {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let tmp = dest.with_extension("tmp");
+            let mut out = File::create(&tmp).map_err(|e| format!("Failed creating temp binary: {e}"))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Failed extracting agy binary: {e}"))?;
+            out.flush().map_err(|e| e.to_string())?;
+            drop(out);
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("Failed chmod agy binary: {e}"))?;
+            fs::rename(&tmp, dest).map_err(|e| format!("Failed installing agy binary: {e}"))?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub async fn install_or_update_binary(
+    paths: &DaemonPaths,
+    http: &Client,
+    jobs: &Arc<StdMutex<HashMap<String, ToolJobState>>>,
+    action: &str,
+) -> Result<String, String> {
+    let _ = paths.ensure_dirs();
+    let _ = fs::create_dir_all(&paths.bin_dir);
+    let tmp_dir = paths.data_dir.join("tmp");
+    let _ = fs::create_dir_all(&tmp_dir);
+
+    update_agy_job(
+        jobs,
+        action,
+        "running",
+        "Checking latest agy binary release...",
+        0.06,
+        Some("Fetching latest release metadata from GitHub..."),
+        None,
+    );
+    let (tag, url) = fetch_latest_agy_release(http).await?;
+    let label_tag = if tag.is_empty() {
+        "latest".to_string()
+    } else {
+        format!("v{tag}")
+    };
+    update_agy_job(
+        jobs,
+        action,
+        "running",
+        &format!("Downloading agy binary ({label_tag})..."),
+        0.12,
+        Some(&format!("Downloading {url}")),
+        None,
+    );
+
+    let resp = http
+        .get(&url)
+        .header("User-Agent", "SevensinsCode")
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download failed with HTTP {}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let archive_path = tmp_dir.join("agy-binary.tar.gz");
+    let mut file = tokio::fs::File::create(&archive_path)
+        .await
+        .map_err(|e| format!("Failed creating temp archive: {e}"))?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut last_logged_mb: u64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Download interrupted: {e}"))?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Disk write error: {e}"))?;
+        downloaded += chunk.len() as u64;
+        let mb = downloaded / (1024 * 1024);
+        if mb > last_logged_mb {
+            last_logged_mb = mb;
+            let prog = if total > 0 {
+                0.12 + 0.66 * (downloaded as f32 / total as f32).min(1.0)
+            } else {
+                (0.12 + (mb as f32 / 180.0) * 0.66).min(0.76)
+            };
+            let phase = if total > 0 {
+                format!(
+                    "Downloading {:.1} / {:.1} MB",
+                    downloaded as f64 / 1_048_576.0,
+                    total as f64 / 1_048_576.0
+                )
+            } else {
+                format!("Downloading {:.1} MB", downloaded as f64 / 1_048_576.0)
+            };
+            update_agy_job(jobs, action, "running", &phase, prog, None, None);
+        }
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+
+    update_agy_job(
+        jobs,
+        action,
+        "running",
+        "Extracting agy binary...",
+        0.82,
+        Some("Extracting standalone agy binary into /usr/local/bin/agy..."),
+        None,
+    );
+
+    let dest = paths.bin_dir.join("agy");
+    let archive_clone = archive_path.clone();
+    let dest_clone = dest.clone();
+    let extracted = tokio::task::spawn_blocking(move || {
+        extract_agy_binary_from_tgz(&archive_clone, &dest_clone)
+    })
+    .await
+    .map_err(|e| format!("Extraction task failed: {e}"))??;
+    let _ = fs::remove_file(&archive_path);
+    if !extracted {
+        return Err("agy binary not found inside release archive".to_string());
+    }
+
+    update_agy_job(
+        jobs,
+        action,
+        "running",
+        "Verifying agy binary...",
+        0.92,
+        Some("Verifying installed binary & refreshing models..."),
+        None,
+    );
+
+    let detected = detect_installed_version(paths).await;
+    let final_ver = detected.clone().or_else(|| {
+        if tag.is_empty() {
+            None
+        } else {
+            Some(tag.clone())
+        }
+    });
+    if let Some(ref v) = final_ver {
+        let _ = atomic_write(&paths.data_dir.join("agy.version"), v.as_bytes(), 0o644);
+    }
+    let mut state = load_agy_state(paths);
+    if !tag.is_empty() {
+        state.cached_latest_version = Some(tag.clone());
+    }
+    save_agy_state(paths, &state);
+
+    if !list_signed_in_accounts(paths).is_empty() {
+        refresh_missing_emails(paths).await;
+        let _ = fetch_and_cache_agy_models(paths).await;
+    }
+
+    let ver_label = final_ver
+        .as_deref()
+        .map(|v| format!("v{v}"))
+        .unwrap_or_else(|| "ready".to_string());
+    let done_phase = if action == "update" {
+        format!("Updated to {ver_label}")
+    } else {
+        format!("Installed {ver_label}")
+    };
+    update_agy_job(
+        jobs,
+        action,
+        "done",
+        &done_phase,
+        1.0,
+        Some(&format!("agy binary ready at {} ({ver_label})", dest.display())),
+        None,
+    );
+    Ok(ver_label)
+}
+
+pub async fn uninstall_binary(
+    paths: &DaemonPaths,
+    jobs: &Arc<StdMutex<HashMap<String, ToolJobState>>>,
+) -> Result<(), String> {
+    update_agy_job(
+        jobs,
+        "uninstall",
+        "running",
+        "Removing agy binary...",
+        0.35,
+        Some("Removing standalone agy binary (keeping saved accounts intact)..."),
+        None,
+    );
+    let candidates = [
+        paths.bin_dir.join("agy"),
+        PathBuf::from("/usr/local/bin/agy"),
+        paths.home_dir.join(".local/bin/agy"),
+    ];
+    let mut removed_any = false;
+    for p in candidates {
+        if p.is_file() {
+            fs::remove_file(&p)
+                .map_err(|e| format!("Failed removing {}: {e}", p.display()))?;
+            removed_any = true;
+        }
+    }
+    let _ = fs::remove_file(paths.data_dir.join("agy.version"));
+    let mut state = load_agy_state(paths);
+    state.cached_models.clear();
+    save_agy_state(paths, &state);
+
+    update_agy_job(
+        jobs,
+        "uninstall",
+        "done",
+        if removed_any {
+            "Removed agy binary"
+        } else {
+            "Already removed"
+        },
+        1.0,
+        Some("agy binary removed; signed-in account vault preserved."),
+        None,
+    );
+    Ok(())
+}
+
+pub async fn build_overview(
+    paths: &DaemonPaths,
+    http: &Client,
+    check_updates: bool,
+    jobs: &Arc<StdMutex<HashMap<String, ToolJobState>>>,
+) -> Value {
     let installed = find_agy_binary(paths).is_some();
+    let installed_version = if installed {
+        detect_installed_version(paths).await
+    } else {
+        None
+    };
     if installed {
         refresh_missing_emails(paths).await;
     }
-    let state = load_agy_state(paths);
+    let mut state = load_agy_state(paths);
+    if check_updates {
+        if let Ok((latest_tag, _)) = fetch_latest_agy_release(http).await {
+            if !latest_tag.is_empty() {
+                state.cached_latest_version = Some(latest_tag);
+                save_agy_state(paths, &state);
+            }
+        }
+    }
+    let latest_version = state.cached_latest_version.clone();
+    let update_available = installed
+        && is_update_available(installed_version.as_deref(), latest_version.as_deref());
     let accounts = list_signed_in_accounts(paths);
-    let models = if !accounts.is_empty() {
+    let models = if installed && !accounts.is_empty() {
         if state.cached_models.is_empty() {
             fetch_and_cache_agy_models(paths).await
         } else {
@@ -830,11 +1222,19 @@ pub async fn build_overview(paths: &DaemonPaths) -> Value {
     } else {
         Vec::new()
     };
+    let job = jobs
+        .lock()
+        .ok()
+        .and_then(|m| m.get(AGY_PROVIDER_ID).cloned());
     json!({
         "installed": installed,
+        "installed_version": installed_version,
+        "latest_version": latest_version,
+        "update_available": update_available,
         "active_profile_id": state.active_profile_id,
         "accounts": accounts,
         "models": models,
+        "job": job,
     })
 }
 
@@ -1467,5 +1867,47 @@ claude-opus-5-5-high          Claude Opus 5.5 (High)
 
         let _ = fs::remove_dir_all(&dir1);
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn extracts_only_standalone_agy_binary_and_normalizes_version() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+
+        assert_eq!(normalize_version_str("v1.6.7\n").as_deref(), Some("1.6.7"));
+        assert_eq!(normalize_version_str("agy version 1.6.6").as_deref(), Some("1.6.6"));
+
+        let dir = std::env::temp_dir().join(format!("sevensinscode-agy-bin-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let tgz = dir.join("release.tar.gz");
+        {
+            let file = File::create(&tgz).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut builder = tar::Builder::new(enc);
+
+            let extra = b"ignore me";
+            let mut h1 = tar::Header::new_gnu();
+            h1.set_size(extra.len() as u64);
+            h1.set_mode(0o644);
+            h1.set_cksum();
+            builder.append_data(&mut h1, "README.txt", &extra[..]).unwrap();
+
+            let bin = b"#!/bin/sh\necho 1.6.7\n";
+            let mut h2 = tar::Header::new_gnu();
+            h2.set_size(bin.len() as u64);
+            h2.set_mode(0o755);
+            h2.set_cksum();
+            builder.append_data(&mut h2, "bin/agy.va39", &bin[..]).unwrap();
+            builder.finish().unwrap();
+        }
+
+        let dest = dir.join("out/agy");
+        assert!(extract_agy_binary_from_tgz(&tgz, &dest).unwrap());
+        assert!(dest.is_file());
+        assert!(!dir.join("out/README.txt").exists());
+        let mode = fs::metadata(&dest).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -219,6 +219,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _agyOverview = MutableStateFlow(AgyOverviewData())
     val agyOverview: StateFlow<AgyOverviewData> = _agyOverview.asStateFlow()
 
+    private val _checkingAgyUpdates = MutableStateFlow(false)
+    val checkingAgyUpdates: StateFlow<Boolean> = _checkingAgyUpdates.asStateFlow()
+
     private val _agyOAuth = MutableStateFlow(AgyOAuthStateData())
     val agyOAuth: StateFlow<AgyOAuthStateData> = _agyOAuth.asStateFlow()
 
@@ -1017,6 +1020,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (justFinished) {
                     daemonClient.getEnvDoctor(false).onSuccess { _envDoctor.value = it }
                     daemonClient.getInfiniteOverview(false).onSuccess { _infiniteOverview.value = it }
+                    daemonClient.getAgyOverview(false).onSuccess { _agyOverview.value = it }
                     daemonClient.refreshState()
                 }
                 if (nextMap.values.none { it.status == "running" }) {
@@ -1318,9 +1322,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── Agy Account (Antigravity CLI OAuth, Vault & Usage) ─────────────────
 
-    fun refreshAgyOverview() {
+    fun refreshAgyOverview(checkUpdates: Boolean = false) {
         viewModelScope.launch {
-            daemonClient.getAgyOverview().onSuccess { _agyOverview.value = it }
+            if (checkUpdates) _checkingAgyUpdates.value = true
+            daemonClient.getAgyOverview(checkUpdates)
+                .onSuccess { _agyOverview.value = it }
+                .onFailure {
+                    if (checkUpdates) showToast(it.message ?: "Could not check Agy updates")
+                }
+            if (checkUpdates) _checkingAgyUpdates.value = false
+        }
+    }
+
+    fun runAgyBinaryAction(action: String) {
+        viewModelScope.launch {
+            daemonClient.runAgyBinaryAction(action)
+                .onSuccess {
+                    val initJob = EnvToolJobData(
+                        toolId = "agy",
+                        action = action,
+                        status = "running",
+                        phase = "Starting…",
+                        progress = 0.04f
+                    )
+                    _envToolJobs.value = _envToolJobs.value + ("agy" to initJob)
+                    startEnvToolJobPolling()
+                }
+                .onFailure { showToast(it.message ?: "Agy binary action failed") }
         }
     }
 

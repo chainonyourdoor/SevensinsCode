@@ -161,6 +161,7 @@ enum class SettingsPage(
 fun SettingsScreen(
     initialPage: SettingsPage? = null,
     agyOverview: AgyOverviewData,
+    checkingAgyUpdates: Boolean,
     agyOAuth: AgyOAuthStateData,
     agyQuota: AgyQuotaData,
     profilesOverview: ProfilesOverviewData,
@@ -212,7 +213,8 @@ fun SettingsScreen(
     onTestProvider: suspend (String) -> ProviderTestResult,
     onDiscoverModels: suspend (id: String?, mode: ProviderApiMode, baseUrl: String, apiKey: String, headers: List<ProviderCustomHeader>) -> ProviderTestResult,
     onSaveFallbackModels: (String) -> Unit,
-    onRefreshAgy: () -> Unit,
+    onRefreshAgy: (Boolean) -> Unit,
+    onRunAgyBinaryAction: (String) -> Unit,
     onSwitchAgyAccount: (String) -> Unit,
     onLogoutAgyAccount: (String) -> Unit,
     onFetchAgyUsage: (String?) -> Unit,
@@ -542,12 +544,15 @@ fun SettingsScreen(
 
                     ModelsSubRoute.AGY_ACCOUNTS -> AgyAccountsPage(
                         overview = agyOverview,
+                        agyJob = envToolJobs["agy"],
+                        checkingUpdates = checkingAgyUpdates,
                         oauth = agyOAuth,
                         quota = agyQuota,
                         showAddDialog = showAddAgyDialog,
                         onDismissAddDialog = { showAddAgyDialog = false },
                         onOpenAddDialog = { showAddAgyDialog = true },
                         onRefresh = onRefreshAgy,
+                        onRunBinaryAction = onRunAgyBinaryAction,
                         onSwitchAccount = onSwitchAgyAccount,
                         onLogoutAccount = onLogoutAgyAccount,
                         onFetchUsage = onFetchAgyUsage,

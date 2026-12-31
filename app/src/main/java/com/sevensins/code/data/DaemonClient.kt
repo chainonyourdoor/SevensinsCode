@@ -797,10 +797,13 @@ class DaemonClient(
     suspend fun refreshInfiniteModels(): Result<List<String>> =
         apiRequest("POST", "/api/infinite/refresh-models").map { parseStringArray(it.optJSONArray("models")) }
 
-    // ─── Agy Account (Antigravity CLI OAuth, Vault & Usage Quota) ───────────
+    // ─── Agy Account (Standalone agy binary + OAuth, Vault & Usage Quota) ──
 
-    suspend fun getAgyOverview(): Result<AgyOverviewData> =
-        apiRequest("GET", "/api/agy/overview").map(::parseAgyOverview)
+    suspend fun getAgyOverview(checkUpdates: Boolean = false): Result<AgyOverviewData> =
+        apiRequest("GET", "/api/agy/overview?check_updates=${if (checkUpdates) "1" else "0"}").map(::parseAgyOverview)
+
+    suspend fun runAgyBinaryAction(action: String): Result<Unit> =
+        apiRequest("POST", "/api/agy/binary/action", JSONObject().put("action", action)).map { Unit }
 
     suspend fun switchAgyAccount(profileId: String): Result<AgyOverviewData> =
         apiRequest("POST", "/api/agy/switch", JSONObject().put("profile_id", profileId)).map {
@@ -1968,11 +1971,27 @@ class DaemonClient(
                 }
             }
         }
+        val jobObj = o.optJSONObject("job")
+        val job = jobObj?.let { j ->
+            EnvToolJobData(
+                toolId = j.optString("tool_id", "agy"),
+                action = j.optString("action", ""),
+                status = j.optString("status", ""),
+                phase = j.optString("phase", ""),
+                progress = j.optDouble("progress", 0.0).toFloat(),
+                log = j.optString("log", ""),
+                error = j.optNullableString("error")
+            )
+        }
         return AgyOverviewData(
             installed = o.optBoolean("installed", false),
+            installedVersion = o.optNullableString("installed_version"),
+            latestVersion = o.optNullableString("latest_version"),
+            updateAvailable = o.optBoolean("update_available", false),
             activeProfileId = o.optNullableString("active_profile_id"),
             accounts = accounts,
-            modelsCount = o.optJSONArray("models")?.length() ?: 0
+            modelsCount = o.optJSONArray("models")?.length() ?: 0,
+            job = job
         )
     }
 

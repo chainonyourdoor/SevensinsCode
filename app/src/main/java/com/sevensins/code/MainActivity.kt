@@ -306,6 +306,7 @@ private fun SevensinsCodeApp(
     val toastMessage by vm.toastMessage.collectAsState()
 
     val agyOverview by vm.agyOverview.collectAsState()
+    val checkingAgyUpdates by vm.checkingAgyUpdates.collectAsState()
     val agyOAuth by vm.agyOAuth.collectAsState()
     val agyQuota by vm.agyQuota.collectAsState()
     val profilesOverview by vm.profilesOverview.collectAsState()
@@ -655,6 +656,7 @@ private fun SevensinsCodeApp(
                     SettingsScreen(
                         initialPage = initialSettingsPage,
                         agyOverview = agyOverview,
+                        checkingAgyUpdates = checkingAgyUpdates,
                         agyOAuth = agyOAuth,
                         agyQuota = agyQuota,
                         profilesOverview = profilesOverview,
@@ -711,6 +713,7 @@ private fun SevensinsCodeApp(
                         onDiscoverModels = vm::discoverProviderModelsDirect,
                         onSaveFallbackModels = vm::saveFallbackModels,
                         onRefreshAgy = vm::refreshAgyOverview,
+                        onRunAgyBinaryAction = vm::runAgyBinaryAction,
                         onSwitchAgyAccount = vm::switchAgyAccount,
                         onLogoutAgyAccount = vm::logoutAgyAccount,
                         onFetchAgyUsage = vm::fetchAgyUsage,
