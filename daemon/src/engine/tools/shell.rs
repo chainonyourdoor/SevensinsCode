@@ -1,6 +1,7 @@
 //! Native Linux shell execution with isolated process groups, clean killpg
 //! cancellation/timeout, secret redaction, and build/test verification tracking.
 
+pub use super::command_risk::{is_destructive_command, is_readonly_command};
 use super::{ToolContext, ToolExecResult};
 use serde_json::Value;
 use std::process::Stdio;
@@ -9,39 +10,6 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const MAX_INLINE_OUTPUT: usize = 16_000;
-
-pub fn is_destructive_command(cmd: &str) -> bool {
-    let lower = cmd.to_ascii_lowercase();
-    lower.contains("rm -rf /")
-        || lower.contains("rm -fr /")
-        || lower.contains("mkfs")
-        || lower.contains("dd if=")
-        || lower.contains(":(){")
-        || lower.contains("shutdown")
-        || lower.contains("reboot")
-        || lower.contains("git push --force")
-        || lower.contains("git push -f")
-        || lower.contains("git reset --hard")
-}
-
-pub fn is_readonly_command(cmd: &str) -> bool {
-    let trimmed = cmd.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('>')
-        || trimmed.contains('|')
-        || trimmed.contains(';')
-        || trimmed.contains("&&")
-        || trimmed.contains("$(")
-        || trimmed.contains('`')
-    {
-        return false;
-    }
-    let first = trimmed.split_whitespace().next().unwrap_or("");
-    matches!(
-        first,
-        "ls" | "pwd" | "cat" | "head" | "tail" | "wc" | "which" | "uname" | "whoami" | "id" | "df" | "free" | "ps" | "rg" | "fd" | "find"
-    )
-}
 
 fn is_verification_command(cmd: &str) -> bool {
     let lower = cmd.to_ascii_lowercase();

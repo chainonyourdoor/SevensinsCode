@@ -2,6 +2,7 @@
 //! and secret redaction for the Sevensins Native Agent Engine.
 
 pub mod codegraph;
+mod command_risk;
 pub mod device_rpc;
 pub mod fs;
 pub mod git;

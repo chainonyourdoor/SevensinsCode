@@ -11,6 +11,7 @@ use crate::config::DaemonPaths;
 use crate::ecosystem::acp_mcp_servers_json;
 use crate::types::{AttachmentRef, PermissionOption, PlanEntry};
 use base64::Engine;
+use crate::engine::tools::shell::is_destructive_command;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -50,6 +51,16 @@ pub enum AgyAcpEvent {
     },
 }
 
+/// Agy tool inputs have no fixed schema, so check every string in them.
+fn any_destructive_string(value: &Value) -> bool {
+    match value {
+        Value::String(s) => is_destructive_command(s),
+        Value::Array(items) => items.iter().any(any_destructive_string),
+        Value::Object(map) => map.values().any(any_destructive_string),
+        _ => false,
+    }
+}
+
 struct AcpProc {
     generation: u64,
     child: Child,
@@ -60,6 +71,7 @@ struct AcpProc {
 struct ActiveTurnSink {
     agy_session_id: String,
     auto_approve: bool,
+    full_access: bool,
     tx: mpsc::UnboundedSender<AgyAcpEvent>,
 }
 
@@ -400,24 +412,30 @@ impl AgyAcpClient {
             }
         }
 
-        let (auto_approve, tx_opt) = {
+        // Same rule as the native engine: destructive actions still ask
+        // unless the session is in Full Access.
+        let destructive = name == "delete"
+            || is_destructive_command(&title)
+            || tool_call
+                .and_then(|t| t.get("rawInput"))
+                .is_some_and(any_destructive_string);
+
+        let (auto_approve, full_access, tx_opt) = {
             let inner = self.inner.lock().await;
             match inner.active_turn.as_ref() {
-                Some(t) => (t.auto_approve, Some(t.tx.clone())),
-                None => (false, None),
+                Some(t) => (t.auto_approve, t.full_access, Some(t.tx.clone())),
+                None => (false, false, None),
             }
         };
 
-        if auto_approve {
-            if let Some(allow) = options
+        if auto_approve && (full_access || !destructive) {
+            // Prefer a one-off grant: "always" would silence later destructive asks.
+            let kind = |o: &&PermissionOption| o.kind.to_ascii_lowercase();
+            let allow = options
                 .iter()
-                .find(|o| {
-                    o.kind.to_ascii_lowercase().contains("allow_always")
-                        || o.kind.to_ascii_lowercase().contains("allow")
-                        || o.name.to_ascii_lowercase().contains("allow")
-                })
-                .or_else(|| options.first())
-            {
+                .find(|o| kind(o) == "allow_once")
+                .or_else(|| options.iter().find(|o| kind(o).starts_with("allow")));
+            if let Some(allow) = allow {
                 let _ = self.respond_permission(rpc_id, &allow.option_id).await;
                 return;
             }
@@ -698,6 +716,7 @@ impl AgyAcpClient {
         prompt_text: &str,
         attachments: &[AttachmentRef],
         auto_approve: bool,
+        full_access: bool,
         mut cancel_rx: watch::Receiver<bool>,
         event_tx: mpsc::UnboundedSender<AgyAcpEvent>,
     ) -> Result<AgyTurnOutcome, String> {
@@ -714,6 +733,7 @@ impl AgyAcpClient {
             inner.active_turn = Some(ActiveTurnSink {
                 agy_session_id: agy_sid.clone(),
                 auto_approve,
+                full_access,
                 tx: internal_tx,
             });
         }
