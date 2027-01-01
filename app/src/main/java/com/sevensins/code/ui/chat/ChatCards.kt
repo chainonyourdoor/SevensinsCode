@@ -473,7 +473,7 @@ private fun ToolCallInlineItem(
     val scope = rememberCoroutineScope()
 
     InlineActivityRow(
-        tone = toneFor(tool.name, pres.kind),
+        tone = if (tool.status == "cancelled") ActivityTone.STOPPED else toneFor(tool.name, pres.kind),
         title = if (isRunning) pres.activeTitle else pres.title,
         detail = pres.detail,
         detailMono = pres.kind == ToolActivityKind.COMMAND || pres.kind == ToolActivityKind.EDIT || pres.kind == ToolActivityKind.READ,

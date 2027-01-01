@@ -1240,7 +1240,13 @@ private fun ChatMessageEntry(
                     PlanChecklistCard(msg.plan)
                 }
                 if (msg.tools.isNotEmpty()) {
-                    ToolExecutionTimeline(msg.tools, onOpenFile = onOpenFilePath)
+                    // Turns saved before this fix can still carry busy tools. A manual
+                    // /compact card runs on a finished message, so leave it alone.
+                    val tools = if (msg.streaming) msg.tools else msg.tools.map {
+                        val busy = it.status == "in_progress" || it.status == "running" || it.status == "pending"
+                        if (busy && it.kind != "compaction") it.copy(status = "cancelled") else it
+                    }
+                    ToolExecutionTimeline(tools, onOpenFile = onOpenFilePath)
                 }
                 if (msg.text.isNotBlank()) {
                     MarkdownTextBlock(msg.text, chatFontSizeSp = chatFontSizeSp, codeFontSizeSp = codeFontSizeSp)

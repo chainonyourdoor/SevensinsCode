@@ -41,6 +41,12 @@ object AgentActivityFormatter {
     )
 
     fun present(tool: ToolCallState): ToolPresentation {
+        val shown = describe(tool)
+        if (tool.status != "cancelled") return shown
+        return shown.copy(title = "Canceled: ${shown.title.substringAfter(' ')}")
+    }
+
+    private fun describe(tool: ToolCallState): ToolPresentation {
         val args = runCatching {
             val raw = tool.rawInput.trim()
             if (raw.startsWith("{")) JSONObject(raw) else null

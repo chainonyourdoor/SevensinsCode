@@ -550,6 +550,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             let mut live = params.run.live_messages.lock().await;
             if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
                 m.streaming = false;
+                settle_unfinished_tools(m);
                 if let Some(ref err) = turn_error {
                     m.error = Some(err.clone());
                 }
@@ -741,6 +742,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             let mut live = params.run.live_messages.lock().await;
             if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
                 m.streaming = false;
+                settle_unfinished_tools(m);
                 if let Some(ref err) = turn_error {
                     m.error = Some(err.clone());
                 }
@@ -1467,6 +1469,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         let mut live = params.run.live_messages.lock().await;
         if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
             m.streaming = false;
+            settle_unfinished_tools(m);
             if let Some(ref err) = turn_error {
                 m.error = Some(err.clone());
             }
@@ -1767,6 +1770,15 @@ async fn commit_tool_outcome(
         is_error: !res.ok,
     });
     save_transcript(&params.db, sid, assistant_id, llm_history);
+}
+
+/// A finished turn must not leave tools looking busy (cancel, error, denial).
+fn settle_unfinished_tools(message: &mut ChatMessage) {
+    for tool in &mut message.tools {
+        if matches!(tool.status.as_str(), "in_progress" | "running" | "pending") {
+            tool.status = "cancelled".to_string();
+        }
+    }
 }
 
 /// Adds or updates the compaction card on the live assistant message.

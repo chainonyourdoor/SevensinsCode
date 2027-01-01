@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Description
@@ -62,7 +63,8 @@ internal enum class ActivityTone(val icon: ImageVector, val accent: Color) {
     QUESTION(Icons.Rounded.QuestionMark, Color(0xFFFBBF24)),
     COMPACT(Icons.Rounded.Compress, Color(0xFF8B9CF9)),
     REPORT(Icons.Rounded.MonitorHeart, Color(0xFF4ADE80)),
-    OTHER(Icons.Rounded.Build, Color(0xFF94A3B8))
+    OTHER(Icons.Rounded.Build, Color(0xFF94A3B8)),
+    STOPPED(Icons.Rounded.Block, Color(0xFF8B8F9A))
 }
 
 internal fun toneFor(name: String, kind: ToolActivityKind): ActivityTone = when {
