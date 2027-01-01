@@ -44,6 +44,7 @@ class DroidspacesController(private val context: Context) {
         private const val DAEMON_SHA_ASSET = "daemon/sevensinscoded.sha256"
         private const val SIDECAR_ASSET = "daemon/infinite-sidecar"
         private const val SIDECAR_SHA_ASSET = "daemon/infinite-sidecar.sha256"
+        private const val SIDECAR_VER_ASSET = "daemon/infinite-sidecar.version"
         private const val DAEMON_PORT_START = 8900
         private const val DAEMON_PORT_END = 8999
         private const val ANDROID_STORAGE_SRC = "/storage/emulated/0"
@@ -52,6 +53,7 @@ class DroidspacesController(private val context: Context) {
         private const val BIN_PATH = "/usr/local/bin/sevensinscoded"
         private const val SIDECAR_LIB_DIR = "/usr/local/lib/sevensinscode"
         private const val SIDECAR_BIN_PATH = "/usr/local/lib/sevensinscode/infinite-sidecar"
+        private const val SIDECAR_VER_PATH = "/usr/local/lib/sevensinscode/infinite-sidecar.version"
         private const val ENV_PATH = "/etc/sevensinscode/env"
         private const val TOKEN_PATH = "/etc/sevensinscode/token"
         private const val DATA_DIR = "/var/lib/sevensinscode"
@@ -144,6 +146,10 @@ class DroidspacesController(private val context: Context) {
 
     private fun bundledSidecarSha(): String = runCatching {
         context.assets.open(SIDECAR_SHA_ASSET).bufferedReader().use { it.readText().trim() }
+    }.getOrDefault("")
+
+    private fun bundledSidecarVer(): String = runCatching {
+        context.assets.open(SIDECAR_VER_ASSET).bufferedReader().use { it.readText().trim() }
     }.getOrDefault("")
 
     private fun hasBundledSidecar(): Boolean = runCatching {
@@ -661,6 +667,13 @@ class DroidspacesController(private val context: Context) {
                             "cat > ${SIDECAR_BIN_PATH}.tmp && test -s ${SIDECAR_BIN_PATH}.tmp && chmod 755 ${SIDECAR_BIN_PATH}.tmp && mv -f ${SIDECAR_BIN_PATH}.tmp $SIDECAR_BIN_PATH'",
                         35
                     )
+                    val sideVer = bundledSidecarVer()
+                    if (sideVer.isNotEmpty()) {
+                        runSu(
+                            "${q(bin)} --name=${q(containerName)} run -- sh -c \"echo ${sideVer.replace(Regex("[^0-9A-Za-z._-]"), "")} > $SIDECAR_VER_PATH\"",
+                            8
+                        )
+                    }
                 } finally {
                     tmpSide.delete()
                 }

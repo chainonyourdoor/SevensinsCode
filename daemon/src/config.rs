@@ -97,7 +97,7 @@ impl DaemonPaths {
     }
 
     pub fn opencode_infinite_state_dir(&self) -> PathBuf {
-        self.home_dir.join(".local/state/opencode-infinite")
+        self.home_dir.join(".config/opencode-infinite-plugin")
     }
 
     pub fn infinite_cache_file(&self) -> PathBuf {

@@ -559,6 +559,13 @@ where
                 .map(|v| v.to_ascii_uppercase())
         })
         .unwrap_or_else(|| "WARP".to_string());
+    let warp_reg_blocked = sidecar_status_if_alive(paths, http)
+        .await
+        .and_then(|s| s.get("message").and_then(Value::as_str).map(|m| m.to_ascii_lowercase()))
+        .is_some_and(|m| m.contains("refusing new warp") || m.contains("warp registration"));
+    if warp_reg_blocked && active_route == "WARP" {
+        route_limit_hits = 1; // escalate straight to TOR/PROXY on first limit hit
+    }
 
     for attempt in 0..max_attempts {
         if *cancel_rx.borrow() {
@@ -848,7 +855,7 @@ where
             if let Some(target_mode) = next_route {
                 route_limit_hits = 0;
                 active_route = target_mode.to_string();
-                let _ = sidecar_request(
+                let switch_res = sidecar_request(
                     paths,
                     http,
                     Method::POST,
@@ -857,6 +864,23 @@ where
                     60,
                 )
                 .await;
+                let switched_ok = switch_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v.get("ok").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                if !switched_ok && target_mode == "TOR" {
+                    active_route = "PROXY".to_string();
+                    let _ = sidecar_request(
+                        paths,
+                        http,
+                        Method::POST,
+                        "/mode",
+                        Some(json!({ "mode": "PROXY" })),
+                        60,
+                    )
+                    .await;
+                }
             } else {
                 let _ = sidecar_request(
                     paths,
@@ -1059,12 +1083,22 @@ pub fn build_proxied_http_client(proxy_url: &str) -> Result<Client, String> {
         .map_err(|e| format!("Failed building proxied HTTP client: {e}"))
 }
 
-fn read_control_token(paths: &DaemonPaths) -> Option<String> {
-    let tok_path = paths.opencode_infinite_state_dir().join("control.token");
-    fs::read_to_string(tok_path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+fn read_control_tokens(paths: &DaemonPaths) -> Vec<String> {
+    let candidates = [
+        paths.opencode_infinite_state_dir().join("control.token"),
+        paths.home_dir.join(".config/opencode-infinite-plugin/control.token"),
+        paths.home_dir.join(".local/state/opencode-infinite/control.token"),
+    ];
+    let mut out = Vec::new();
+    for p in candidates {
+        if let Ok(raw) = fs::read_to_string(&p) {
+            let tok = raw.trim().to_string();
+            if !tok.is_empty() && !out.contains(&tok) {
+                out.push(tok);
+            }
+        }
+    }
+    out
 }
 
 pub async fn sidecar_request(
@@ -1075,36 +1109,54 @@ pub async fn sidecar_request(
     body: Option<Value>,
     timeout_secs: u64,
 ) -> Result<Value, String> {
-    let token = read_control_token(paths)
-        .ok_or_else(|| "infinite-sidecar control token not found (engine stopped)".to_string())?;
+    let tokens = read_control_tokens(paths);
+    if tokens.is_empty() {
+        return Err("infinite-sidecar control token not found (engine stopped)".to_string());
+    }
     let url = format!("{}{}", control_base_url(), path_and_query);
-    let mut req = http
-        .request(method, &url)
-        .header("Authorization", format!("Bearer {token}"))
-        .timeout(Duration::from_secs(timeout_secs));
-    if let Some(b) = body {
-        req = req.json(&b);
+    let mut last_status = reqwest::StatusCode::UNAUTHORIZED;
+    let mut last_parsed = json!({ "ok": false, "message": "control token required" });
+
+    for token in tokens {
+        let mut req = http
+            .request(method.clone(), &url)
+            .header("Authorization", format!("Bearer {token}"))
+            .timeout(Duration::from_secs(timeout_secs));
+        if let Some(ref b) = body {
+            req = req.json(b);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("infinite-sidecar unreachable: {e}"))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed reading sidecar response: {e}"))?;
+        let parsed: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|_| json!({ "ok": status.is_success(), "message": text.trim() }));
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            last_status = status;
+            last_parsed = parsed;
+            continue;
+        }
+        if !status.is_success() && parsed.get("ok").and_then(Value::as_bool) != Some(false) {
+            let msg = parsed
+                .get("message")
+                .or_else(|| parsed.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("Sidecar request failed");
+            return Err(format!("{msg} (HTTP {})", status.as_u16()));
+        }
+        return Ok(parsed);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("infinite-sidecar unreachable: {e}"))?;
-    let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("Failed reading sidecar response: {e}"))?;
-    let parsed: Value = serde_json::from_str(&text)
-        .unwrap_or_else(|_| json!({ "ok": status.is_success(), "message": text.trim() }));
-    if !status.is_success() && parsed.get("ok").and_then(Value::as_bool) != Some(false) {
-        let msg = parsed
-            .get("message")
-            .or_else(|| parsed.get("error"))
-            .and_then(Value::as_str)
-            .unwrap_or("Sidecar request failed");
-        return Err(format!("{msg} (HTTP {})", status.as_u16()));
-    }
-    Ok(parsed)
+
+    let msg = last_parsed
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("Unauthorized control token");
+    Err(format!("{msg} (HTTP {})", last_status.as_u16()))
 }
 
 pub async fn sidecar_status_if_alive(paths: &DaemonPaths, http: &Client) -> Option<Value> {
@@ -1681,16 +1733,41 @@ async fn find_or_install_modern_cargo(
     None
 }
 
+fn bundled_sidecar_version(bundled: &Path) -> Option<String> {
+    let ver_file = bundled.with_extension("version");
+    fs::read_to_string(ver_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 async fn stage_sidecar(
     paths: &DaemonPaths,
     jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
     action: &str,
+    target_version: &str,
 ) -> Result<(), String> {
     let target = sidecar_binary(paths);
-    if let Some(bundled) = bundled_sidecar_path(paths) {
-        update_job(jobs, action, "running", "Staging bundled infinite-sidecar...", 0.50, Some("Using bundled infinite-sidecar binary"), None);
-        copy_executable_atomic(&bundled, &target)?;
-        return Ok(());
+    let bundled = bundled_sidecar_path(paths);
+    if let Some(ref bpath) = bundled {
+        let bver = bundled_sidecar_version(bpath);
+        let bundled_is_fresh = match bver.as_deref() {
+            Some(v) => !is_update_available(Some(v), Some(target_version)),
+            None => action != "update",
+        };
+        if bundled_is_fresh {
+            update_job(
+                jobs,
+                action,
+                "running",
+                "Staging bundled infinite-sidecar...",
+                0.50,
+                Some("Using up-to-date bundled infinite-sidecar binary"),
+                None,
+            );
+            copy_executable_atomic(bpath, &target)?;
+            return Ok(());
+        }
     }
 
     let cargo_bin = find_or_install_modern_cargo(paths, jobs, action).await;
@@ -1715,19 +1792,34 @@ async fn stage_sidecar(
                 .output()
                 .await
                 .map_err(|e| format!("Failed invoking cargo: {e}"))?;
-            if !out.status.success() {
+            if out.status.success() {
+                let built = sidecar_src.join("target/release/infinite-sidecar");
+                if built.is_file() {
+                    copy_executable_atomic(&built, &target)?;
+                    return Ok(());
+                }
+            } else if bundled.is_none() {
                 let err_tail = String::from_utf8_lossy(&out.stderr);
                 return Err(format!(
                     "cargo build infinite-sidecar failed: {}",
                     err_tail.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>()
                 ));
             }
-            let built = sidecar_src.join("target/release/infinite-sidecar");
-            if built.is_file() {
-                copy_executable_atomic(&built, &target)?;
-                return Ok(());
-            }
         }
+    }
+
+    if let Some(bpath) = bundled {
+        update_job(
+            jobs,
+            action,
+            "running",
+            "Staging bundled infinite-sidecar...",
+            0.55,
+            Some("Using bundled infinite-sidecar binary"),
+            None,
+        );
+        copy_executable_atomic(&bpath, &target)?;
+        return Ok(());
     }
 
     if target.is_file() {
@@ -1797,7 +1889,7 @@ pub async fn install_or_update(
     let install_root = paths.opencode_infinite_root();
     extract_release_zip(&zip_path, &install_root)?;
 
-    stage_sidecar(paths, jobs, action).await?;
+    stage_sidecar(paths, jobs, action, &version).await?;
     stage_wireproxy(paths, http, &tmp_dir, jobs, action).await?;
     stage_tor(paths, jobs, pkg_lock, action).await;
     let _ = fs::remove_dir_all(&tmp_dir);
