@@ -187,8 +187,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     // Route Agy Account models through persistent `agy acp` (with shared profile, memory,
     // cross-model handoff, multimodal attachments, interactive permissions & undo checkpoints!)
     if effective_model_ref.starts_with(&format!("{}/", crate::agy::AGY_PROVIDER_ID)) {
-        let is_auto = *params.auto_approve.lock().unwrap()
-            || matches!(perm_mode, PermissionMode::FullAuto | PermissionMode::FullAccess);
+        let is_auto = !should_ask_permission(perm_mode, *params.auto_approve.lock().unwrap(), ToolRisk::Shell);
         let latest_attachments: Vec<AttachmentRef> = initial_ui_msgs
             .iter()
             .rev()
@@ -558,7 +557,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         }
         persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
         session.updated_at = chrono::Utc::now().timestamp_millis();
-        let _ = params.db.update_session(&session);
+        let _ = params.db.update_session_progress(&session);
 
         return match turn_error {
             Some(err) => Err(err),
@@ -575,8 +574,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             .find(|m| m.role == "USER")
             .map(|m| m.attachments.iter().map(|a| a.path.clone()).collect())
             .unwrap_or_default();
-        let is_auto = *params.auto_approve.lock().unwrap()
-            || matches!(perm_mode, PermissionMode::FullAuto | PermissionMode::FullAccess);
+        let is_auto = !should_ask_permission(perm_mode, *params.auto_approve.lock().unwrap(), ToolRisk::Shell);
         let last_synced = crate::infinite::load_mapped_infinite_session(&params.paths, &sid)
             .map(|m| m.last_synced_msg_count)
             .unwrap_or(0);
@@ -750,7 +748,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         }
         persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
         session.updated_at = chrono::Utc::now().timestamp_millis();
-        let _ = params.db.update_session(&session);
+        let _ = params.db.update_session_progress(&session);
 
         return match turn_error {
             Some(err) => Err(err),
@@ -873,7 +871,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 show_compaction(&params, &sid, &assistant_id, &card_id, "completed", "Context compacted", &new_summary).await;
                 session.summary = new_summary;
                 session.updated_at = chrono::Utc::now().timestamp_millis();
-                let _ = params.db.update_session(&session);
+                let _ = params.db.update_session_progress(&session);
             }
         }
 
@@ -976,7 +974,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         let card_id = format!("compact-{assistant_id}-{iter}-overflow");
                         show_compaction(&params, &sid, &assistant_id, &card_id, "completed", "Context compacted", &new_summary).await;
                         session.summary = new_summary;
-                        let _ = params.db.update_session(&session);
+                        let _ = params.db.update_session_progress(&session);
                         continue;
                     }
                 }
@@ -1000,7 +998,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         session.total_output_tokens = session.total_output_tokens.saturating_add(outcome.usage.output_tokens);
         session.total_cache_read = session.total_cache_read.saturating_add(outcome.usage.cache_read_tokens);
         session.updated_at = chrono::Utc::now().timestamp_millis();
-        let _ = params.db.update_session(&session);
+        let _ = params.db.update_session_progress(&session);
         let _ = params.db.record_usage(&UsageEntry {
             session_id: sid.clone(),
             provider_id: outcome.provider_id.clone(),
@@ -1318,7 +1316,14 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 // Permission check
                 let risk = tool_risk(&call.name, &effective_args);
                 let auto_approve = *params.auto_approve.lock().unwrap_or_else(|e| e.into_inner());
-                let needs_approval = should_ask_permission(perm_mode, auto_approve, risk);
+                // Read the mode per call so a change made mid-turn takes effect.
+                let live_mode = params
+                    .db
+                    .get_session(&sid)
+                    .ok()
+                    .flatten()
+                    .map_or(perm_mode, |s| PermissionMode::from_str(&s.permission_mode));
+                let needs_approval = should_ask_permission(live_mode, auto_approve, risk);
                 if needs_approval {
                     let eff_raw = serde_json::to_string_pretty(&effective_args).unwrap_or_else(|_| raw_in.clone());
                     match request_tool_approval(&params, &sid, &title, &call.name, &eff_raw).await {
@@ -1470,7 +1475,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
 
     session.updated_at = chrono::Utc::now().timestamp_millis();
-    let _ = params.db.update_session(&session);
+    let _ = params.db.update_session_progress(&session);
 
     if let Some(err) = turn_error {
         Err(err)
@@ -1490,13 +1495,13 @@ pub(crate) fn should_ask_permission(mode: PermissionMode, auto_approve: bool, ri
     if risk == ToolRisk::Destructive {
         return mode != PermissionMode::FullAccess;
     }
-    if auto_approve || mode == PermissionMode::FullAuto || mode == PermissionMode::FullAccess {
-        return false;
-    }
     match mode {
-        PermissionMode::ConfirmAll => risk != ToolRisk::ReadOnly,
-        PermissionMode::ConfirmRisky => matches!(risk, ToolRisk::WorkspaceWrite | ToolRisk::Shell),
         PermissionMode::FullAuto | PermissionMode::FullAccess => false,
+        // An earlier "Always allow" never overrides Confirm All.
+        PermissionMode::ConfirmAll => risk != ToolRisk::ReadOnly,
+        PermissionMode::ConfirmRisky => {
+            !auto_approve && matches!(risk, ToolRisk::WorkspaceWrite | ToolRisk::Shell)
+        }
     }
 }
 
@@ -2347,5 +2352,18 @@ async fn finalize_turn_skill_proposals(
             "type": "pending_skills_update",
             "pending_skills": pending
         }));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn always_allow_never_overrides_confirm_all() {
+        assert!(should_ask_permission(PermissionMode::ConfirmAll, true, ToolRisk::Shell));
+        assert!(!should_ask_permission(PermissionMode::ConfirmRisky, true, ToolRisk::Shell));
+        assert!(should_ask_permission(PermissionMode::FullAuto, true, ToolRisk::Destructive));
+        assert!(!should_ask_permission(PermissionMode::FullAccess, false, ToolRisk::Destructive));
     }
 }

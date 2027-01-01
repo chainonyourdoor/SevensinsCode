@@ -111,7 +111,7 @@ impl Summarizer<'_> {
         let dropped = build_llm_messages(&active[..cut], transcripts);
         session.summary = self.summarize(&session.summary, dropped).await?;
         session.updated_at = chrono::Utc::now().timestamp_millis();
-        db.update_session(session)?;
+        db.update_session_progress(session)?;
         db.save_compaction_mark(&session.id, &active[cut - 1].id)?;
         Ok(true)
     }

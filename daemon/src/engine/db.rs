@@ -470,6 +470,33 @@ impl EngineDb {
         Ok(out)
     }
 
+    /// Saves what a turn produces. The runner holds a copy taken when the turn
+    /// started, so it must not write back settings the user may have changed.
+    pub fn update_session_progress(&self, rec: &NativeSessionRecord) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        conn.execute(
+            "UPDATE sessions SET
+                title = CASE WHEN title = '' THEN ?2 ELSE title END,
+                summary = ?3, context_used = ?4, context_size = ?5,
+                total_input_tokens = ?6, total_output_tokens = ?7, total_cache_read = ?8,
+                updated_at = ?9
+             WHERE id = ?1",
+            params![
+                rec.id,
+                rec.title,
+                rec.summary,
+                rec.context_used,
+                rec.context_size,
+                rec.total_input_tokens,
+                rec.total_output_tokens,
+                rec.total_cache_read,
+                rec.updated_at,
+            ],
+        )
+        .map_err(|e| format!("Failed saving session progress: {e}"))?;
+        Ok(())
+    }
+
     pub fn update_session(&self, rec: &NativeSessionRecord) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
         conn.execute(

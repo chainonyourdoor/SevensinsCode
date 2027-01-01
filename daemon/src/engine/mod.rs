@@ -473,7 +473,14 @@ impl NativeEngine {
                     _ => "code".to_string(),
                 };
             }
-            "permission" => rec.permission_mode = value.to_string(),
+            "permission" => {
+                rec.permission_mode = value.to_string();
+                // Picking a mode is the newest word: forget an earlier "Always allow".
+                self.set_auto_approve(false);
+                let mut prefs = load_daemon_prefs(&self.paths);
+                prefs.auto_approve = false;
+                let _ = save_daemon_prefs(&self.paths, &prefs);
+            }
             "caveman" => {
                 let normalized = match value {
                     "lite" | "full" | "ultra" => value.to_string(),
