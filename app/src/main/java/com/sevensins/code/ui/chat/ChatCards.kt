@@ -466,8 +466,10 @@ private fun ToolCallInlineItem(
     val isFailed = tool.status == "failed" || tool.status == "error"
     val isVerify = pres.kind == ToolActivityKind.VERIFY
     val isEdit = pres.kind == ToolActivityKind.EDIT
+    // Command reports (/doctor, /cost) are the answer, so they start open.
+    val isReport = tool.kind == "report"
     var expanded by remember(tool.toolCallId) {
-        mutableStateOf(isDiff || isFailed)
+        mutableStateOf(isDiff || isFailed || isReport)
     }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -532,7 +534,9 @@ private fun ToolCallInlineItem(
                         )
                     }
                 }
-                if (tool.rawOutput.isNotBlank()) {
+                if (isReport) {
+                    MarkdownTextBlock(tool.rawOutput, chatFontSizeSp = 13.5f, codeFontSizeSp = 11.5f)
+                } else if (tool.rawOutput.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1410,6 +1414,8 @@ private fun toolIconFor(name: String, kind: String): ImageVector {
     val k = "$name $kind".lowercase()
     return when {
         k.contains("compact") -> Icons.Rounded.Compress
+        k.contains("doctor") -> Icons.Rounded.CheckCircle
+        k.contains("cost") -> Icons.Rounded.AutoAwesome
         k.contains("bash") || k.contains("shell") || k.contains("exec") || k.contains("run") -> Icons.Rounded.Terminal
         k.contains("edit") || k.contains("write") || k.contains("patch") -> Icons.Rounded.Edit
         k.contains("read") || k.contains("file") || k.contains("list") -> Icons.Rounded.Description

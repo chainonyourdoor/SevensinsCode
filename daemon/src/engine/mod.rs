@@ -711,7 +711,29 @@ impl NativeEngine {
                 return self.start_compaction(sid, trimmed).await;
             }
             if let Some(reply) = self.try_handle_slash_command(&sid, trimmed).await? {
-                self.append_instant_exchange(&sid, trimmed, &reply).await?;
+                let report = match trimmed.split_whitespace().next() {
+                    Some("/doctor") => Some(("doctor", "Engine doctor")),
+                    Some("/cost") => Some(("cost", "Token usage")),
+                    _ => None,
+                };
+                match report {
+                    Some((name, title)) => {
+                        let id = self.append_instant_exchange(&sid, trimmed, "").await?;
+                        let card = ToolCallState {
+                            tool_call_id: id.clone(),
+                            name: name.to_string(),
+                            title: title.to_string(),
+                            status: "completed".to_string(),
+                            kind: "report".to_string(),
+                            raw_input: String::new(),
+                            raw_output: reply,
+                        };
+                        self.set_message_tool(&sid, &id, card).await?;
+                    }
+                    None => {
+                        self.append_instant_exchange(&sid, trimmed, &reply).await?;
+                    }
+                }
                 self.broadcast_state().await;
                 return Ok(());
             }

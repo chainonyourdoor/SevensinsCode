@@ -74,7 +74,11 @@ pub fn build_llm_messages(
                     .tools
                     .iter()
                     .filter(|t| t.kind != "compaction")
-                    .map(|t| format!("[tool {} ({}): {}]", t.name, t.status, t.title))
+                    .map(|t| match t.kind.as_str() {
+                        // Command reports are the reply itself.
+                        "report" => t.raw_output.clone(),
+                        _ => format!("[tool {} ({}): {}]", t.name, t.status, t.title),
+                    })
                     .collect();
                 if summary.is_empty() {
                     summary = tool_notes.join("\n");
