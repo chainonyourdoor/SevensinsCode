@@ -1133,29 +1133,34 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
         else -> "Working…"
     }
 
+    val tone = when {
+        activeTool != null -> toneFor(activeTool.name, AgentActivityFormatter.present(activeTool).kind)
+        lastMessage?.text.isNullOrBlank() -> ActivityTone.THINK
+        else -> ActivityTone.OTHER
+    }
+    val accent = if (tone == ActivityTone.OTHER) scheme.primary else tone.accent
+    val finished = lastMessage?.tools?.count { it.status == "completed" } ?: 0
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .clip(RoundedCornerShape(20.dp))
+            .background(accent.copy(alpha = 0.10f))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(15.dp),
-            strokeWidth = 2.dp,
-            color = scheme.primary
-        )
-        Text(
-            text = statusText,
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        if (elapsedSec > 0) {
+        MorphingBlob(accent)
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${elapsedSec}s",
+                text = statusText,
+                style = MaterialTheme.typography.titleSmall.copy(brush = shimmerBrush(accent)),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val clock = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+            Text(
+                text = if (finished > 0) "$finished done · $clock" else clock,
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 11.sp,
                 color = scheme.onSurfaceVariant

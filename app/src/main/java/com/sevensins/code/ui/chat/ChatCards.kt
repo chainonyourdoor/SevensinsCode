@@ -273,7 +273,7 @@ private fun ExploreGroupInlineRow(
     }.joinToString(" · ").ifBlank { null }
 
     InlineActivityRow(
-        icon = if (isRunning) toolIconFor(activeTool!!.name, activeTool.kind) else Icons.Rounded.TravelExplore,
+        tone = activeTool?.let { toneFor(it.name, AgentActivityFormatter.present(it).kind) } ?: ActivityTone.SEARCH,
         title = focusTitle,
         detail = detail,
         count = group.tools.size,
@@ -329,7 +329,7 @@ private fun VerificationEvidenceStrip(checks: List<VerificationSummary>) {
 
 @Composable
 private fun InlineActivityRow(
-    icon: ImageVector,
+    tone: ActivityTone,
     title: String,
     detail: String? = null,
     detailMono: Boolean = false,
@@ -342,20 +342,6 @@ private fun InlineActivityRow(
     content: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
-    val tint = when {
-        failed -> scheme.error
-        running -> scheme.primary
-        else -> scheme.onSurfaceVariant
-    }
-    val breathe = if (running) {
-        val pulse by rememberInfiniteTransition(label = "actPulse").animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
-            label = "actAlpha"
-        )
-        pulse
-    } else 1f
     val turn by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = spring(0.75f, 500f),
@@ -363,7 +349,22 @@ private fun InlineActivityRow(
     )
     val guideColor = scheme.outlineVariant.copy(alpha = 0.7f)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                // Rail joining this node to the next one.
+                val top = 38.dp.toPx()
+                if (size.height > top) {
+                    drawRoundRect(
+                        guideColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(20.dp.toPx(), top),
+                        size = Size(2.dp.toPx(), size.height - top),
+                        cornerRadius = CornerRadius(1.dp.toPx())
+                    )
+                }
+            }
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -374,12 +375,7 @@ private fun InlineActivityRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(18.dp).graphicsLayer { alpha = breathe }
-            )
+            ActivityNode(tone, running, failed)
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
@@ -387,9 +383,15 @@ private fun InlineActivityRow(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (failed) scheme.error else scheme.onSurface,
+                    style = if (running) {
+                        MaterialTheme.typography.bodyMedium.copy(brush = shimmerBrush(tone.accent))
+                    } else MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when {
+                        running -> androidx.compose.ui.graphics.Color.Unspecified
+                        failed -> scheme.error
+                        else -> scheme.onSurface
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -438,12 +440,7 @@ private fun InlineActivityRow(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, top = 2.dp, bottom = 6.dp)
-                        .drawBehind {
-                            val w = 1.5.dp.toPx()
-                            drawRoundRect(guideColor, size = Size(w, size.height), cornerRadius = CornerRadius(1.dp.toPx()))
-                        }
-                        .padding(start = 13.5.dp),
+                        .padding(start = 46.dp, top = 2.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     content = content
                 )
@@ -468,21 +465,22 @@ private fun ToolCallInlineItem(
     val isEdit = pres.kind == ToolActivityKind.EDIT
     // Command reports (/doctor, /cost) are the answer, so they start open.
     val isReport = tool.kind == "report"
-    var expanded by remember(tool.toolCallId) {
-        mutableStateOf(isDiff || isFailed || isReport)
-    }
+    // Running work stays open so the command or arguments are visible; a tap overrides.
+    var userChoice by remember(tool.toolCallId) { mutableStateOf<Boolean?>(null) }
+    val hasBody = tool.rawInput.isNotBlank() || tool.rawOutput.isNotBlank()
+    val expanded = userChoice ?: (isDiff || isFailed || isReport || isRunning)
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
     InlineActivityRow(
-        icon = toolIconFor(tool.name, tool.kind),
+        tone = toneFor(tool.name, pres.kind),
         title = if (isRunning) pres.activeTitle else pres.title,
         detail = pres.detail,
         detailMono = pres.kind == ToolActivityKind.COMMAND || pres.kind == ToolActivityKind.EDIT || pres.kind == ToolActivityKind.READ,
         running = isRunning,
         failed = isFailed,
         expanded = expanded,
-        onToggle = { expanded = !expanded },
+        onToggle = { userChoice = !expanded },
         trailing = {
             if (isDiff) {
                 DiffPill(added = diffStats.added, deleted = diffStats.deleted)
@@ -508,7 +506,8 @@ private fun ToolCallInlineItem(
             }
         }
     ) {
-        Surface(
+        if (isRunning) RunningBar(toneFor(tool.name, pres.kind).accent)
+        if (hasBody) Surface(
             color = scheme.surfaceContainerLowest,
             shape = RoundedCornerShape(16.dp),
             border = expressivePanelBorder(),
@@ -534,7 +533,7 @@ private fun ToolCallInlineItem(
                         )
                     }
                 }
-                if (isReport) {
+                if (isReport || tool.kind == "compaction") {
                     MarkdownTextBlock(tool.rawOutput, chatFontSizeSp = 13.5f, codeFontSizeSp = 11.5f)
                 } else if (tool.rawOutput.isNotBlank()) {
                     Row(
@@ -1408,20 +1407,4 @@ private fun computeDiffStats(output: String): DiffStats {
     }
     val hasDiff = sawHunk && (added > 0 || deleted > 0)
     return DiffStats(hasDiff, added, deleted)
-}
-
-private fun toolIconFor(name: String, kind: String): ImageVector {
-    val k = "$name $kind".lowercase()
-    return when {
-        k.contains("compact") -> Icons.Rounded.Compress
-        k.contains("doctor") -> Icons.Rounded.CheckCircle
-        k.contains("cost") -> Icons.Rounded.AutoAwesome
-        k.contains("bash") || k.contains("shell") || k.contains("exec") || k.contains("run") -> Icons.Rounded.Terminal
-        k.contains("edit") || k.contains("write") || k.contains("patch") -> Icons.Rounded.Edit
-        k.contains("read") || k.contains("file") || k.contains("list") -> Icons.Rounded.Description
-        k.contains("grep") || k.contains("search") || k.contains("glob") || k.contains("find") -> Icons.Rounded.Search
-        k.contains("web") || k.contains("fetch") || k.contains("http") -> Icons.Rounded.Language
-        k.contains("memory") || k.contains("agent") || k.contains("subagent") -> Icons.Rounded.Memory
-        else -> Icons.Rounded.Build
-    }
 }
