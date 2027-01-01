@@ -37,6 +37,20 @@ impl Transcript {
     }
 }
 
+/// `/compact` and its status reply are UI feedback, not conversation.
+pub fn without_compact_exchanges(msgs: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut skip = false;
+    msgs.iter()
+        .filter(|m| {
+            if m.role == "USER" {
+                skip = m.text.split_whitespace().next() == Some("/compact");
+            }
+            !skip
+        })
+        .cloned()
+        .collect()
+}
+
 /// Rebuilds history from visible chat messages. Assistant turns with a stored
 /// transcript are replayed verbatim; the rest fall back to compact tool notes.
 pub fn build_llm_messages(
@@ -44,7 +58,7 @@ pub fn build_llm_messages(
     transcripts: &HashMap<String, Vec<LlmMessage>>,
 ) -> Vec<LlmMessage> {
     let mut out = Vec::new();
-    for msg in ui_msgs {
+    for msg in &without_compact_exchanges(ui_msgs) {
         if msg.role == "USER" {
             out.push(LlmMessage::User {
                 parts: build_user_parts(&msg.text, &msg.attachments),

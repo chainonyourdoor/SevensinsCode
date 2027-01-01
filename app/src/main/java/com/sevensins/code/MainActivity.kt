@@ -615,7 +615,7 @@ private fun SevensinsCodeApp(
                         onCreateFile = vm::createNewFile,
                         onCreateDir = vm::createNewDir,
                         onDeleteEntry = vm::deleteFsEntry,
-                        onNewChatHere = vm::switchToWorkspace
+                        onUseFolder = vm::useFolderAsWorkspace
                     )
                 }
 

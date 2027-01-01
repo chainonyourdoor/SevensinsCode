@@ -70,7 +70,7 @@ fun FilesEditorScreen(
     onCreateFile: (parent: String, name: String) -> Unit,
     onCreateDir: (parent: String, name: String) -> Unit,
     onDeleteEntry: (String) -> Unit,
-    onNewChatHere: (String) -> Unit
+    onUseFolder: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     var createDialogMode by remember { mutableStateOf<String?>(null) }
@@ -197,12 +197,12 @@ fun FilesEditorScreen(
 
         if (listing.current.isNotBlank()) {
             FilledTonalButton(
-                onClick = { onNewChatHere(listing.current) },
+                onClick = { onUseFolder(listing.current) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp)
             ) {
-                Text("New chat in this folder")
+                Text("Use this folder as workspace")
             }
         }
 

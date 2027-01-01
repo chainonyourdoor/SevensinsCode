@@ -43,7 +43,7 @@ use crate::types::{
 };
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -61,6 +61,8 @@ pub struct NativeEngine {
     runs: Arc<Mutex<HashMap<String, Arc<SessionRun>>>>,
     goal_cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     auto_approve: Arc<StdMutex<bool>>,
+    /// Sessions with a `/compact` running in the background.
+    compacting: Arc<Mutex<HashSet<String>>>,
 }
 
 impl NativeEngine {
@@ -88,6 +90,7 @@ impl NativeEngine {
             active_session_id: Arc::new(Mutex::new(None)),
             runs: Arc::new(Mutex::new(HashMap::new())),
             goal_cancels: Arc::new(Mutex::new(HashMap::new())),
+            compacting: Arc::new(Mutex::new(HashSet::new())),
             auto_approve: Arc::new(StdMutex::new(prefs.auto_approve)),
         }))
     }
@@ -361,8 +364,11 @@ impl NativeEngine {
             .ok_or_else(|| "Session not found".to_string())?;
         if let Some(c) = cwd_opt.filter(|p| Path::new(p).is_dir()) {
             if rec.cwd != c {
-                rec.cwd = c;
+                rec.cwd = c.clone();
                 let _ = self.db.update_session(&rec);
+                let mut prefs = load_daemon_prefs(&self.paths);
+                prefs.last_cwd = Some(c);
+                let _ = save_daemon_prefs(&self.paths, &prefs);
             }
         }
         *self.active_session_id.lock().await = Some(rec.id);
@@ -628,6 +634,10 @@ impl NativeEngine {
             return self.run_side_question(&sid, question).await;
         }
 
+        if self.compacting.lock().await.contains(&sid) {
+            return Err("Still compacting, send it again in a moment".to_string());
+        }
+
         // If session is already busy, steer it mid-run without killing the active turn!
         let existing_run = self.runs.lock().await.get(&sid).cloned();
         if let Some(active_run) = existing_run {
@@ -696,6 +706,9 @@ impl NativeEngine {
                     self.start_goal(Some(&sid), spec).await?;
                     return Ok(());
                 }
+            }
+            if trimmed.split_whitespace().next() == Some("/compact") {
+                return self.start_compaction(sid, trimmed).await;
             }
             if let Some(reply) = self.try_handle_slash_command(&sid, trimmed).await? {
                 self.append_instant_exchange(&sid, trimmed, &reply).await?;
@@ -1056,28 +1069,12 @@ impl NativeEngine {
                 }
             }
             "/compact" => {
-                let ui_msgs = self.db.load_messages(sid)?;
-                let transcripts = self.db.load_transcripts(sid)?;
-                let store = load_effective_providers(&self.paths);
-                let model_ref = session.model_ref.clone();
-                let (_cancel_tx, cancel_rx) = watch::channel(false);
-                let summarizer = summarize::Summarizer {
-                    http: &self.http,
-                    store: &store,
-                    model_ref: &model_ref,
-                    cancel_rx,
+                let reply = if self.compact_now(sid).await? {
+                    "Compacted older messages into the session summary (visible chat history preserved)."
+                } else {
+                    "Nothing to compact yet."
                 };
-                let compacted = summarizer
-                    .compact_session(&self.db, &mut session, &ui_msgs, &transcripts, 0)
-                    .await?;
-                Ok(Some(
-                    if compacted {
-                        "Compacted older messages into the session summary (visible chat history preserved)."
-                    } else {
-                        "Nothing to compact yet."
-                    }
-                    .to_string(),
-                ))
+                Ok(Some(reply.to_string()))
             }
             "/checkpoints" => {
                 let list = self.db.list_checkpoints(sid, None, 25)?;
@@ -1755,7 +1752,7 @@ impl NativeEngine {
         sid: &str,
         user_text: &str,
         assistant_text: &str,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let msgs = self.db.load_messages(sid)?;
         let base_seq = msgs.len() as i64;
         let now = chrono::Utc::now().timestamp_millis();
@@ -1785,11 +1782,84 @@ impl NativeEngine {
         };
         self.db.upsert_message(sid, base_seq, &u)?;
         self.db.upsert_message(sid, base_seq + 1, &a)?;
+        let reply_id = a.id.clone();
         let run = self.runs.lock().await.get(sid).cloned();
         if let Some(run) = run {
             let mut live = run.live_messages.lock().await;
             live.push(u);
             live.push(a);
+        }
+        Ok(reply_id)
+    }
+
+    /// Posts `/compact` with a status reply right away, then summarizes in the
+    /// background so the chat does not look frozen.
+    async fn start_compaction(self: &Arc<Self>, sid: String, command: &str) -> Result<(), String> {
+        if !self.compacting.lock().await.insert(sid.clone()) {
+            return Err("Compaction is already running".to_string());
+        }
+        let posted = self
+            .append_instant_exchange(&sid, command, "Compacting older messages...")
+            .await;
+        let reply_id = match posted {
+            Ok(id) => id,
+            Err(e) => {
+                self.compacting.lock().await.remove(&sid);
+                return Err(e);
+            }
+        };
+        self.broadcast_state().await;
+
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            let text = match engine.compact_now(&sid).await {
+                Ok(true) => "Compacted older messages into the session summary (visible chat history preserved).".to_string(),
+                Ok(false) => "Nothing to compact yet.".to_string(),
+                Err(e) => format!("Compaction failed: {e}"),
+            };
+            if let Err(e) = engine.set_message_text(&sid, &reply_id, text).await {
+                tracing::warn!("Could not post compaction result: {e}");
+            }
+            engine.compacting.lock().await.remove(&sid);
+            engine.broadcast_state().await;
+        });
+        Ok(())
+    }
+
+    async fn compact_now(&self, sid: &str) -> Result<bool, String> {
+        let mut session = self
+            .db
+            .get_session(sid)?
+            .ok_or_else(|| "Session not found".to_string())?;
+        let ui_msgs = self.db.load_messages(sid)?;
+        let transcripts = self.db.load_transcripts(sid)?;
+        let store = load_effective_providers(&self.paths);
+        let model_ref = session.model_ref.clone();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let summarizer = summarize::Summarizer {
+            http: &self.http,
+            store: &store,
+            model_ref: &model_ref,
+            cancel_rx,
+        };
+        summarizer
+            .compact_session(&self.db, &mut session, &ui_msgs, &transcripts, 0)
+            .await
+    }
+
+    async fn set_message_text(&self, sid: &str, id: &str, text: String) -> Result<(), String> {
+        let mut msgs = self.db.load_messages(sid)?;
+        let Some(seq) = msgs.iter().position(|m| m.id == id) else {
+            return Ok(());
+        };
+        msgs[seq].text = text.clone();
+        self.db.upsert_message(sid, seq as i64, &msgs[seq])?;
+        let run = self.runs.lock().await.get(sid).cloned();
+        if let Some(run) = run {
+            let mut live = run.live_messages.lock().await;
+            if let Some(m) = live.iter_mut().find(|m| m.id == id) {
+                m.text = text;
+            }
         }
         Ok(())
     }

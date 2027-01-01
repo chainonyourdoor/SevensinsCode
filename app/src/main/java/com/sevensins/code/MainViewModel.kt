@@ -929,11 +929,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun switchToWorkspace(path: String) {
         viewModelScope.launch {
             daemonClient.createSession(path)
+                .onSuccess { showToast("Opened workspace ${path.substringAfterLast('/')}") }
+                .onFailure { showToast(it.message ?: "Could not open workspace") }
+        }
+    }
+
+    /** Points the current chat at [path] without starting a new session. */
+    fun useFolderAsWorkspace(path: String) {
+        if (engineState.value.busy) {
+            showToast("Wait for the current task to finish")
+            return
+        }
+        viewModelScope.launch {
+            val sid = engineState.value.sessionId
+            val result = if (sid.isNullOrBlank()) {
+                daemonClient.createSession(path).map { }
+            } else {
+                daemonClient.loadSession(sid, path)
+            }
+            result
                 .onSuccess {
                     navigateTo(AppScreen.CHAT)
-                    showToast("Opened workspace ${path.substringAfterLast('/')}")
+                    showToast("Workspace: ${path.substringAfterLast('/')}")
                 }
-                .onFailure { showToast(it.message ?: "Could not open workspace") }
+                .onFailure { showToast(it.message ?: "Could not change workspace") }
         }
     }
 

@@ -2,7 +2,7 @@
 //! written by the session model, with an extractive fallback.
 
 use crate::engine::db::{EngineDb, NativeSessionRecord};
-use crate::engine::history::{after_mark, build_llm_messages, drain_older, extractive_summary};
+use crate::engine::history::{after_mark, build_llm_messages, drain_older, extractive_summary, without_compact_exchanges};
 use crate::engine::llm::router::stream_with_resilience;
 use crate::engine::llm::{LlmContentPart, LlmError, LlmMessage, LlmRequest, ThinkingLevel};
 use crate::providers::ProvidersStore;
@@ -91,8 +91,8 @@ impl Summarizer<'_> {
         keep_tokens: u64,
     ) -> Result<bool, String> {
         let mark = db.load_compaction_mark(&session.id)?;
-        let active = after_mark(ui_msgs, mark.as_deref());
-        let Some(cut) = choose_cut(active, transcripts, keep_tokens) else {
+        let active = without_compact_exchanges(after_mark(ui_msgs, mark.as_deref()));
+        let Some(cut) = choose_cut(&active, transcripts, keep_tokens) else {
             return Ok(false);
         };
         let dropped = build_llm_messages(&active[..cut], transcripts);
