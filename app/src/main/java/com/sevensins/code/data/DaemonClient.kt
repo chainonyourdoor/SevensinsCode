@@ -623,15 +623,34 @@ class DaemonClient(
     suspend fun setAutoApprove(enabled: Boolean): Result<Unit> =
         apiRequest("POST", "/api/auto-approve", JSONObject().put("enabled", enabled)).map { Unit }
 
-    suspend fun setConfigOption(configId: String, value: String): Result<Unit> =
-        apiRequest(
+    /** Shows the choice immediately and rolls it back visibly if the daemon rejects it. */
+    suspend fun setConfigOption(configId: String, value: String): Result<Unit> {
+        val previous = _state.value.configOptions.firstOrNull { it.id == configId }?.currentValue
+        fun select(choice: String) = _state.update { state ->
+            state.copy(
+                configOptions = state.configOptions.map {
+                    if (it.id == configId) it.copy(currentValue = choice) else it
+                }
+            )
+        }
+        select(value)
+        return apiRequest(
             "POST",
             "/api/config",
             JSONObject().put("config_id", configId).put("value", value)
         ).map { obj ->
             obj.optJSONObject("state")?.let(::applySnapshot)
             Unit
+        }.onFailure { error ->
+            previous?.let { select(it) }
+            // A system toast stays visible above the model picker sheet.
+            withContext(Dispatchers.Main) {
+                android.widget.Toast
+                    .makeText(appContext, "Change failed: ${error.message}", android.widget.Toast.LENGTH_LONG)
+                    .show()
+            }
         }
+    }
 
     suspend fun createSession(cwd: String? = null): Result<String> {
         val body = JSONObject().apply { if (!cwd.isNullOrBlank()) put("cwd", cwd) }
