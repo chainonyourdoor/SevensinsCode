@@ -929,7 +929,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun switchToWorkspace(path: String) {
         viewModelScope.launch {
             daemonClient.createSession(path)
-                .onSuccess { showToast("Opened workspace ${path.substringAfterLast('/')}") }
+                .onSuccess {
+                    navigateTo(AppScreen.CHAT)
+                    showToast("Opened workspace ${path.substringAfterLast('/')}")
+                }
                 .onFailure { showToast(it.message ?: "Could not open workspace") }
         }
     }

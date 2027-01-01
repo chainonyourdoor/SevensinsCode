@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,7 +69,8 @@ fun FilesEditorScreen(
     onSaveFile: (path: String, content: String) -> Unit,
     onCreateFile: (parent: String, name: String) -> Unit,
     onCreateDir: (parent: String, name: String) -> Unit,
-    onDeleteEntry: (String) -> Unit
+    onDeleteEntry: (String) -> Unit,
+    onNewChatHere: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     var createDialogMode by remember { mutableStateOf<String?>(null) }
@@ -190,6 +192,17 @@ fun FilesEditorScreen(
             }
             IconButton(onClick = { createDialogMode = "dir"; newName = "" }) {
                 Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = scheme.onSurfaceVariant)
+            }
+        }
+
+        if (listing.current.isNotBlank()) {
+            FilledTonalButton(
+                onClick = { onNewChatHere(listing.current) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Text("New chat in this folder")
             }
         }
 
