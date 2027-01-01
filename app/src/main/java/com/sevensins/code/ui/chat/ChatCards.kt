@@ -383,18 +383,18 @@ private fun InlineActivityRow(
             ) {
                 Text(
                     text = title,
-                    style = if (running) {
-                        MaterialTheme.typography.bodyMedium.copy(brush = shimmerBrush(tone.accent))
-                    } else MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = when {
-                        running -> androidx.compose.ui.graphics.Color.Unspecified
+                        running -> scheme.onSurfaceVariant
                         failed -> scheme.error
                         else -> scheme.onSurface
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(if (running) Modifier.shimmer(tone.accent) else Modifier)
                 )
                 val extra = detail?.trim()?.takeIf { it.isNotEmpty() && !title.contains(it.take(16)) }
                 if (extra != null) {

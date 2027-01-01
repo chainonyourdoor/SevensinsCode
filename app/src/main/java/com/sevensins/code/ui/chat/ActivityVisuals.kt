@@ -30,13 +30,16 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -80,15 +83,13 @@ internal fun toneFor(name: String, kind: ToolActivityKind): ActivityTone = when 
 }
 
 @Composable
-private fun loop(millis: Int): Float {
-    val value by rememberInfiniteTransition(label = "activity").animateFloat(
+private fun loop(millis: Int): State<Float> =
+    rememberInfiniteTransition(label = "activity").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(millis, easing = LinearEasing), RepeatMode.Restart),
         label = "phase"
     )
-    return value
-}
 
 /** Timeline node: tinted squircle, with an orbiting arc while running. */
 @Composable
@@ -104,7 +105,7 @@ internal fun ActivityNode(tone: ActivityTone, running: Boolean, failed: Boolean)
         if (running) {
             val phase = loop(900)
             Canvas(Modifier.size(28.dp)) {
-                drawArc(accent, phase * 360f, 110f, false, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                drawArc(accent, phase.value * 360f, 110f, false, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
             }
         }
         Icon(
@@ -116,12 +117,22 @@ internal fun ActivityNode(tone: ActivityTone, running: Boolean, failed: Boolean)
     }
 }
 
-/** Light sweeping across the label of work in progress. */
+/** Light sweeping across the label of work in progress, painted without recomposing. */
 @Composable
-internal fun shimmerBrush(accent: Color): Brush {
-    val x = loop(1600) * 900f - 300f
-    val base = MaterialTheme.colorScheme.onSurfaceVariant
-    return Brush.linearGradient(listOf(base, accent, base), Offset(x, 0f), Offset(x + 300f, 0f))
+internal fun Modifier.shimmer(accent: Color): Modifier {
+    val phase = loop(1600)
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val band = size.width * 0.5f
+            val x = phase.value * (size.width + band) - band
+            drawRect(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, accent, Color.Transparent), startX = x, endX = x + band
+                ),
+                blendMode = BlendMode.SrcAtop
+            )
+        }
 }
 
 @Composable
@@ -129,7 +140,7 @@ internal fun RunningBar(accent: Color) {
     val phase = loop(1300)
     Canvas(Modifier.fillMaxWidth().height(3.dp)) {
         val w = size.width * 0.35f
-        val x = phase * (size.width + w) - w
+        val x = phase.value * (size.width + w) - w
         drawLine(accent, Offset(x, size.height / 2), Offset(x + w, size.height / 2), size.height, StrokeCap.Round)
     }
 }
@@ -138,12 +149,11 @@ internal fun RunningBar(accent: Color) {
 @Composable
 internal fun WorkingMark(accent: Color) {
     val phase = loop(1600)
-    val breath = kotlin.math.sin(phase * 2.0 * Math.PI).toFloat()
     Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(28.dp)) {
             val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
-            drawArc(accent, phase * 360f, 80f, false, style = stroke)
-            drawArc(accent.copy(alpha = 0.35f), phase * 360f + 180f, 50f, false, style = stroke)
+            drawArc(accent, phase.value * 360f, 80f, false, style = stroke)
+            drawArc(accent.copy(alpha = 0.35f), phase.value * 360f + 180f, 50f, false, style = stroke)
         }
         Icon(
             painter = painterResource(R.drawable.ic_launcher_monochrome),
@@ -151,6 +161,7 @@ internal fun WorkingMark(accent: Color) {
             tint = accent,
             // The launcher vector has wide safe-zone padding, so scale the glyph up.
             modifier = Modifier.size(18.dp).graphicsLayer {
+                val breath = kotlin.math.sin(phase.value * 2.0 * Math.PI).toFloat()
                 scaleX = 1.75f + 0.14f * breath
                 scaleY = 1.75f + 0.14f * breath
             }
@@ -169,7 +180,7 @@ internal fun FlowLine(accent: Color, modifier: Modifier = Modifier) {
             Offset(0f, y), Offset(size.width, y), 1.dp.toPx(), StrokeCap.Round
         )
         val w = size.width * 0.28f
-        val x = phase * (size.width + w) - w
+        val x = phase.value * (size.width + w) - w
         drawLine(
             Brush.horizontalGradient(
                 listOf(Color.Transparent, accent, Color.Transparent), startX = x, endX = x + w

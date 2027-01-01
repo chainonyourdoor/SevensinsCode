@@ -86,6 +86,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -268,6 +273,17 @@ fun ChatScreen(
         ChatDensity.SPACIOUS -> 20.dp
     }
 
+    val busySince = remember(state.busy) { SystemClock.elapsedRealtime() }
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    var followBottom by remember(state.sessionId) { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) followBottom = !listState.canScrollForward
+        }
+    }
+    // A new message (including one just sent) always brings the list down.
+    LaunchedEffect(state.messages.size) { followBottom = true }
+
     val lastMsg = state.messages.lastOrNull()
     LaunchedEffect(
         state.messages.size,
@@ -276,8 +292,10 @@ fun ChatScreen(
         lastMsg?.tools?.size,
         state.busy
     ) {
-        if (state.messages.isNotEmpty() && !findOpen) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+        // An animated scroll would swallow taps for as long as text is streaming.
+        val end = listState.layoutInfo.totalItemsCount - 1
+        if (followBottom && !dragged && !findOpen && end >= 0) {
+            listState.scrollToItem(end, 1_000_000)
         }
     }
 
@@ -694,7 +712,7 @@ fun ChatScreen(
             }
             if (state.busy) {
                 item(key = "live_turn_status") {
-                    LiveTurnStatusRow(lastMessage = state.messages.lastOrNull())
+                    LiveTurnStatusRow(lastMessage = state.messages.lastOrNull(), startedAt = busySince)
                 }
             }
             val latestCompleted = state.messages.lastOrNull()
@@ -1005,6 +1023,7 @@ fun ChatScreen(
     if (showModelSheet) {
         ModalBottomSheet(
             onDismissRequest = { showModelSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = scheme.surfaceContainerLow
         ) {
@@ -1116,13 +1135,14 @@ private fun FollowUpChipsRow(
 }
 
 @Composable
-private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
+private fun LiveTurnStatusRow(lastMessage: ChatMessage?, startedAt: Long) {
     val scheme = MaterialTheme.colorScheme
-    var elapsedSec by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
+    fun seconds() = ((SystemClock.elapsedRealtime() - startedAt) / 1000).toInt()
+    var elapsedSec by remember(startedAt) { mutableIntStateOf(seconds()) }
+    LaunchedEffect(startedAt) {
         while (true) {
             delay(1000)
-            elapsedSec++
+            elapsedSec = seconds()
         }
     }
     val activeTool = lastMessage?.tools?.lastOrNull { it.status == "in_progress" || it.status == "running" }
@@ -1159,10 +1179,11 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
         ) {
             Text(
                 text = statusText,
-                style = MaterialTheme.typography.labelLarge.copy(brush = shimmerBrush(accent)),
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f, fill = false).shimmer(accent)
             )
             Text(
                 text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
@@ -1385,6 +1406,7 @@ private fun ModelPickerBottomSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .fillMaxHeight(0.88f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp)
             .padding(bottom = 28.dp),
