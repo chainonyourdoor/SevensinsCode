@@ -9,7 +9,7 @@ use crate::types::{
 use crate::config::DaemonPaths;
 use crate::engine::db::{EngineDb, NativeSessionRecord, UsageEntry};
 use crate::engine::history::{
-    build_llm_messages, compact_history_extractive, shrink_stale_tool_results, Transcript,
+    after_mark, build_llm_messages, shrink_stale_tool_results, Transcript,
 };
 use crate::engine::hooks::{
     list_available_skills, run_post_tool_hooks, run_pre_tool_hooks, run_stop_hooks,
@@ -20,6 +20,7 @@ use crate::engine::llm::{
     estimate_context_window, estimate_tokens_str, LlmContentPart, LlmError, LlmMessage, LlmRequest,
     StreamEvent, ThinkingLevel,
 };
+use crate::engine::summarize::Summarizer;
 use crate::engine::subagent::{run_subagent_tool, subagent_tool_def, SubagentParentCtx};
 use crate::engine::tools::codegraph::build_repo_map;
 use crate::engine::tools::device_rpc::DeviceBridge;
@@ -150,7 +151,11 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     }
     // Chat mode sends no tool definitions, so it replays text notes only.
     let replay = if is_chat_mode { HashMap::new() } else { transcripts };
-    let mut llm_history = Transcript::new(build_llm_messages(&initial_ui_msgs, &replay));
+    let mark = params.db.load_compaction_mark(&sid).unwrap_or_default();
+    let mut llm_history = Transcript::new(build_llm_messages(
+        after_mark(&initial_ui_msgs, mark.as_deref()),
+        &replay,
+    ));
     let latest_user_text = initial_ui_msgs
         .iter()
         .rev()
@@ -762,6 +767,33 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     )
     .await;
 
+    // Compact older turns durably before they crowd out this one.
+    let window = estimate_context_window(&effective_model_ref);
+    let limit = session.auto_compact_tokens.unwrap_or_else(|| (window * 80) / 100).max(16_000);
+    if estimate_request_tokens("", &llm_history.history, &[]) > limit * 3 / 4 {
+        let store = load_effective_providers(&params.paths);
+        let summarizer = Summarizer {
+            http: &params.http,
+            store: &store,
+            model_ref: &effective_model_ref,
+            cancel_rx: params.cancel_rx.clone(),
+        };
+        match summarizer
+            .compact_session(&params.db, &mut session, &initial_ui_msgs, &replay, limit / 4)
+            .await
+        {
+            Ok(true) => {
+                let mark = params.db.load_compaction_mark(&sid).unwrap_or_default();
+                llm_history = Transcript::new(build_llm_messages(
+                    after_mark(&initial_ui_msgs, mark.as_deref()),
+                    &replay,
+                ));
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("Compaction skipped: {e}"),
+        }
+    }
+
     for iter in 0..MAX_AGENT_ITERATIONS {
         if *params.cancel_rx.borrow() {
             turn_error = Some("Cancelled".to_string());
@@ -818,7 +850,16 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
 
         // Auto-compact older history into session.summary when threshold is exceeded
         if est_used > compact_threshold && llm_history.history.len() > 8 {
-            if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history.history) {
+            let summarizer = Summarizer {
+                http: &params.http,
+                store: &store,
+                model_ref: &effective_model_ref,
+                cancel_rx: params.cancel_rx.clone(),
+            };
+            if let Ok(new_summary) = summarizer
+                .compact_history(&session.summary, &mut llm_history.history)
+                .await
+            {
                 session.summary = new_summary;
                 session.updated_at = chrono::Utc::now().timestamp_millis();
                 let _ = params.db.update_session(&session);
@@ -911,7 +952,16 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                     session.context_size = hint;
                 }
                 if llm_history.history.len() > 6 && iter < MAX_AGENT_ITERATIONS - 1 {
-                    if let Ok(new_summary) = compact_history_extractive(&session.summary, &mut llm_history.history) {
+                    let summarizer = Summarizer {
+                        http: &params.http,
+                        store: &store,
+                        model_ref: &effective_model_ref,
+                        cancel_rx: params.cancel_rx.clone(),
+                    };
+                    if let Ok(new_summary) = summarizer
+                        .compact_history(&session.summary, &mut llm_history.history)
+                        .await
+                    {
                         session.summary = new_summary;
                         let _ = params.db.update_session(&session);
                         continue;

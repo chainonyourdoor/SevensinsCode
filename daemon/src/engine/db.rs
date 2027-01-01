@@ -258,6 +258,12 @@ impl EngineDb {
             CREATE INDEX IF NOT EXISTS idx_transcripts_session
                 ON transcripts(session_id);
 
+            CREATE TABLE IF NOT EXISTS compaction_marks (
+                session_id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS checkpoints (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -528,6 +534,7 @@ impl EngineDb {
             .ok_or_else(|| "Source session not found".to_string())?;
         let msgs = self.load_messages(src_id)?;
         let mut transcripts = self.load_transcripts(src_id)?;
+        let mark = self.load_compaction_mark(src_id)?;
         src.id = new_id.to_string();
         src.title = if src.title.trim().is_empty() {
             "Forked chat".to_string()
@@ -539,11 +546,15 @@ impl EngineDb {
         self.create_session(&src)?;
         for (idx, mut m) in msgs.into_iter().enumerate() {
             let turn = transcripts.remove(&m.id);
+            let marked = mark.as_deref() == Some(m.id.as_str());
             m.id = format!("{}-{}", if m.role == "USER" { "u" } else { "a" }, uuid::Uuid::new_v4());
             m.streaming = false;
             self.upsert_message(new_id, idx as i64, &m)?;
             if let Some(turn) = turn {
                 self.save_transcript(new_id, &m.id, &turn)?;
+            }
+            if marked {
+                self.save_compaction_mark(new_id, &m.id)?;
             }
         }
         Ok(src)
@@ -665,6 +676,8 @@ impl EngineDb {
             .map_err(|e| format!("Failed clearing messages: {e}"))?;
         conn.execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id])
             .map_err(|e| format!("Failed clearing transcripts: {e}"))?;
+        conn.execute("DELETE FROM compaction_marks WHERE session_id = ?1", params![session_id])
+            .map_err(|e| format!("Failed clearing compaction mark: {e}"))?;
         Ok(())
     }
 
@@ -698,6 +711,28 @@ impl EngineDb {
             .filter_map(Result::ok)
             .filter_map(|(id, raw)| serde_json::from_str(&raw).ok().map(|turn| (id, turn)))
             .collect())
+    }
+
+    pub fn save_compaction_mark(&self, session_id: &str, message_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO compaction_marks (session_id, message_id) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET message_id = excluded.message_id",
+            params![session_id, message_id],
+        )
+        .map_err(|e| format!("Failed saving compaction mark: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_compaction_mark(&self, session_id: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT message_id FROM compaction_marks WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed loading compaction mark: {e}"))
     }
 
     // -----------------------------------------------------------------------

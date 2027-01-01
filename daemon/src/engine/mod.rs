@@ -14,6 +14,7 @@ pub mod llm;
 pub mod runner;
 pub mod scheduler;
 pub mod subagent;
+pub mod summarize;
 pub mod telegram;
 pub mod tools;
 
@@ -1055,29 +1056,27 @@ impl NativeEngine {
                 }
             }
             "/compact" => {
-                let msgs = self.db.load_messages(sid)?;
-                let mut hist: Vec<LlmMessage> = msgs
-                    .iter()
-                    .map(|m| {
-                        if m.role == "USER" {
-                            LlmMessage::User {
-                                parts: vec![LlmContentPart::Text(m.text.clone())],
-                            }
-                        } else {
-                            LlmMessage::Assistant {
-                                text: m.text.clone(),
-                                thought: String::new(),
-                                tool_calls: Vec::new(),
-                            }
-                        }
-                    })
-                    .collect();
-                let next = history::compact_history_extractive(&session.summary, &mut hist)?;
-                session.summary = next;
-                self.db.update_session(&session)?;
+                let ui_msgs = self.db.load_messages(sid)?;
+                let transcripts = self.db.load_transcripts(sid)?;
+                let store = load_effective_providers(&self.paths);
+                let model_ref = session.model_ref.clone();
+                let (_cancel_tx, cancel_rx) = watch::channel(false);
+                let summarizer = summarize::Summarizer {
+                    http: &self.http,
+                    store: &store,
+                    model_ref: &model_ref,
+                    cancel_rx,
+                };
+                let compacted = summarizer
+                    .compact_session(&self.db, &mut session, &ui_msgs, &transcripts, 0)
+                    .await?;
                 Ok(Some(
-                    "Compacted older messages into the session summary (visible chat history preserved)."
-                        .to_string(),
+                    if compacted {
+                        "Compacted older messages into the session summary (visible chat history preserved)."
+                    } else {
+                        "Nothing to compact yet."
+                    }
+                    .to_string(),
                 ))
             }
             "/checkpoints" => {

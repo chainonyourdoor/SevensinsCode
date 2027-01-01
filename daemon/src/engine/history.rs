@@ -141,12 +141,18 @@ pub fn shrink_stale_tool_results(messages: &mut [LlmMessage], keep_recent: usize
     }
 }
 
-pub fn compact_history_extractive(
-    existing_summary: &str,
-    history: &mut Vec<LlmMessage>,
-) -> Result<String, String> {
+/// Chat messages still replayed verbatim, i.e. those after the compaction mark.
+pub fn after_mark<'a>(ui_msgs: &'a [ChatMessage], mark: Option<&str>) -> &'a [ChatMessage] {
+    match mark.and_then(|id| ui_msgs.iter().position(|m| m.id == id)) {
+        Some(pos) => &ui_msgs[pos + 1..],
+        None => ui_msgs,
+    }
+}
+
+/// Removes and returns all but the most recent history.
+pub fn drain_older(history: &mut Vec<LlmMessage>) -> Result<Vec<LlmMessage>, String> {
     if history.len() <= KEEP_TAIL {
-        return Ok(existing_summary.to_string());
+        return Ok(Vec::new());
     }
     // Never separate a tool result from the call that produced it.
     let mut split = history.len() - KEEP_TAIL;
@@ -165,7 +171,11 @@ pub fn compact_history_extractive(
             },
         );
     }
+    Ok(dropped)
+}
 
+/// Fallback when no model summary is available.
+pub fn extractive_summary(existing_summary: &str, dropped: Vec<LlmMessage>) -> String {
     let existing = existing_summary.trim();
     let mut bullets = Vec::new();
     if !existing.is_empty() {
@@ -198,7 +208,7 @@ pub fn compact_history_extractive(
             }
             LlmMessage::ToolResult { .. } => None,
         };
-        // History is rebuilt every turn, so skip what the summary already holds.
+        // Mid-turn compaction can see a message twice; do not repeat it.
         if let Some(b) = bullet.filter(|b| !existing.contains(b.as_str())) {
             bullets.push(b);
         }
@@ -211,7 +221,7 @@ pub fn compact_history_extractive(
         }
         joined = joined[boundary..].to_string();
     }
-    Ok(joined)
+    joined
 }
 
 #[cfg(test)]
@@ -262,7 +272,7 @@ mod tests {
             result("c"),
             result("d"),
         ];
-        compact_history_extractive("", &mut history).unwrap();
+        drain_older(&mut history).unwrap();
         assert!(matches!(history[0], LlmMessage::User { .. }));
         assert!(matches!(&history[1], LlmMessage::Assistant { tool_calls, .. } if tool_calls.len() == 4));
         assert_eq!(history.len(), 6);
