@@ -2213,7 +2213,9 @@ mod tests {
         let snap = engine.build_snapshot().await;
         assert!(snap.ready);
         assert!(snap.ready);
-        assert!(snap.messages.last().unwrap().text.contains("Sevensins Native Engine Doctor"));
+        let doctor = &snap.messages.last().unwrap().tools[0];
+        assert_eq!(doctor.kind, "report");
+        assert!(doctor.raw_output.contains("Sevensins Native Engine Doctor"));
 
         // Direct tool execution + durable checkpoint + /rewind last + secret redaction
         let (_cancel_tx, cancel_rx) = watch::channel(false);
@@ -2337,7 +2339,7 @@ mod tests {
             .unwrap();
         engine.send_prompt("/cost".into(), Vec::new()).await.unwrap();
         let snap = engine.build_snapshot().await;
-        let cost_reply = &snap.messages.last().unwrap().text;
+        let cost_reply = &snap.messages.last().unwrap().tools[0].raw_output;
         assert!(cost_reply.contains("1000 in / 250 out"));
         assert!(cost_reply.contains("40.0%"));
 
