@@ -97,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.GoalSummaryData
@@ -178,8 +179,9 @@ fun ThinkingAccordionCard(
                 .clickable { expanded = !expanded }
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            ActivityNode(ActivityTone.THINK, running = streaming, failed = false)
             val label = when {
                 streaming && elapsedSec > 0 -> "Thinking… ${elapsedSec}s · $wordCount words"
                 streaming -> "Thinking… $wordCount words"
@@ -208,16 +210,12 @@ fun ThinkingAccordionCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, top = 2.dp, bottom = 6.dp)
-                    .drawBehind {
-                        val w = 1.5.dp.toPx()
-                        drawRoundRect(guideColor, size = Size(w, size.height), cornerRadius = CornerRadius(1.dp.toPx()))
-                    }
-                    .padding(start = 12.dp)
+                    .padding(start = 46.dp, end = 6.dp, top = 2.dp, bottom = 8.dp)
             ) {
                 SelectionContainer {
                     Text(
-                        text = thought.trim(),
+                        // Providers send summary headings as adjacent bold runs.
+                        text = thought.replace("****", "\n").replace("**", "").trim(),
                         style = MaterialTheme.typography.bodySmall,
                         fontStyle = FontStyle.Italic,
                         color = scheme.onSurfaceVariant,
@@ -280,7 +278,8 @@ private fun ExploreGroupInlineRow(
         running = isRunning,
         failed = failedCount == group.tools.size,
         expanded = expanded,
-        onToggle = { expanded = !expanded }
+        onToggle = { expanded = !expanded },
+        contentIndent = 30.dp
     ) {
         group.tools.forEach { ToolCallInlineItem(it, onOpenFile) }
     }
@@ -339,6 +338,7 @@ private fun InlineActivityRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
+    contentIndent: Dp = 46.dp,
     content: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -440,7 +440,7 @@ private fun InlineActivityRow(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 46.dp, top = 2.dp, bottom = 8.dp),
+                        .padding(start = contentIndent, end = 6.dp, top = 4.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     content = content
                 )
@@ -514,7 +514,7 @@ private fun ToolCallInlineItem(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (tool.rawInput.isNotBlank()) {

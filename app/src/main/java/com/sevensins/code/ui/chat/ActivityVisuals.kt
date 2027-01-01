@@ -41,7 +41,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.sevensins.code.R
 
 /** What the agent is doing; drives the icon and accent of every activity. */
 internal enum class ActivityTone(val icon: ImageVector, val accent: Color) {
@@ -132,18 +134,48 @@ internal fun RunningBar(accent: Color) {
     }
 }
 
-/** Shape that keeps morphing while the agent is busy. */
+/** The SevensinsCode mark, breathing inside an orbiting arc while the agent works. */
 @Composable
-internal fun MorphingBlob(accent: Color) {
-    val phase = loop(2400)
-    val wave = kotlin.math.sin(phase * 2.0 * Math.PI).toFloat()
-    val a = (42 + 10 * wave).toInt()
-    val b = (42 - 14 * wave).toInt()
-    Box(
-        Modifier
-            .size(26.dp)
-            .graphicsLayer { rotationZ = phase * 360f }
-            .clip(RoundedCornerShape(a, b, a, b))
-            .background(Brush.linearGradient(listOf(accent, accent.copy(alpha = 0.45f))))
-    )
+internal fun WorkingMark(accent: Color) {
+    val phase = loop(1600)
+    val breath = kotlin.math.sin(phase * 2.0 * Math.PI).toFloat()
+    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(28.dp)) {
+            val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
+            drawArc(accent, phase * 360f, 80f, false, style = stroke)
+            drawArc(accent.copy(alpha = 0.35f), phase * 360f + 180f, 50f, false, style = stroke)
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_launcher_monochrome),
+            contentDescription = null,
+            tint = accent,
+            // The launcher vector has wide safe-zone padding, so scale the glyph up.
+            modifier = Modifier.size(18.dp).graphicsLayer {
+                scaleX = 1.75f + 0.14f * breath
+                scaleY = 1.75f + 0.14f * breath
+            }
+        )
+    }
+}
+
+/** Fading rule with a highlight travelling along it. */
+@Composable
+internal fun FlowLine(accent: Color, modifier: Modifier = Modifier) {
+    val phase = loop(1800)
+    Canvas(modifier.height(2.dp)) {
+        val y = size.height / 2
+        drawLine(
+            Brush.horizontalGradient(listOf(accent.copy(alpha = 0.45f), Color.Transparent)),
+            Offset(0f, y), Offset(size.width, y), 1.dp.toPx(), StrokeCap.Round
+        )
+        val w = size.width * 0.28f
+        val x = phase * (size.width + w) - w
+        drawLine(
+            Brush.horizontalGradient(
+                listOf(Color.Transparent, accent, Color.Transparent), startX = x, endX = x + w
+            ),
+            Offset(x.coerceAtLeast(0f), y), Offset((x + w).coerceIn(0f, size.width), y),
+            size.height, StrokeCap.Round
+        )
+    }
 }

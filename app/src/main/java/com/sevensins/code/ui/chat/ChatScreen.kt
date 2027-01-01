@@ -1139,33 +1139,40 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?) {
         else -> ActivityTone.OTHER
     }
     val accent = if (tone == ActivityTone.OTHER) scheme.primary else tone.accent
-    val finished = lastMessage?.tools?.count { it.status == "completed" } ?: 0
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(accent.copy(alpha = 0.10f))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        MorphingBlob(accent)
-        Column(modifier = Modifier.weight(1f)) {
+        WorkingMark(accent)
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(50))
+                .background(accent.copy(alpha = 0.12f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text(
                 text = statusText,
-                style = MaterialTheme.typography.titleSmall.copy(brush = shimmerBrush(accent)),
+                style = MaterialTheme.typography.labelLarge.copy(brush = shimmerBrush(accent)),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
-            val clock = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60)
             Text(
-                text = if (finished > 0) "$finished done · $clock" else clock,
+                text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 11.sp,
                 color = scheme.onSurfaceVariant
             )
         }
+        // Keeps a visible stretch of line even when the label is long.
+        FlowLine(accent, Modifier.weight(0.35f))
     }
 }
 
