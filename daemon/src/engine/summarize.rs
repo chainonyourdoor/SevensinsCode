@@ -6,7 +6,7 @@ use crate::engine::history::{after_mark, build_llm_messages, drain_older, extrac
 use crate::engine::llm::router::stream_with_resilience;
 use crate::engine::llm::{LlmContentPart, LlmError, LlmMessage, LlmRequest, ThinkingLevel};
 use crate::providers::ProvidersStore;
-use crate::types::ChatMessage;
+use crate::types::{ChatMessage, ToolCallState};
 use reqwest::Client;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,6 +22,19 @@ Use these headings: Goal, User constraints, Decisions, Done, In progress, Next s
 Files and commands.\n\
 Keep exact paths, identifiers, error messages and commit state. Merge the previous notes \
 with the new conversation; newer facts win. Write short bullets in the user's language.";
+
+/// Activity card shown in chat while (and after) context is compacted.
+pub fn compaction_card(id: &str, status: &str, title: &str, summary: &str) -> ToolCallState {
+    ToolCallState {
+        tool_call_id: id.to_string(),
+        name: "compact".to_string(),
+        title: title.to_string(),
+        status: status.to_string(),
+        kind: "compaction".to_string(),
+        raw_input: String::new(),
+        raw_output: summary.to_string(),
+    }
+}
 
 pub struct Summarizer<'a> {
     pub http: &'a Client,

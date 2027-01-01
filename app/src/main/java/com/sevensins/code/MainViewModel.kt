@@ -156,6 +156,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _deviceBridgeStatus = MutableStateFlow(DeviceBridgeStatusData())
     val deviceBridgeStatus: StateFlow<DeviceBridgeStatusData> = _deviceBridgeStatus.asStateFlow()
 
+    /** Text of a prompt that failed to send, handed back to the composer. */
+    val failedDraft = MutableStateFlow<String?>(null)
     private val _pendingAttachments = MutableStateFlow<List<AttachmentItem>>(emptyList())
     val pendingAttachments: StateFlow<List<AttachmentItem>> = _pendingAttachments.asStateFlow()
 
@@ -560,6 +562,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 daemonClient.sendPrompt(trimmed, atts)
             }
             if (res.isFailure) {
+                failedDraft.value = trimmed
                 showToast(res.exceptionOrNull()?.message ?: "Failed to send prompt")
             } else {
                 _pendingAttachments.value = emptyList()

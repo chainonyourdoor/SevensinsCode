@@ -160,6 +160,8 @@ fun ChatScreen(
     onSpeakText: (String) -> Unit,
     onSaveAnswer: (String) -> Unit,
     onSendPrompt: (String) -> Unit,
+    failedDraft: String?,
+    onConsumeFailedDraft: () -> Unit,
     onCancelTurn: () -> Unit,
     onResolvePermission: (rpcId: String, optionId: String, autoApprove: Boolean) -> Unit,
     onApproveSkill: (String) -> Unit,
@@ -192,6 +194,13 @@ fun ChatScreen(
     BackHandler(enabled = findOpen) {
         findOpen = false
         findQuery = ""
+    }
+
+    LaunchedEffect(failedDraft) {
+        if (!failedDraft.isNullOrBlank()) {
+            input = if (input.isBlank()) failedDraft else "$failedDraft\n$input"
+            onConsumeFailedDraft()
+        }
     }
 
     LaunchedEffect(voiceDraftText) {

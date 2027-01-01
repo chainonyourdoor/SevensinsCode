@@ -20,7 +20,7 @@ use crate::engine::llm::{
     estimate_context_window, estimate_tokens_str, LlmContentPart, LlmError, LlmMessage, LlmRequest,
     StreamEvent, ThinkingLevel,
 };
-use crate::engine::summarize::Summarizer;
+use crate::engine::summarize::{compaction_card, Summarizer};
 use crate::engine::subagent::{run_subagent_tool, subagent_tool_def, SubagentParentCtx};
 use crate::engine::tools::codegraph::build_repo_map;
 use crate::engine::tools::device_rpc::DeviceBridge;
@@ -778,10 +778,18 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             model_ref: &effective_model_ref,
             cancel_rx: params.cancel_rx.clone(),
         };
-        match summarizer
+        let card_id = format!("compact-{assistant_id}");
+        show_compaction(&params, &sid, &assistant_id, &card_id, "in_progress", "Compacting context", "").await;
+        let outcome = summarizer
             .compact_session(&params.db, &mut session, &initial_ui_msgs, &replay, limit / 4)
-            .await
-        {
+            .await;
+        let (status, title, summary) = match &outcome {
+            Ok(true) => ("completed", "Context compacted", session.summary.as_str()),
+            Ok(false) => ("completed", "Nothing to compact yet", ""),
+            Err(e) => ("failed", "Compaction failed", e.as_str()),
+        };
+        show_compaction(&params, &sid, &assistant_id, &card_id, status, title, summary).await;
+        match outcome {
             Ok(true) => {
                 let mark = params.db.load_compaction_mark(&sid).unwrap_or_default();
                 llm_history = Transcript::new(build_llm_messages(
@@ -860,6 +868,8 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 .compact_history(&session.summary, &mut llm_history.history)
                 .await
             {
+                let card_id = format!("compact-{assistant_id}-{iter}");
+                show_compaction(&params, &sid, &assistant_id, &card_id, "completed", "Context compacted", &new_summary).await;
                 session.summary = new_summary;
                 session.updated_at = chrono::Utc::now().timestamp_millis();
                 let _ = params.db.update_session(&session);
@@ -962,6 +972,8 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         .compact_history(&session.summary, &mut llm_history.history)
                         .await
                     {
+                        let card_id = format!("compact-{assistant_id}-{iter}-overflow");
+                        show_compaction(&params, &sid, &assistant_id, &card_id, "completed", "Context compacted", &new_summary).await;
                         session.summary = new_summary;
                         let _ = params.db.update_session(&session);
                         continue;
@@ -1749,6 +1761,42 @@ async fn commit_tool_outcome(
         is_error: !res.ok,
     });
     save_transcript(&params.db, sid, assistant_id, llm_history);
+}
+
+/// Adds or updates the compaction card on the live assistant message.
+async fn show_compaction(
+    params: &RunParams,
+    sid: &str,
+    assistant_id: &str,
+    card_id: &str,
+    status: &str,
+    title: &str,
+    summary: &str,
+) {
+    let card = compaction_card(card_id, status, title, summary);
+    {
+        let mut live = params.run.live_messages.lock().await;
+        if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+            match m.tools.iter_mut().find(|t| t.tool_call_id == card_id) {
+                Some(slot) => *slot = card.clone(),
+                None => m.tools.push(card.clone()),
+            }
+        }
+    }
+    if params.active_session_id.lock().await.as_deref() == Some(sid) {
+        let _ = params.events.send(serde_json::json!({
+            "type": "update",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": card.tool_call_id,
+                "name": card.name,
+                "title": card.title,
+                "status": card.status,
+                "kind": card.kind,
+                "rawOutput": card.raw_output
+            }
+        }));
+    }
 }
 
 fn save_transcript(db: &EngineDb, sid: &str, assistant_id: &str, transcript: &Transcript) {

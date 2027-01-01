@@ -36,7 +36,7 @@ object AgentActivityFormatter {
         "write_file", "edit_file", "multi_edit", "apply_patch", "patch_file", "create_file", "delete_file", "move_file"
     )
     private val standaloneTools = setOf(
-        "task", "subagent", "ask_user", "todo_write", "update_plan", "memory_write", "remember",
+        "task", "subagent", "compact", "ask_user", "todo_write", "update_plan", "memory_write", "remember",
         "android_shell", "android_notify", "android_clipboard", "android_open_url"
     )
 
@@ -156,6 +156,12 @@ object AgentActivityFormatter {
                     kind = if (isVerify) ToolActivityKind.VERIFY else ToolActivityKind.COMMAND
                 )
             }
+            name == "compact" -> ToolPresentation(
+                title = tool.title.ifBlank { "Context compacted" },
+                activeTitle = "Compacting context…",
+                detail = if (tool.rawOutput.isNotBlank()) "Tap to read the summary" else null,
+                kind = ToolActivityKind.MEMORY
+            )
             name == "git_status" -> ToolPresentation("Checked git status", "Checking git status…", kind = ToolActivityKind.READ)
             name == "git_diff" -> ToolPresentation("Read git diff", "Reading git diff…", arg("path"), ToolActivityKind.READ)
             name == "git_log" || name == "git_show" -> ToolPresentation("Read git history", "Reading git history…", kind = ToolActivityKind.READ)

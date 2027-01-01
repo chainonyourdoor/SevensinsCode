@@ -528,6 +528,8 @@ private fun SevensinsCodeApp(
                             onSpeakText = onSpeakText,
                             onSaveAnswer = vm::saveAnswerBookmark,
                             onSendPrompt = vm::sendPrompt,
+                            failedDraft = vm.failedDraft.collectAsState().value,
+                            onConsumeFailedDraft = { vm.failedDraft.value = null },
                             onCancelTurn = vm::cancelTurn,
                             onResolvePermission = vm::resolvePermission,
                             onApproveSkill = vm::approvePendingSkill,

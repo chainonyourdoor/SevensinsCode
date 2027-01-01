@@ -73,6 +73,7 @@ pub fn build_llm_messages(
                 let tool_notes: Vec<String> = msg
                     .tools
                     .iter()
+                    .filter(|t| t.kind != "compaction")
                     .map(|t| format!("[tool {} ({}): {}]", t.name, t.status, t.title))
                     .collect();
                 if summary.is_empty() {

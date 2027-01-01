@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
@@ -1408,6 +1409,7 @@ private fun computeDiffStats(output: String): DiffStats {
 private fun toolIconFor(name: String, kind: String): ImageVector {
     val k = "$name $kind".lowercase()
     return when {
+        k.contains("compact") -> Icons.Rounded.Compress
         k.contains("bash") || k.contains("shell") || k.contains("exec") || k.contains("run") -> Icons.Rounded.Terminal
         k.contains("edit") || k.contains("write") || k.contains("patch") -> Icons.Rounded.Edit
         k.contains("read") || k.contains("file") || k.contains("list") -> Icons.Rounded.Description

@@ -39,7 +39,7 @@ use crate::engine::tools::device_rpc::DeviceBridge;
 use crate::engine::tools::mcp::McpHub;
 use crate::providers::{load_effective_providers, provider_prefix, ProvidersStore};
 use crate::types::{
-    AttachmentRef, ChatMessage, HubStateSnapshot, PendingPermission, SessionSummary,
+    AttachmentRef, ChatMessage, HubStateSnapshot, PendingPermission, SessionSummary, ToolCallState,
 };
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -1799,7 +1799,7 @@ impl NativeEngine {
             return Err("Compaction is already running".to_string());
         }
         let posted = self
-            .append_instant_exchange(&sid, command, "Compacting older messages...")
+            .append_instant_exchange(&sid, command, "")
             .await;
         let reply_id = match posted {
             Ok(id) => id,
@@ -1808,16 +1808,24 @@ impl NativeEngine {
                 return Err(e);
             }
         };
+        let running = summarize::compaction_card(&reply_id, "in_progress", "Compacting context", "");
+        if let Err(e) = self.set_message_tool(&sid, &reply_id, running).await {
+            tracing::warn!("Could not post compaction card: {e}");
+        }
         self.broadcast_state().await;
 
         let engine = Arc::clone(self);
         tokio::spawn(async move {
-            let text = match engine.compact_now(&sid).await {
-                Ok(true) => "Compacted older messages into the session summary (visible chat history preserved).".to_string(),
-                Ok(false) => "Nothing to compact yet.".to_string(),
-                Err(e) => format!("Compaction failed: {e}"),
+            let (status, title, summary) = match engine.compact_now(&sid).await {
+                Ok(true) => {
+                    let summary = engine.db.get_session(&sid).ok().flatten().map(|r| r.summary);
+                    ("completed", "Context compacted", summary.unwrap_or_default())
+                }
+                Ok(false) => ("completed", "Nothing to compact yet", String::new()),
+                Err(e) => ("failed", "Compaction failed", e),
             };
-            if let Err(e) = engine.set_message_text(&sid, &reply_id, text).await {
+            let card = summarize::compaction_card(&reply_id, status, title, &summary);
+            if let Err(e) = engine.set_message_tool(&sid, &reply_id, card).await {
                 tracing::warn!("Could not post compaction result: {e}");
             }
             engine.compacting.lock().await.remove(&sid);
@@ -1847,18 +1855,18 @@ impl NativeEngine {
             .await
     }
 
-    async fn set_message_text(&self, sid: &str, id: &str, text: String) -> Result<(), String> {
+    async fn set_message_tool(&self, sid: &str, id: &str, card: ToolCallState) -> Result<(), String> {
         let mut msgs = self.db.load_messages(sid)?;
         let Some(seq) = msgs.iter().position(|m| m.id == id) else {
             return Ok(());
         };
-        msgs[seq].text = text.clone();
+        msgs[seq].tools = vec![card.clone()];
         self.db.upsert_message(sid, seq as i64, &msgs[seq])?;
         let run = self.runs.lock().await.get(sid).cloned();
         if let Some(run) = run {
             let mut live = run.live_messages.lock().await;
             if let Some(m) = live.iter_mut().find(|m| m.id == id) {
-                m.text = text;
+                m.tools = vec![card];
             }
         }
         Ok(())
