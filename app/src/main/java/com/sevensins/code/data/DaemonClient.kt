@@ -36,7 +36,7 @@ class DaemonClient(
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(125, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
@@ -823,12 +823,14 @@ class DaemonClient(
 
     suspend fun infiniteFetchProxyList(url: String): Result<String> =
         apiRequest("POST", "/api/infinite/proxy/fetch-list", JSONObject().put("url", url)).map {
-            it.optString("proxies", it.optString("raw", ""))
+            it.optString("text").ifBlank { it.optString("proxies", it.optString("raw", "")) }
         }
 
     suspend fun getInfiniteDiagnostics(): Result<String> =
         apiRequest("GET", "/api/infinite/diagnostics").map {
-            it.optString("text", it.optString("diagnostics", it.toString(2)))
+            it.optString("result").ifBlank {
+                it.optString("text", it.optString("diagnostics", it.toString(2)))
+            }
         }
 
     suspend fun refreshInfiniteModels(): Result<List<String>> =

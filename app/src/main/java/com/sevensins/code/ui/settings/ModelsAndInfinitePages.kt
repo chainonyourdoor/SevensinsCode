@@ -1035,8 +1035,8 @@ internal fun CustomProviderEditorPage(
 
 // ─── Sub-Page 2: OpenCode Infinite Setup Page ────────────────────────────────
 
-private val INFINITE_PRIMARY_MODES = listOf("AUTO", "WARP", "PSIPHON", "TOR", "PROXY", "SOCKS")
-private val INFINITE_EXTRA_MODES = listOf("NONE", "LANTERN", "URNETWORK", "MULLVAD", "WINDSCRIBE")
+private val INFINITE_PRIMARY_MODES = listOf("AUTO", "WARP", "PSIPHON", "TOR", "PROXY", "NONE")
+private val INFINITE_EXTRA_MODES = listOf("SOCKS", "LANTERN", "URNETWORK", "MULLVAD", "WINDSCRIBE")
 
 @Composable
 private fun InfiniteLiveJobContent(activeJob: EnvToolJobData) {
@@ -1128,7 +1128,7 @@ private fun InfiniteLiveJobContent(activeJob: EnvToolJobData) {
 }
 
 @Composable
-private fun InfiniteDependenciesCard(
+private fun InfiniteDependenciesList(
     dependencies: List<InfiniteDependencyItem>,
     isBusy: Boolean,
     installed: Boolean,
@@ -1137,10 +1137,8 @@ private fun InfiniteDependenciesCard(
     if (dependencies.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
-    val readyCount = dependencies.count { it.status == "ready" }
     val needsAttention = dependencies.any { (it.required && it.status != "ready") || it.status == "outdated" }
 
-    ExpressiveSectionLabel("Dependencies ($readyCount/${dependencies.size})")
     Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
         dependencies.forEachIndexed { idx, dep ->
             val (badgeText, badgeFg, badgeBg) = when (dep.status) {
@@ -1164,7 +1162,7 @@ private fun InfiniteDependenciesCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 15.dp, vertical = 11.dp),
+                        .padding(horizontal = 15.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1176,7 +1174,7 @@ private fun InfiniteDependenciesCard(
                         },
                         contentDescription = null,
                         tint = badgeFg,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
@@ -1246,9 +1244,14 @@ internal fun OpenCodeInfiniteSetupPage(
 ) {
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
+    val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
+    val depsNeedAttention = remember(state.dependencies) {
+        state.dependencies.any { (it.required && it.status != "ready") || it.status == "outdated" }
+    }
     var showExtraModes by remember { mutableStateOf(false) }
+    var showDependencies by remember(depsNeedAttention) { mutableStateOf(depsNeedAttention) }
     var showRoutingOptions by remember { mutableStateOf(false) }
 
     val liveOpts = state.status?.options ?: InfiniteOptionsData()
@@ -1280,41 +1283,14 @@ internal fun OpenCodeInfiniteSetupPage(
 
     LaunchedEffect(isRotating) {
         while (isRotating) {
-            delay(3000L)
+            delay(2500L)
             onRefresh()
         }
     }
 
-    if ((activeJob != null && (activeJob.status == "running" || activeJob.status == "error")) || isRotating) {
-        if (activeJob != null && (activeJob.status == "running" || activeJob.status == "error")) {
-            ExpressiveCard {
-                InfiniteLiveJobContent(activeJob = activeJob)
-            }
-        } else if (isRotating) {
-            ExpressiveCard(color = scheme.surfaceContainerLow) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DotLoading(dotSize = 4.dp, color = scheme.primary)
-                        Text(
-                            text = state.status?.message?.ifBlank { "Rotating exit IP…" } ?: "Rotating exit IP…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onCancelRotation) {
-                            Text("Cancel", color = scheme.error)
-                        }
-                    }
-                    AppLinearProgressIndicator(
-                        color = scheme.primary,
-                        trackColor = scheme.outlineVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
+    if (activeJob != null && (activeJob.status == "running" || activeJob.status == "error")) {
+        ExpressiveCard {
+            InfiniteLiveJobContent(activeJob = activeJob)
         }
     }
 
@@ -1334,7 +1310,7 @@ internal fun OpenCodeInfiniteSetupPage(
                     }
                 }
                 Text(
-                    text = "Self-contained installer for fresh containers: checks prerequisites, installs or upgrades OpenCode CLI v2+, stages infinite-sidecar, wireproxy (WARP), Psiphon failover, and Tor automatically.",
+                    text = "Installs OpenCode CLI v2+, infinite-sidecar, wireproxy (WARP), Psiphon failover, and Tor automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -1350,7 +1326,8 @@ internal fun OpenCodeInfiniteSetupPage(
                 }
             }
         }
-        InfiniteDependenciesCard(
+        ExpressiveSectionLabel("Dependencies")
+        InfiniteDependenciesList(
             dependencies = state.dependencies,
             isBusy = isBusy,
             installed = false,
@@ -1360,209 +1337,237 @@ internal fun OpenCodeInfiniteSetupPage(
     }
 
     val st = state.status
-    val isAutoActive = state.sidecarRunning &&
-        st?.mode?.equals("AUTO", ignoreCase = true) == true &&
-        st.options.auto
-
-    // 1-Tap Auto Mode Status Banner (makes AUTO setup crystal clear & effortless)
-    ExpressiveCard(
-        color = if (isAutoActive) statusColors.success.copy(alpha = 0.14f) else scheme.secondaryContainer
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = if (isAutoActive) Icons.Rounded.CheckCircle else Icons.Rounded.Bolt,
-                contentDescription = null,
-                tint = if (isAutoActive) statusColors.success else scheme.onSecondaryContainer,
-                modifier = Modifier.size(22.dp)
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (isAutoActive) "Auto Mode Active" else "Enable 1-Tap Auto Mode",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isAutoActive) statusColors.success else scheme.onSecondaryContainer
-                )
-                Text(
-                    text = if (isAutoActive) {
-                        val route = st?.active?.ifBlank { st.mode } ?: "WARP"
-                        val ip = st?.ip?.ifBlank { "ready" } ?: "ready"
-                        "Auto-rotate ON · $route · $ip — ready to chat"
-                    } else {
-                        "Starts sidecar, enables AUTO route (WARP/Tor) & auto-rotate on limit"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isAutoActive) scheme.onSurfaceVariant else scheme.onSecondaryContainer.copy(alpha = 0.85f)
-                )
-            }
-            if (!isAutoActive) {
-                Button(
-                    onClick = {
-                        onSaveOptions(
-                            liveOpts.copy(
-                                auto = true,
-                                rotateForever = true,
-                                autoResumeGoal = true
-                            )
-                        )
-                        onSetMode("AUTO")
-                    },
-                    enabled = !isBusy,
-                    shapes = ButtonDefaults.shapes()
-                ) {
-                    Text("Auto")
-                }
-            }
-        }
+    val activeMode = st?.mode?.uppercase(Locale.US).orEmpty()
+    val activeChildRoute = st?.active?.uppercase(Locale.US).orEmpty()
+    val routeHeadline = when {
+        !state.sidecarRunning -> "Engine Stopped"
+        activeMode == "AUTO" && activeChildRoute.isNotBlank() && activeChildRoute != "AUTO" -> "AUTO · $activeChildRoute"
+        activeMode == "NONE" -> "DIRECT"
+        activeMode.isNotBlank() -> activeMode
+        else -> "Standby"
+    }
+    val (pillLabel, pillColor) = when {
+        isRotating -> "ROTATING" to scheme.primary
+        state.sidecarRunning -> "LIVE" to statusColors.success
+        else -> "STOPPED" to scheme.onSurfaceVariant
     }
 
-    // Live Hero Status Card
-    ExpressiveCard(color = if (state.sidecarRunning) scheme.primaryContainer.copy(alpha = 0.72f) else scheme.surfaceContainer) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val fg = if (state.sidecarRunning) scheme.onPrimaryContainer else scheme.onSurface
-            val subFg = if (state.sidecarRunning) scheme.onPrimaryContainer.copy(alpha = 0.8f) else scheme.onSurfaceVariant
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    // 1. Unified Hero Status & Quick Actions Card
+    ExpressiveCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 ExpressiveIconBadge(
                     icon = Icons.Rounded.AllInclusive,
                     tone = if (state.sidecarRunning) BadgeTone.PRIMARY else BadgeTone.SECONDARY
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = st?.mode ?: "STANDBY",
+                            text = routeHeadline,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = fg
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Surface(
                             shape = CircleShape,
-                            color = if (state.sidecarRunning) statusColors.success.copy(alpha = 0.2f) else scheme.surfaceContainerHigh
+                            color = pillColor.copy(alpha = 0.16f)
                         ) {
                             Text(
-                                text = if (state.sidecarRunning) "LIVE" else "STOPPED",
+                                text = pillLabel,
                                 fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (state.sidecarRunning) statusColors.success else scheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                color = pillColor,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                     }
                     Text(
                         text = buildString {
                             val ip = st?.ip?.ifBlank { null }
-                            append(if (ip != null) "Exit IP: $ip" else "Exit IP: not probed yet")
-                            if (st != null && st.burned > 0) append(" · ${st.burned} spent")
+                            if (state.sidecarRunning && ip != null) {
+                                append("Exit $ip")
+                                if (st.burned > 0) append(" · ${st.burned} spent")
+                            } else if (state.sidecarRunning) {
+                                append("Gate ${st?.gate ?: state.gateUrl}")
+                            } else {
+                                append("Tap Start or select a route below")
+                            }
                         },
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.5.sp,
-                        color = subFg
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (state.sidecarRunning) {
+                    FormActionPill(
+                        icon = Icons.Rounded.Stop,
+                        label = "Stop",
+                        tint = scheme.error,
+                        containerColor = scheme.surfaceContainerHigh,
+                        enabled = !isBusy
+                    ) { onStopSidecar() }
+                } else {
+                    FormActionPill(
+                        icon = Icons.Rounded.PlayArrow,
+                        label = "Start",
+                        tint = scheme.primary,
+                        containerColor = scheme.primaryContainer,
+                        enabled = !isBusy
+                    ) { onStartSidecar() }
                 }
             }
 
-            if (st != null) {
+            if (isBusy || isRotating) {
+                val liveLine = when {
+                    isRotating && !st?.message.isNullOrBlank() -> st?.message.orEmpty()
+                    !state.busyAction.isNullOrBlank() -> state.busyAction.orEmpty()
+                    else -> "Working…"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.surfaceContainerHigh)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DotLoading(dotSize = 4.dp, color = scheme.primary)
+                        Text(
+                            text = liveLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isRotating || state.sidecarRunning) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.error,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onCancelRotation() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    AppLinearProgressIndicator(
+                        color = scheme.primary,
+                        trackColor = scheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else if (!st?.message.isNullOrBlank()) {
                 Text(
-                    text = st.message.ifBlank {
-                        st.proxy?.let { "Gate ${st.gate} → $it" } ?: "Gate ${st.gate}"
-                    },
+                    text = st?.message.orEmpty(),
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 11.sp,
-                    color = subFg,
+                    color = scheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onNewIp,
-                    enabled = !isBusy,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("New IP")
-                }
-                FilledTonalButton(
-                    onClick = onCheckIp,
-                    enabled = !isBusy,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Check IP")
-                }
-            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FormActionPill(
+                    icon = Icons.Rounded.Sync,
+                    label = "New IP",
+                    tint = scheme.primary,
+                    containerColor = scheme.surfaceContainerHigh,
+                    loading = state.busyAction?.contains("exit IP", ignoreCase = true) == true,
+                    enabled = !isBusy
+                ) { onNewIp() }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = onClearBurned,
-                    enabled = !isBusy && state.sidecarRunning,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Forget (${st?.burned ?: 0})")
-                }
-                if (state.sidecarRunning) {
-                    FilledTonalButton(
-                        onClick = onStopSidecar,
-                        enabled = !isBusy,
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = null, tint = scheme.error, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Stop", color = scheme.error)
-                    }
-                } else {
-                    FilledTonalButton(
-                        onClick = onStartSidecar,
-                        enabled = !isBusy,
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Start")
-                    }
-                }
+                FormActionPill(
+                    icon = Icons.Rounded.Public,
+                    label = "Check IP",
+                    tint = scheme.onSurface,
+                    containerColor = scheme.surfaceContainerHigh,
+                    loading = state.busyAction?.contains("Checking", ignoreCase = true) == true,
+                    enabled = !isBusy
+                ) { onCheckIp() }
+
+                Spacer(Modifier.weight(1f))
+
+                FormActionPill(
+                    icon = Icons.Rounded.Delete,
+                    label = if ((st?.burned ?: 0) > 0) "Clear (${st?.burned})" else "Clear",
+                    tint = if ((st?.burned ?: 0) > 0) scheme.error else scheme.onSurfaceVariant,
+                    containerColor = scheme.surfaceContainerHigh,
+                    enabled = !isBusy && state.sidecarRunning
+                ) { onClearBurned() }
             }
         }
     }
 
-    // Connection Mode Grid
-    ExpressiveSectionLabel("Connection Mode")
+    // 2. Route Mode Selector
+    ExpressiveSectionLabel("Route")
     ExpressiveCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val activeMode = st?.mode?.uppercase(Locale.US).orEmpty()
             INFINITE_PRIMARY_MODES.chunked(3).forEach { row ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { m ->
                         val sel = activeMode == m && state.sidecarRunning
+                        val isAutoChild = activeMode == "AUTO" && activeChildRoute == m && state.sidecarRunning
                         val label = if (m == "NONE") "DIRECT" else m
                         Surface(
                             onClick = { if (!isBusy) onSetMode(m) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (sel) scheme.primary else scheme.surfaceContainerHigh,
+                            color = when {
+                                sel -> scheme.primary
+                                isAutoChild -> scheme.primaryContainer.copy(alpha = 0.7f)
+                                else -> scheme.surfaceContainerHigh
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isAutoChild) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColors.success)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                }
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (sel) scheme.onPrimary else scheme.onSurface
+                                    color = when {
+                                        sel -> scheme.onPrimary
+                                        isAutoChild -> scheme.onPrimaryContainer
+                                        else -> scheme.onSurface
+                                    },
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1575,22 +1580,34 @@ internal fun OpenCodeInfiniteSetupPage(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { showExtraModes = !showExtraModes }) {
-                    Text(if (showExtraModes) "Hide extra routes" else "Extra routes (Lantern, VPN…)")
-                }
+                Text(
+                    text = if (showExtraModes) "Hide extra routes" else "More routes",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showExtraModes = !showExtraModes }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
                 if (activeMode == "AUTO" && state.sidecarRunning) {
-                    TextButton(onClick = onAutoConnect, enabled = !isBusy) {
-                        Text("Auto-Reconnect")
-                    }
+                    Text(
+                        text = "Auto-Reconnect",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (!isBusy) scheme.primary else scheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = !isBusy) { onAutoConnect() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
                 }
             }
 
             if (showExtraModes) {
-                INFINITE_EXTRA_MODES.chunked(2).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                INFINITE_EXTRA_MODES.chunked(3).forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { m ->
                             val sel = activeMode == m && state.sidecarRunning
-                            val label = if (m == "NONE") "DIRECT" else m
                             Surface(
                                 onClick = { if (!isBusy) onSetMode(m) },
                                 shape = RoundedCornerShape(12.dp),
@@ -1599,12 +1616,17 @@ internal fun OpenCodeInfiniteSetupPage(
                             ) {
                                 Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (sel) scheme.onPrimary else scheme.onSurfaceVariant
+                                        text = m,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (sel) scheme.onPrimary else scheme.onSurfaceVariant,
+                                        maxLines = 1
                                     )
                                 }
                             }
+                        }
+                        repeat(3 - row.size) {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -1612,60 +1634,177 @@ internal fun OpenCodeInfiniteSetupPage(
         }
     }
 
-    // Environment & Dependencies Checklist (live readiness + 1-tap repair/upgrade)
-    InfiniteDependenciesCard(
-        dependencies = state.dependencies,
-        isBusy = isBusy,
-        installed = true,
-        onRepair = { onRunAction("repair") }
-    )
-
-    // Free Models Catalog
-    ExpressiveCard {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Free Models Catalog", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                Text(
-                    text = "${state.models.size} model(s) ready in Chat Model Picker",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
+    // 3. Runtime & Models (Clean 2-row segmented block)
+    val readyDeps = state.dependencies.count { it.status == "ready" }
+    val totalDeps = state.dependencies.size
+    ExpressiveSectionLabel("Runtime & Catalog")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        ExpressiveSegment(0, 2) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Free Models Catalog", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                    Text(
+                        text = "${state.models.size} model(s) synced to Chat Model Picker",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                FormActionPill(
+                    icon = Icons.Rounded.Refresh,
+                    label = "Sync",
+                    tint = scheme.primary,
+                    containerColor = scheme.surfaceContainerHigh,
+                    loading = state.busyAction?.contains("Syncing", ignoreCase = true) == true,
+                    enabled = !isBusy
+                ) { onRefreshModels() }
             }
-            FilledTonalButton(onClick = onRefreshModels, enabled = !isBusy, shape = CircleShape) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Sync")
+        }
+
+        ExpressiveSegment(1, 2, onClick = { showDependencies = !showDependencies }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (depsNeedAttention) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = if (depsNeedAttention) statusColors.warning else statusColors.success,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Dependencies", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                    Text(
+                        text = if (depsNeedAttention) "$readyDeps/$totalDeps ready · repair available"
+                        else "$readyDeps/$totalDeps ready",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (depsNeedAttention) statusColors.warning else scheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (showDependencies) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant
+                )
             }
         }
     }
 
-    // Collapsible Rotation, Country & Proxy Lists
-    ExpressiveSegment(0, 1, onClick = { showRoutingOptions = !showRoutingOptions }) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(Icons.Rounded.Tune, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Rotation, Country & Proxy Lists", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                Text(
-                    text = (if (optAuto) "Auto-rotate ON" else "Auto-rotate OFF") +
-                        " · $optAttempts attempts" +
-                        if (optCountry.isNotBlank()) " · $optCountry" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
+    if (showDependencies) {
+        InfiniteDependenciesList(
+            dependencies = state.dependencies,
+            isBusy = isBusy,
+            installed = true,
+            onRepair = { onRunAction("repair") }
+        )
+    }
+
+    // 4. Advanced Routing & Proxies (Collapsible)
+    ExpressiveSectionLabel("Advanced")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        ExpressiveSegment(0, 2, onClick = { showRoutingOptions = !showRoutingOptions }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Rounded.Tune, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Rotation & Proxy Lists", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                    Text(
+                        text = (if (optAuto) "Auto-rotate ON" else "Auto-rotate OFF") +
+                            " · $optAttempts attempts" +
+                            if (optCountry.isNotBlank()) " · $optCountry" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (showRoutingOptions) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant
                 )
             }
-            Icon(
-                imageVector = if (showRoutingOptions) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                contentDescription = null,
-                tint = scheme.onSurfaceVariant
-            )
+        }
+
+        ExpressiveSegment(1, 2) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Sidecar Diagnostics", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                        Text(
+                            text = "Inspect probe status & recent IP history",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                    if (diagnosticsText.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("infinite-diag", diagnosticsText)))
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy diagnostics", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    FormActionPill(
+                        icon = Icons.Rounded.Bolt,
+                        label = if (loadingDiagnostics) "Loading…" else "Inspect",
+                        tint = scheme.primary,
+                        containerColor = scheme.surfaceContainerHigh,
+                        loading = loadingDiagnostics,
+                        enabled = !loadingDiagnostics
+                    ) {
+                        loadingDiagnostics = true
+                        scope.launch {
+                            onLoadDiagnostics()
+                                .onSuccess { diagnosticsText = it }
+                                .onFailure { diagnosticsText = it.message ?: "Failed" }
+                            loadingDiagnostics = false
+                        }
+                    }
+                }
+                if (diagnosticsText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = scheme.surfaceContainerLowest,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = diagnosticsText,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.5.sp,
+                                lineHeight = 15.sp,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1761,49 +1900,11 @@ internal fun OpenCodeInfiniteSetupPage(
                                 )
                             )
                         },
+                        enabled = !isBusy,
                         shape = CircleShape,
                         modifier = Modifier.weight(1f)
                     ) { Text("Save options") }
-                    OutlinedButton(onClick = onResetDefaults, shape = CircleShape) { Text("Defaults") }
-                }
-            }
-        }
-    }
-
-    // Diagnostics
-    ExpressiveCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Sidecar Diagnostics", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = {
-                        loadingDiagnostics = true
-                        scope.launch {
-                            onLoadDiagnostics()
-                                .onSuccess { diagnosticsText = it }
-                                .onFailure { diagnosticsText = it.message ?: "Failed" }
-                            loadingDiagnostics = false
-                        }
-                    },
-                    enabled = !loadingDiagnostics,
-                    shape = CircleShape
-                ) { Text(if (loadingDiagnostics) "Loading…" else "Inspect") }
-            }
-            if (diagnosticsText.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = scheme.surfaceContainerLowest,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = diagnosticsText,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.5.sp,
-                            lineHeight = 15.sp,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
+                    OutlinedButton(onClick = onResetDefaults, enabled = !isBusy, shape = CircleShape) { Text("Defaults") }
                 }
             }
         }

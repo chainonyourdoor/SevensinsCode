@@ -1220,13 +1220,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun runInfiniteControlAction(
+        actionLabel: String,
+        fallbackError: String,
+        fallbackSuccess: String? = null,
+        pollWhileRunning: Boolean = true,
+        block: suspend () -> Result<org.json.JSONObject>
+    ) {
+        viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true, busyAction = actionLabel)
+            val poller = if (pollWhileRunning) {
+                launch {
+                    while (true) {
+                        delay(2000L)
+                        daemonClient.getInfiniteOverview(false).onSuccess { fresh ->
+                            _infiniteOverview.value = fresh.copy(busy = true, busyAction = actionLabel)
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+            val result = try {
+                block()
+            } finally {
+                poller?.cancel()
+            }
+            result
+                .onSuccess { obj ->
+                    val ok = obj.optBoolean("ok", true)
+                    val msg = obj.optString("message").trim()
+                    val ip = obj.optString("ip").trim()
+                    val feedback = when {
+                        msg.isNotBlank() -> msg
+                        !ok -> fallbackError
+                        ip.isNotBlank() -> "Exit IP: $ip"
+                        !fallbackSuccess.isNullOrBlank() -> fallbackSuccess
+                        else -> null
+                    }
+                    if (!feedback.isNullOrBlank()) showToast(feedback)
+                }
+                .onFailure {
+                    showToast(it.message ?: fallbackError)
+                }
+            daemonClient.getInfiniteOverview(false)
+                .onSuccess { _infiniteOverview.value = it.copy(busy = false, busyAction = null) }
+                .onFailure { _infiniteOverview.value = _infiniteOverview.value.copy(busy = false, busyAction = null) }
+        }
+    }
+
     fun startInfiniteSidecar() {
         viewModelScope.launch {
-            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true, busyAction = "Starting engine…")
             daemonClient.startInfiniteSidecar()
-                .onSuccess { _infiniteOverview.value = it; showToast("OpenCode Infinite started") }
+                .onSuccess {
+                    _infiniteOverview.value = it.copy(busy = false, busyAction = null)
+                    showToast("OpenCode Infinite started")
+                }
                 .onFailure {
-                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false)
+                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false, busyAction = null)
                     showToast(it.message ?: "Start failed")
                 }
         }
@@ -1234,93 +1286,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopInfiniteSidecar() {
         viewModelScope.launch {
-            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true, busyAction = "Stopping engine…")
             daemonClient.stopInfiniteSidecar()
-                .onSuccess { _infiniteOverview.value = it; showToast("OpenCode Infinite stopped") }
+                .onSuccess {
+                    _infiniteOverview.value = it.copy(busy = false, busyAction = null)
+                    showToast("OpenCode Infinite stopped")
+                }
                 .onFailure {
-                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false)
+                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false, busyAction = null)
                     showToast(it.message ?: "Stop failed")
                 }
         }
     }
 
     fun setInfiniteMode(mode: String) {
-        viewModelScope.launch {
-            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
-            daemonClient.setInfiniteMode(mode)
-                .onSuccess { refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "Mode switch failed"); refreshInfiniteOverview(false) }
-        }
+        val label = if (mode.equals("NONE", ignoreCase = true)) "DIRECT" else mode.uppercase()
+        runInfiniteControlAction(
+            actionLabel = "Switching to $label…",
+            fallbackError = "Mode switch failed",
+            fallbackSuccess = "Switched to $label"
+        ) { daemonClient.setInfiniteMode(mode) }
     }
 
     fun infiniteNewIp() {
-        viewModelScope.launch {
-            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
-            daemonClient.infiniteNewIp()
-                .onSuccess { refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "New IP failed"); refreshInfiniteOverview(false) }
-        }
+        runInfiniteControlAction(
+            actionLabel = "Finding clean exit IP…",
+            fallbackError = "New IP failed",
+            fallbackSuccess = "Exit IP updated"
+        ) { daemonClient.infiniteNewIp() }
     }
 
     fun infiniteCheckIp() {
-        viewModelScope.launch {
-            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
-            daemonClient.infiniteCheckIp()
-                .onSuccess { refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "Check IP failed"); refreshInfiniteOverview(false) }
-        }
+        runInfiniteControlAction(
+            actionLabel = "Checking current exit IP…",
+            fallbackError = "Check IP failed"
+        ) { daemonClient.infiniteCheckIp() }
     }
 
     fun infiniteClearBurned() {
-        viewModelScope.launch {
-            daemonClient.infiniteClearBurned()
-                .onSuccess { showToast("Cleared spent IPs"); refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "Clear failed") }
-        }
+        runInfiniteControlAction(
+            actionLabel = "Clearing spent IPs…",
+            fallbackError = "Clear failed",
+            fallbackSuccess = "Cleared spent IPs",
+            pollWhileRunning = false
+        ) { daemonClient.infiniteClearBurned() }
     }
 
     fun infiniteCancelRotation() {
         viewModelScope.launch {
             daemonClient.infiniteCancel()
-                .onSuccess { refreshInfiniteOverview(false) }
+                .onSuccess { obj ->
+                    val msg = obj.optString("message").trim().ifBlank { "Rotation cancelled" }
+                    showToast(msg)
+                    refreshInfiniteOverview(false)
+                }
                 .onFailure { showToast(it.message ?: "Cancel failed") }
         }
     }
 
     fun infiniteAutoConnect() {
-        viewModelScope.launch {
-            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true)
-            daemonClient.infiniteAutoConnect()
-                .onSuccess { refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "Auto-connect failed"); refreshInfiniteOverview(false) }
-        }
+        runInfiniteControlAction(
+            actionLabel = "Auto-connecting best route…",
+            fallbackError = "Auto-connect failed",
+            fallbackSuccess = "Connected"
+        ) { daemonClient.infiniteAutoConnect() }
     }
 
     fun refreshInfiniteModels() {
         viewModelScope.launch {
+            _infiniteOverview.value = _infiniteOverview.value.copy(busy = true, busyAction = "Syncing models…")
             daemonClient.refreshInfiniteModels()
                 .onSuccess { list ->
                     showToast("Synced ${list.size} OpenCode Infinite model(s)")
                     refreshInfiniteOverview(false)
                 }
-                .onFailure { showToast(it.message ?: "Model sync failed") }
+                .onFailure {
+                    _infiniteOverview.value = _infiniteOverview.value.copy(busy = false, busyAction = null)
+                    showToast(it.message ?: "Model sync failed")
+                }
         }
     }
 
     fun saveInfiniteOptions(opts: InfiniteOptionsData) {
-        viewModelScope.launch {
-            daemonClient.saveInfiniteOptions(opts)
-                .onSuccess { showToast("Infinite options saved"); refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "Save options failed") }
-        }
+        runInfiniteControlAction(
+            actionLabel = "Saving options…",
+            fallbackError = "Save options failed",
+            fallbackSuccess = "Infinite options saved",
+            pollWhileRunning = false
+        ) { daemonClient.saveInfiniteOptions(opts) }
     }
 
     fun resetInfiniteDefaults() {
-        viewModelScope.launch {
-            daemonClient.resetInfiniteDefaults()
-                .onSuccess { showToast("Reset to defaults"); refreshInfiniteOverview(false) }
-                .onFailure { showToast(it.message ?: "Reset failed") }
-        }
+        runInfiniteControlAction(
+            actionLabel = "Resetting defaults…",
+            fallbackError = "Reset failed",
+            fallbackSuccess = "Reset to defaults",
+            pollWhileRunning = false
+        ) { daemonClient.resetInfiniteDefaults() }
     }
 
     suspend fun fetchInfiniteProxyList(url: String): Result<String> = daemonClient.infiniteFetchProxyList(url)

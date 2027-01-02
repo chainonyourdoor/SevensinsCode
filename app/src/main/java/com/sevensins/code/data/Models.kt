@@ -478,6 +478,7 @@ data class InfiniteOverviewData(
     val status: InfiniteStatusData? = null,
     val job: EnvToolJobData? = null,
     val busy: Boolean = false,
+    val busyAction: String? = null,
     val error: String? = null
 )
 

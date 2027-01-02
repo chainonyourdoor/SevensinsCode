@@ -161,35 +161,35 @@ pub(super) async fn set_infinite_mode(
     Json(body): Json<InfiniteModeBody>,
 ) -> impl IntoResponse {
     let mode = body.mode.trim().to_ascii_uppercase();
-    proxy_infinite_action(
-        &state,
-        Method::POST,
-        "/mode",
-        Some(json!({ "mode": mode })),
-        90,
-        true,
-    )
-    .await
+    if mode.is_empty() || !mode.bytes().all(|b| b.is_ascii_alphanumeric() || b == '_' || b == '-') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid Infinite mode" })),
+        )
+            .into_response();
+    }
+    let path = format!("/mode?mode={mode}");
+    proxy_infinite_action(&state, Method::POST, &path, None, 120, true).await
 }
 
 pub(super) async fn infinite_new_ip(State(state): State<AppState>) -> impl IntoResponse {
-    proxy_infinite_action(&state, Method::POST, "/new-ip", Some(json!({})), 90, true).await
+    proxy_infinite_action(&state, Method::POST, "/new-ip", None, 120, true).await
 }
 
 pub(super) async fn infinite_check_ip(State(state): State<AppState>) -> impl IntoResponse {
-    proxy_infinite_action(&state, Method::POST, "/check-ip", Some(json!({})), 30, true).await
+    proxy_infinite_action(&state, Method::POST, "/check-ip", None, 45, true).await
 }
 
 pub(super) async fn infinite_clear_burned(State(state): State<AppState>) -> impl IntoResponse {
-    proxy_infinite_action(&state, Method::POST, "/clear-burned", Some(json!({})), 15, true).await
+    proxy_infinite_action(&state, Method::POST, "/clear-burned", None, 15, true).await
 }
 
 pub(super) async fn infinite_cancel(State(state): State<AppState>) -> impl IntoResponse {
-    proxy_infinite_action(&state, Method::POST, "/cancel", Some(json!({})), 15, false).await
+    proxy_infinite_action(&state, Method::POST, "/cancel", None, 15, false).await
 }
 
 pub(super) async fn infinite_auto_connect(State(state): State<AppState>) -> impl IntoResponse {
-    proxy_infinite_action(&state, Method::POST, "/auto-connect", Some(json!({})), 90, true).await
+    proxy_infinite_action(&state, Method::POST, "/auto-connect", None, 120, true).await
 }
 
 pub(super) async fn save_infinite_options(
@@ -200,7 +200,7 @@ pub(super) async fn save_infinite_options(
 }
 
 pub(super) async fn reset_infinite_defaults(State(state): State<AppState>) -> impl IntoResponse {
-    proxy_infinite_action(&state, Method::POST, "/defaults", Some(json!({})), 20, true).await
+    proxy_infinite_action(&state, Method::POST, "/defaults", None, 20, true).await
 }
 
 pub(super) async fn infinite_fetch_proxy_list(

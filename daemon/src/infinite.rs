@@ -1123,128 +1123,187 @@ pub async fn run_infinite_turn(
                     route_limit_hits += 1;
 
                     let live_st = sidecar_status_if_alive(paths, http).await;
-                    if live_st
+                    let sidecar_busy = live_st
                         .as_ref()
-                        .and_then(|s| s.get("recovering").and_then(Value::as_bool))
-                        == Some(true)
-                    {
-                        let _ = cancellable_sidecar_request(
-                            paths,
-                            http,
-                            Method::POST,
-                            "/cancel",
-                            Some(json!({})),
-                            6,
-                            &mut cancel_rx,
-                        )
-                        .await;
-                    }
-                    let has_psiphon = live_st
-                        .as_ref()
-                        .and_then(|s| s.pointer("/routes/psiphon").and_then(Value::as_bool))
-                        .unwrap_or(false)
-                        || psiphon_binary(paths).is_file();
-                    let has_lantern = live_st
-                        .as_ref()
-                        .and_then(|s| s.pointer("/routes/lantern").and_then(Value::as_bool))
-                        .unwrap_or(false);
-                    let has_custom_socks = live_st
-                        .as_ref()
-                        .and_then(|s| s.pointer("/options/socks").and_then(Value::as_str))
-                        .is_some_and(|s| !s.trim().is_empty());
-                    let has_custom_proxies = live_st
-                        .as_ref()
-                        .and_then(|s| s.pointer("/options/custom").and_then(Value::as_str))
-                        .is_some_and(|s| !s.trim().is_empty());
+                        .is_some_and(|s| {
+                            s.get("rotating").and_then(Value::as_bool) == Some(true)
+                                || s.get("recovering").and_then(Value::as_bool) == Some(true)
+                        });
 
-                    // Escalate only to routes that actually reset OpenCode Zen's free limit
-                    // (WARP -> PSIPHON -> LANTERN -> user-configured SOCKS/PROXY).
-                    let next_route = if route_limit_hits >= 2 {
-                        match active_route.as_str() {
-                            "WARP" | "AUTO" | "NONE" => {
-                                if has_psiphon {
-                                    Some("PSIPHON")
-                                } else if has_lantern {
-                                    Some("LANTERN")
-                                } else if has_custom_socks {
-                                    Some("SOCKS")
-                                } else if has_custom_proxies {
-                                    Some("PROXY")
-                                } else {
-                                    None
+                    // If infinite-sidecar is already rotating/recovering (e.g. triggered by the
+                    // opencode-infinite plugin hook), wait for that rotation to finish instead of
+                    // cancelling it mid-flight and fighting it with a second rotation.
+                    let rot_res = if sidecar_busy {
+                        let mut waited = Ok(live_st.clone().unwrap_or_else(|| json!({})));
+                        for tick in 0..30u8 {
+                            if *cancel_rx.borrow() {
+                                return Err("Cancelled".to_string());
+                            }
+                            if let Some(st) = sidecar_status_if_alive(paths, http).await {
+                                let msg = st
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Rotating exit IP…")
+                                    .to_string();
+                                let still_busy =
+                                    st.get("rotating").and_then(Value::as_bool) == Some(true)
+                                        || st.get("recovering").and_then(Value::as_bool) == Some(true);
+                                let _ = event_tx.send(InfiniteEvent::Status {
+                                    phase: format!("Waiting for exit IP rotation…"),
+                                    detail: if msg.is_empty() {
+                                        format!("Polling sidecar ({}/30)", tick + 1)
+                                    } else {
+                                        msg
+                                    },
+                                    step: (attempt + 1) as u8,
+                                    total: max_attempts as u8,
+                                });
+                                waited = Ok(st);
+                                if !still_busy {
+                                    break;
                                 }
                             }
-                            "PSIPHON" => {
-                                if has_lantern {
-                                    Some("LANTERN")
-                                } else if has_custom_socks {
-                                    Some("SOCKS")
-                                } else if has_custom_proxies {
-                                    Some("PROXY")
-                                } else {
-                                    None
+                            tokio::select! {
+                                biased;
+                                _ = cancel_rx.changed() => {
+                                    if *cancel_rx.borrow() {
+                                        return Err("Cancelled".to_string());
+                                    }
                                 }
+                                _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
                             }
-                            _ => None,
                         }
+                        waited
                     } else {
-                        None
-                    };
+                        let has_psiphon = live_st
+                            .as_ref()
+                            .and_then(|s| s.pointer("/routes/psiphon").and_then(Value::as_bool))
+                            .unwrap_or(false)
+                            || psiphon_binary(paths).is_file();
+                        let has_tor = live_st
+                            .as_ref()
+                            .and_then(|s| s.pointer("/routes/tor").and_then(Value::as_bool))
+                            .unwrap_or(false)
+                            || tor_binary(paths).is_file();
+                        let has_lantern = live_st
+                            .as_ref()
+                            .and_then(|s| s.pointer("/routes/lantern").and_then(Value::as_bool))
+                            .unwrap_or(false);
+                        let has_custom_socks = live_st
+                            .as_ref()
+                            .and_then(|s| s.pointer("/options/socks").and_then(Value::as_str))
+                            .is_some_and(|s| !s.trim().is_empty());
+                        let has_custom_proxies = live_st
+                            .as_ref()
+                            .and_then(|s| s.pointer("/options/custom").and_then(Value::as_str))
+                            .is_some_and(|s| !s.trim().is_empty());
 
-                    let rot_res = if let Some(target_mode) = next_route {
-                        route_limit_hits = 0;
-                        active_route = target_mode.to_string();
-                        let _ = event_tx.send(InfiniteEvent::Status {
-                            phase: format!("Free limit hit — switching to {target_mode}…"),
-                            detail: format!(
-                                "{} · attempt {}/{}",
-                                if last_ip.is_empty() {
-                                    "Route exhausted".to_string()
-                                } else {
-                                    format!("Limit on {last_ip}")
-                                },
-                                attempt + 2,
-                                max_attempts
-                            ),
-                            step: (attempt + 1) as u8,
-                            total: max_attempts as u8,
-                        });
-                        cancellable_sidecar_request(
-                            paths,
-                            http,
-                            Method::POST,
-                            "/mode",
-                            Some(json!({ "mode": target_mode })),
-                            45,
-                            &mut cancel_rx,
-                        )
-                        .await
-                    } else {
-                        let _ = event_tx.send(InfiniteEvent::Status {
-                            phase: format!("Free limit hit — rotating {active_route} IP…"),
-                            detail: format!(
-                                "{} · attempt {}/{}",
-                                if last_ip.is_empty() {
-                                    "Requesting fresh exit".to_string()
-                                } else {
-                                    format!("Replacing {last_ip}")
-                                },
-                                attempt + 2,
-                                max_attempts
-                            ),
-                            step: (attempt + 1) as u8,
-                            total: max_attempts as u8,
-                        });
-                        cancellable_sidecar_request(
-                            paths,
-                            http,
-                            Method::POST,
-                            "/new-ip",
-                            Some(json!({})),
-                            40,
-                            &mut cancel_rx,
-                        )
-                        .await
+                        // Prefer sidecar's native `/rotate` first (burns limited IP & probes clean exits);
+                        // escalate explicitly across WARP -> PSIPHON -> TOR -> LANTERN -> SOCKS/PROXY
+                        // if a route keeps hitting limits.
+                        let next_route = if route_limit_hits >= 2 {
+                            match active_route.as_str() {
+                                "WARP" | "AUTO" | "NONE" => {
+                                    if has_psiphon {
+                                        Some("PSIPHON")
+                                    } else if has_tor {
+                                        Some("TOR")
+                                    } else if has_lantern {
+                                        Some("LANTERN")
+                                    } else if has_custom_socks {
+                                        Some("SOCKS")
+                                    } else if has_custom_proxies {
+                                        Some("PROXY")
+                                    } else {
+                                        None
+                                    }
+                                }
+                                "PSIPHON" => {
+                                    if has_tor {
+                                        Some("TOR")
+                                    } else if has_lantern {
+                                        Some("LANTERN")
+                                    } else if has_custom_socks {
+                                        Some("SOCKS")
+                                    } else if has_custom_proxies {
+                                        Some("PROXY")
+                                    } else {
+                                        None
+                                    }
+                                }
+                                "TOR" => {
+                                    if has_custom_socks {
+                                        Some("SOCKS")
+                                    } else if has_custom_proxies {
+                                        Some("PROXY")
+                                    } else if has_psiphon {
+                                        Some("PSIPHON")
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+
+                        if let Some(target_mode) = next_route {
+                            route_limit_hits = 0;
+                            active_route = target_mode.to_string();
+                            let _ = event_tx.send(InfiniteEvent::Status {
+                                phase: format!("Free limit hit — switching to {target_mode}…"),
+                                detail: format!(
+                                    "{} · attempt {}/{}",
+                                    if last_ip.is_empty() {
+                                        "Route exhausted".to_string()
+                                    } else {
+                                        format!("Limit on {last_ip}")
+                                    },
+                                    attempt + 2,
+                                    max_attempts
+                                ),
+                                step: (attempt + 1) as u8,
+                                total: max_attempts as u8,
+                            });
+                            let mode_path = format!("/mode?mode={target_mode}");
+                            cancellable_sidecar_request(
+                                paths,
+                                http,
+                                Method::POST,
+                                &mode_path,
+                                None,
+                                90,
+                                &mut cancel_rx,
+                            )
+                            .await
+                        } else {
+                            let _ = event_tx.send(InfiniteEvent::Status {
+                                phase: format!("Free limit hit — rotating {active_route} exit IP…"),
+                                detail: format!(
+                                    "{} · attempt {}/{}",
+                                    if last_ip.is_empty() {
+                                        "Probing clean exit".to_string()
+                                    } else {
+                                        format!("Replacing {last_ip}")
+                                    },
+                                    attempt + 2,
+                                    max_attempts
+                                ),
+                                step: (attempt + 1) as u8,
+                                total: max_attempts as u8,
+                            });
+                            cancellable_sidecar_request(
+                                paths,
+                                http,
+                                Method::POST,
+                                "/rotate",
+                                None,
+                                90,
+                                &mut cancel_rx,
+                            )
+                            .await
+                        }
                     };
 
                     if let Err(ref e) = rot_res {
