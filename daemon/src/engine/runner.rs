@@ -732,7 +732,8 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             thinking.as_str(),
             &enriched_prompt,
             &att_paths,
-            is_auto,
+            is_auto && !is_plan_mode,
+            perm_mode == PermissionMode::FullAccess && !is_plan_mode,
             params.cancel_rx.clone(),
             move |ch| {
                 let _ = chunk_tx.send(ch);

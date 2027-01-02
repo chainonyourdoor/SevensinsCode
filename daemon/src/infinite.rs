@@ -882,6 +882,36 @@ async fn cancellable_sidecar_request(
 /// Runs a turn on OpenCode Infinite's free models via the local OpenCode client routed
 /// through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming,
 /// live rotation/failover status updates, and automatic exit-IP recovery on free-limit errors.
+/// Translates the engine's permission mode into OpenCode rules. `opencode run`
+/// cannot prompt, so an "ask" rule is rejected unless `--auto` is passed, and
+/// a "deny" rule holds even then.
+fn opencode_permission_rules(auto_approve: bool, full_access: bool) -> Option<String> {
+    if full_access {
+        return None;
+    }
+    let rule = |action: &str, resource: &str, effect: &str| {
+        json!({ "action": action, "resource": resource, "effect": effect })
+    };
+    let rules = if auto_approve {
+        [
+            "rm -rf *",
+            "rm -fr *",
+            "git push --force*",
+            "git push -f*",
+            "git push * --force*",
+            "git reset --hard*",
+            "git clean -f*",
+            "find * -delete*",
+        ]
+        .iter()
+        .map(|pattern| rule("shell", pattern, "deny"))
+        .collect::<Vec<_>>()
+    } else {
+        vec![rule("shell", "*", "ask"), rule("edit", "*", "ask")]
+    };
+    Some(json!({ "permissions": rules }).to_string())
+}
+
 pub async fn run_infinite_turn<F>(
     paths: &DaemonPaths,
     http: &Client,
@@ -892,6 +922,7 @@ pub async fn run_infinite_turn<F>(
     prompt_text: &str,
     attachment_paths: &[String],
     auto_approve: bool,
+    full_access: bool,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     mut on_chunk: F,
 ) -> Result<InfiniteTurnOutcome, String>
@@ -998,6 +1029,11 @@ where
 
         if auto_approve {
             cmd.arg("--auto");
+        }
+        if let Some(rules) = opencode_permission_rules(auto_approve, full_access) {
+            // A private server, so these rules reach the process that runs the tools.
+            cmd.arg("--standalone")
+                .env("OPENCODE_CONFIG_CONTENT", rules);
         }
         if let Some(oc_sid) = load_mapped_opencode_session(paths, local_session_id) {
             cmd.arg("-s").arg(oc_sid);
@@ -2582,4 +2618,17 @@ pub async fn uninstall(
 
     update_job(jobs, "uninstall", "done", "OpenCode Infinite removed", 1.0, Some("Uninstalled cleanly"), None);
     Ok(())
+}
+
+#[cfg(test)]
+mod permission_rule_tests {
+    use super::opencode_permission_rules;
+
+    #[test]
+    fn rules_follow_the_engine_mode() {
+        assert!(opencode_permission_rules(true, true).is_none());
+        assert!(opencode_permission_rules(false, false).unwrap().contains("\"ask\""));
+        let auto = opencode_permission_rules(true, false).unwrap();
+        assert!(auto.contains("\"deny\"") && !auto.contains("\"ask\""));
+    }
 }
