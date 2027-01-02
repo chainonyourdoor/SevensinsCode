@@ -81,6 +81,7 @@ pub(super) async fn run_agy_binary_action(
                 .map(|_| ())
         };
         engine.agy_acp.reset().await;
+        crate::engine::llm::agy_ccpa::invalidate_cache();
         if let Err(err) = res {
             if let Ok(mut map) = jobs.lock() {
                 if let Some(j) = map.get_mut(AGY_PROVIDER_ID) {
@@ -112,6 +113,7 @@ pub(super) async fn switch_agy_account(
     match agy::switch_agy_account(&state.paths, &body.profile_id) {
         Ok(()) => {
             state.engine.agy_acp.reset().await;
+            crate::engine::llm::agy_ccpa::invalidate_cache();
             let _ = agy::fetch_and_cache_agy_models(&state.paths).await;
             state.engine.broadcast_state().await;
             Json(json!({
@@ -130,6 +132,7 @@ pub(super) async fn logout_agy_account(
 ) -> impl IntoResponse {
     agy::logout_agy_account(&state.paths, &id);
     state.engine.agy_acp.reset().await;
+    crate::engine::llm::agy_ccpa::invalidate_cache();
     state.engine.broadcast_state().await;
     Json(json!({
         "ok": true,
@@ -193,6 +196,7 @@ pub(super) async fn import_agy_vault(
     match agy::import_agy_vault_zip(&state.paths, &body) {
         Ok(count) => {
             state.engine.agy_acp.reset().await;
+            crate::engine::llm::agy_ccpa::invalidate_cache();
             agy::refresh_missing_emails(&state.paths).await;
             let _ = agy::fetch_and_cache_agy_models(&state.paths).await;
             state.engine.broadcast_state().await;
@@ -214,6 +218,7 @@ pub(super) async fn get_agy_oauth_state(State(state): State<AppState>) -> impl I
 pub(super) async fn start_agy_oauth(State(state): State<AppState>) -> impl IntoResponse {
     let engine = Arc::clone(&state.engine);
     let on_done: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        crate::engine::llm::agy_ccpa::invalidate_cache();
         let eng = Arc::clone(&engine);
         tokio::spawn(async move {
             eng.broadcast_state().await;

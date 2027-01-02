@@ -268,7 +268,12 @@ mod tests {
             thought: String::new(),
             tool_calls: ids
                 .iter()
-                .map(|id| LlmToolCall { id: id.to_string(), name: "read_file".into(), arguments: json!({}) })
+                .map(|id| LlmToolCall {
+                    id: id.to_string(),
+                    name: "read_file".into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                })
                 .collect(),
         }
     }

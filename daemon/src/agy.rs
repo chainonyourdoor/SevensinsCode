@@ -781,9 +781,6 @@ pub fn resolve_agy_raw_model_id(paths: &DaemonPaths, model_ref: &str, effort: &s
 }
 
 pub fn build_virtual_provider(paths: &DaemonPaths) -> Option<CustomProvider> {
-    if find_agy_binary(paths).is_none() {
-        return None;
-    }
     let accounts = list_signed_in_accounts(paths);
     if accounts.is_empty() {
         return None;

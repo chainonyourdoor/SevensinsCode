@@ -275,6 +275,7 @@ pub async fn stream_messages(
                                     },
                                     name,
                                     arguments,
+                                    thought_signature: None,
                                 }))
                                 .await;
                         }
@@ -315,6 +316,7 @@ pub async fn stream_messages(
                     id,
                     name,
                     arguments,
+                    thought_signature: None,
                 }))
                 .await;
         }
