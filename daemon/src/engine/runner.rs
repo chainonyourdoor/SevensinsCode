@@ -397,6 +397,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         let events_resp = events_c.clone();
                         let mut cancel_wait = cancel_c.clone();
                         tokio::spawn(async move {
+                            tokio::pin!(rx);
                             let chosen = tokio::select! {
                                 biased;
                                 _ = cancel_wait.changed() => {
@@ -406,7 +407,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                                         rx.await.unwrap_or_else(|_| "reject".to_string())
                                     }
                                 }
-                                res = rx => res.unwrap_or_else(|_| "reject".to_string()),
+                                res = &mut rx => res.unwrap_or_else(|_| "reject".to_string()),
                             };
                             run_resp.pending_permissions.lock().await.remove(&rpc_id_str);
                             run_resp.permission_waiters.lock().await.remove(&rpc_id_str);
