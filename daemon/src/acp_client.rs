@@ -1236,10 +1236,18 @@ mod tests {
         assert_eq!(
             classify_acp_tool_risk(
                 "bash",
-                "git status",
-                Some(&json!({ "command": "git status" }))
+                "cat Cargo.toml",
+                Some(&json!({ "command": "cat Cargo.toml" }))
             ),
             ToolRisk::ReadOnly
+        );
+        assert_eq!(
+            classify_acp_tool_risk(
+                "bash",
+                "cargo build",
+                Some(&json!({ "command": "cargo build" }))
+            ),
+            ToolRisk::Shell
         );
     }
 
