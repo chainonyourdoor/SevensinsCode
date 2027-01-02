@@ -193,8 +193,9 @@ fun AttachmentThumbnailTile(
                             text = dur,
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }

@@ -114,6 +114,7 @@ import com.sevensins.code.data.PendingSkillProposal
 import com.sevensins.code.data.PermissionRequest
 import com.sevensins.code.data.PlanEntry
 import com.sevensins.code.data.ToolCallState
+import com.sevensins.code.ui.theme.ExpressiveStatusPill
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalCodeFontFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
@@ -920,20 +921,7 @@ fun DiffPill(added: Int, deleted: Int) {
 
 @Composable
 fun StatusBadge(text: String, color: Color, bg: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(bg)
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-    ) {
-        Text(
-            text = text,
-            color = color,
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
+    ExpressiveStatusPill(text = text, contentColor = color, containerColor = bg)
 }
 
 @Composable
@@ -1144,19 +1132,11 @@ fun PermissionOrAskCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         if (queueCount > 1) {
-                            Surface(
-                                shape = CircleShape,
-                                color = accent.copy(alpha = 0.18f)
-                            ) {
-                                Text(
-                                    text = "1/$queueCount",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                )
-                            }
+                            ExpressiveStatusPill(
+                                text = "1/$queueCount",
+                                contentColor = accent,
+                                containerColor = accent.copy(alpha = 0.18f)
+                            )
                         }
                     }
                     Text(
@@ -1188,6 +1168,7 @@ fun PermissionOrAskCard(
                                 text = if (showRawJson) "Cmd" else "JSON",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (showRawJson) scheme.onPrimaryContainer else scheme.onSurfaceVariant
                             )

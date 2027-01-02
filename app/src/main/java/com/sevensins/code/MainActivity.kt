@@ -18,15 +18,29 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +51,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.sevensins.code.ui.buildtest.BuildTestScreen
 import com.sevensins.code.ui.chat.ChatScreen
@@ -53,6 +71,7 @@ import com.sevensins.code.ui.stats.StatsScreen
 import com.sevensins.code.ui.terminal.TerminalScreen
 import com.sevensins.code.ui.theme.SevensinsCodeTheme
 import com.sevensins.code.ui.workspace.WorkspaceSwitcherSheet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -350,7 +369,9 @@ private fun SevensinsCodeApp(
     val checkingToolUpdates by vm.checkingToolUpdates.collectAsState()
     val terminalInitialCommand by vm.terminalInitialCommand.collectAsState()
 
-    val snackbarHostState = remember { SnackbarHostState() }
+    var activeToast by remember { mutableStateOf<String?>(null) }
+    var toastVisible by remember { mutableStateOf(false) }
+    var toastSeq by remember { mutableIntStateOf(0) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showInspector by remember { mutableStateOf(false) }
@@ -362,8 +383,17 @@ private fun SevensinsCodeApp(
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            activeToast = msg
+            toastSeq++
+            toastVisible = true
             vm.clearToast()
+        }
+    }
+
+    LaunchedEffect(toastSeq, toastVisible) {
+        if (toastVisible && !activeToast.isNullOrBlank()) {
+            delay(2400L)
+            toastVisible = false
         }
     }
 
@@ -376,8 +406,7 @@ private fun SevensinsCodeApp(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        containerColor = MaterialTheme.colorScheme.surface
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
             when (activeScreen) {
@@ -807,6 +836,53 @@ private fun SevensinsCodeApp(
                         onStartContainer = vm::startContainer,
                         onStopContainer = vm::stopContainer
                     )
+                }
+            }
+
+            // Sleek floating top pill toast (never covers composer, adapts cleanly to Dark/AMOLED/Light)
+            val toastScheme = MaterialTheme.colorScheme
+            val currentToast = activeToast.orEmpty()
+            val isErrorToast = remember(currentToast) {
+                val low = currentToast.lowercase()
+                low.contains("fail") || low.contains("error") || low.contains("too large") || low.contains("denied")
+            }
+            AnimatedVisibility(
+                visible = toastVisible && currentToast.isNotBlank(),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 54.dp, start = 20.dp, end = 20.dp)
+            ) {
+                Surface(
+                    onClick = { toastVisible = false },
+                    shape = CircleShape,
+                    color = toastScheme.surfaceContainerHighest,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, toastScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.widthIn(max = 320.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isErrorToast) toastScheme.error else toastScheme.primary)
+                        )
+                        Text(
+                            text = currentToast,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = toastScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

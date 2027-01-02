@@ -134,6 +134,7 @@ import com.sevensins.code.ui.theme.ExpressiveIconBadge
 import com.sevensins.code.ui.theme.ExpressiveNavRow
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.ExpressiveSegment
+import com.sevensins.code.ui.theme.ExpressiveStatusPill
 import com.sevensins.code.ui.theme.ExpressiveSwitchRow
 import com.sevensins.code.ui.theme.FormActionPill
 import com.sevensins.code.ui.theme.FormFieldTitle
@@ -1045,11 +1046,10 @@ internal fun CustomProviderEditorPage(
 
 // ─── Sub-Page 2: OpenCode Infinite Setup Page ────────────────────────────────
 
-private val INFINITE_ALL_MODES = listOf(
-    "AUTO", "WARP",
-    "TOR", "PSIPHON",
-    "PROXY", "SOCKS",
-    "NONE", "LANTERN",
+private val INFINITE_TUNNEL_MODES = listOf(
+    "WARP", "TOR",
+    "PSIPHON", "PROXY",
+    "SOCKS", "LANTERN",
     "MULLVAD", "WINDSCRIBE"
 )
 
@@ -1208,16 +1208,11 @@ private fun InfiniteDependenciesList(
                             )
                         }
                     }
-                    Surface(shape = CircleShape, color = badgeBg) {
-                        Text(
-                            text = badgeText,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = badgeFg,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+                    ExpressiveStatusPill(
+                        text = badgeText,
+                        contentColor = badgeFg,
+                        containerColor = badgeBg
+                    )
                 }
             }
         }
@@ -1354,11 +1349,19 @@ internal fun OpenCodeInfiniteSetupPage(
     val st = state.status
     val activeMode = st?.mode?.uppercase(Locale.US).orEmpty()
     val activeChildRoute = st?.active?.uppercase(Locale.US).orEmpty()
-    val routeHeadline = when {
+    val isAutoMode = activeMode == "AUTO" && state.sidecarRunning
+    val resolvedRouteName = when {
         !state.sidecarRunning -> "Engine Stopped"
-        activeMode == "AUTO" && activeChildRoute.isNotBlank() && activeChildRoute != "AUTO" -> "AUTO · $activeChildRoute"
+        activeMode == "AUTO" && activeChildRoute.isNotBlank() && activeChildRoute != "AUTO" -> activeChildRoute
         activeMode == "NONE" -> "DIRECT"
         activeMode.isNotBlank() -> activeMode
+        else -> "Standby"
+    }
+    val routeSubtitle = when {
+        !state.sidecarRunning -> "Stopped"
+        activeMode == "AUTO" -> "Auto failover"
+        activeMode == "NONE" -> "Manual · Direct"
+        activeMode.isNotBlank() -> "Manual · $activeMode"
         else -> "Standby"
     }
     val (pillLabel, pillColor) = when {
@@ -1385,26 +1388,18 @@ internal fun OpenCodeInfiniteSetupPage(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = routeHeadline,
+                            text = resolvedRouteName,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Surface(
-                            shape = CircleShape,
-                            color = pillColor.copy(alpha = 0.16f)
-                        ) {
-                            Text(
-                                text = pillLabel,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = pillColor,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
+                        ExpressiveStatusPill(
+                            text = pillLabel,
+                            contentColor = pillColor,
+                            containerColor = pillColor.copy(alpha = 0.16f)
+                        )
                     }
                     Text(
                         text = buildString {
@@ -1539,7 +1534,7 @@ internal fun OpenCodeInfiniteSetupPage(
         }
     }
 
-    // 2. Expandable Route Card (matches Drawer Tools expandable 2D segmented grid, with ON chips)
+    // 2. Expandable Route Card (dedicated Auto toggle pill in header; clean concrete routes in 2D grid)
     ExpressiveSectionLabel("Route")
     val routeChevronTurn by animateFloatAsState(
         targetValue = if (routesOpen) 180f else 0f,
@@ -1554,7 +1549,7 @@ internal fun OpenCodeInfiniteSetupPage(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(routeCardRadius),
-        color = scheme.surfaceContainer
+        color = scheme.surfaceContainerHigh
     ) {
         Column {
             Row(
@@ -1564,8 +1559,8 @@ internal fun OpenCodeInfiniteSetupPage(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { routesOpen = !routesOpen }
-                    .heightIn(min = 52.dp)
-                    .padding(start = 10.dp, end = 14.dp),
+                    .heightIn(min = 56.dp)
+                    .padding(start = 10.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1586,25 +1581,38 @@ internal fun OpenCodeInfiniteSetupPage(
                         color = scheme.onSurface
                     )
                     Text(
-                        text = routeHeadline,
+                        text = routeSubtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (activeMode == "AUTO" && state.sidecarRunning) {
-                    Surface(
-                        onClick = { if (!isBusy) onAutoConnect() },
-                        shape = CircleShape,
-                        color = scheme.surfaceContainerHigh
+                Surface(
+                    onClick = {
+                        if (!isBusy) {
+                            if (isAutoMode) onAutoConnect() else onSetMode("AUTO")
+                        }
+                    },
+                    shape = CircleShape,
+                    color = if (isAutoMode) scheme.primaryContainer else scheme.surfaceContainerLow
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Icon(
+                            imageVector = if (isAutoMode) Icons.Rounded.Sync else Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = if (isAutoMode) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "Reconnect",
+                            text = if (isAutoMode) "Auto" else "Use Auto",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (!isBusy) scheme.primary else scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            color = if (isAutoMode) scheme.onPrimaryContainer else scheme.onSurface
                         )
                     }
                 }
@@ -1624,14 +1632,13 @@ internal fun OpenCodeInfiniteSetupPage(
                 val outer = 16.dp
                 val inner = 4.dp
                 val gridGap = 3.dp
-                val rows = INFINITE_ALL_MODES.chunked(2)
+                val rows = INFINITE_TUNNEL_MODES.chunked(2)
                 Column(
                     modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(gridGap)
                 ) {
                     rows.forEachIndexed { rowIdx, rowModes ->
                         val isFirstRow = rowIdx == 0
-                        val isLastRow = rowIdx == rows.lastIndex
                         Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
                             rowModes.forEachIndexed { colIdx, m ->
                                 val isLeft = colIdx == 0
@@ -1639,17 +1646,16 @@ internal fun OpenCodeInfiniteSetupPage(
                                 val tileShape = RoundedCornerShape(
                                     topStart = if (isFirstRow && isLeft) outer else inner,
                                     topEnd = if (isFirstRow && isRight) outer else inner,
-                                    bottomStart = if (isLastRow && isLeft) outer else inner,
-                                    bottomEnd = if (isLastRow && isRight) outer else inner
+                                    bottomStart = inner,
+                                    bottomEnd = inner
                                 )
-                                val isSelected = activeMode == m && state.sidecarRunning
-                                val isAutoChild = activeMode == "AUTO" && activeChildRoute == m && state.sidecarRunning
-                                val isOn = isSelected || isAutoChild
-                                val label = if (m == "NONE") "DIRECT" else m
+                                val isPinned = activeMode == m && state.sidecarRunning
+                                val isAutoChild = isAutoMode && activeChildRoute == m
+                                val isOn = isPinned || isAutoChild
                                 Surface(
                                     onClick = { if (!isBusy) onSetMode(m) },
                                     shape = tileShape,
-                                    color = if (isSelected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                                    color = if (isPinned) scheme.primaryContainer else scheme.surfaceContainerLow,
                                     modifier = Modifier.weight(1f).height(46.dp)
                                 ) {
                                     Row(
@@ -1658,30 +1664,76 @@ internal fun OpenCodeInfiniteSetupPage(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = label,
+                                            text = m,
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface,
+                                            color = if (isPinned) scheme.onPrimaryContainer else scheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         if (isOn) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = statusColors.success.copy(alpha = 0.2f)
-                                            ) {
-                                                Text(
-                                                    text = "ON",
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = statusColors.success,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                )
-                                            }
+                                            ExpressiveStatusPill(
+                                                text = "ON",
+                                                contentColor = if (isPinned) scheme.onPrimaryContainer else statusColors.success,
+                                                containerColor = if (isPinned) {
+                                                    scheme.onPrimaryContainer.copy(alpha = 0.16f)
+                                                } else {
+                                                    statusColors.success.copy(alpha = 0.2f)
+                                                }
+                                            )
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Full-width bottom segment for DIRECT (no proxy) so the 2D grid stays perfectly balanced
+                    val isDirectPinned = activeMode == "NONE" && state.sidecarRunning
+                    val isDirectChild = isAutoMode && (activeChildRoute == "NONE" || activeChildRoute == "DIRECT")
+                    val isDirectOn = isDirectPinned || isDirectChild
+                    Surface(
+                        onClick = { if (!isBusy) onSetMode("NONE") },
+                        shape = RoundedCornerShape(
+                            topStart = inner,
+                            topEnd = inner,
+                            bottomStart = outer,
+                            bottomEnd = outer
+                        ),
+                        color = if (isDirectPinned) scheme.primaryContainer else scheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "DIRECT",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isDirectOn) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isDirectPinned) scheme.onPrimaryContainer else scheme.onSurface
+                                )
+                                Text(
+                                    text = "No tunnel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isDirectPinned) scheme.onPrimaryContainer.copy(alpha = 0.78f) else scheme.onSurfaceVariant
+                                )
+                            }
+                            if (isDirectOn) {
+                                ExpressiveStatusPill(
+                                    text = "ON",
+                                    contentColor = if (isDirectPinned) scheme.onPrimaryContainer else statusColors.success,
+                                    containerColor = if (isDirectPinned) {
+                                        scheme.onPrimaryContainer.copy(alpha = 0.16f)
+                                    } else {
+                                        statusColors.success.copy(alpha = 0.2f)
+                                    }
+                                )
                             }
                         }
                     }
