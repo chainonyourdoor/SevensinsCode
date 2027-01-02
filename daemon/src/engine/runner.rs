@@ -368,10 +368,12 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         let perm = PendingPermission {
                             rpc_id: rpc_id.clone(),
                             rpc_id_str: rpc_id_str.clone(),
+                            session_id: sid_c.clone(),
                             tool_title: title,
                             tool_name: name,
                             tool_detail: detail,
                             options,
+                            created_at: chrono::Utc::now().timestamp_millis(),
                         };
                         let (tx, rx) = oneshot::channel::<String>();
                         {
