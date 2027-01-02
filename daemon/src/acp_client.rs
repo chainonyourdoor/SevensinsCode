@@ -272,12 +272,30 @@ pub(crate) fn pick_allow_option(
         })
 }
 
+fn extract_config_option_ids(val: &Value) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let Some(arr) = val.get("configOptions").and_then(Value::as_array) else {
+        return ids;
+    };
+    for item in arr {
+        if let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            ids.insert(id.to_string());
+        }
+    }
+    ids
+}
+
 struct AcpProc {
     generation: u64,
     label: String,
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
     loaded_sessions: HashSet<String>,
+    /// Last applied `(model_id, mode_id, thought_level)` per external session ID
+    /// so unchanged turns skip redundant `set_config_option` / `set_mode` RPCs.
+    applied_config: HashMap<String, (Option<String>, Option<String>, Option<String>)>,
+    /// Config option IDs advertised by the ACP runtime for each external session ID.
+    session_config_ids: HashMap<String, HashSet<String>>,
 }
 
 struct ActiveTurnSink {
@@ -482,6 +500,8 @@ impl AcpClient {
                 child,
                 stdin: stdin_arc,
                 loaded_sessions: HashSet::new(),
+                applied_config: HashMap::new(),
+                session_config_ids: HashMap::new(),
             });
             g
         };
@@ -884,10 +904,14 @@ impl AcpClient {
                     )
                     .await;
                 match load_res {
-                    Ok(_) => {
+                    Ok(load_val) => {
+                        let advertised = extract_config_option_ids(&load_val);
                         let mut inner = self.inner.lock().await;
                         if let Some(ref mut p) = inner.proc {
                             p.loaded_sessions.insert(existing.to_string());
+                            if !advertised.is_empty() {
+                                p.session_config_ids.insert(existing.to_string(), advertised);
+                            }
                         }
                         existing.to_string()
                     }
@@ -898,45 +922,79 @@ impl AcpClient {
             self.create_acp_session(&cwd_str, &mcp_servers).await?
         };
 
+        let (prev_model, prev_mode, prev_effort, mut known_config_ids) = {
+            let inner = self.inner.lock().await;
+            if let Some(ref p) = inner.proc {
+                let (m, md, ef) = p
+                    .applied_config
+                    .get(&ext_sid)
+                    .cloned()
+                    .unwrap_or((None, None, None));
+                let ids = p.session_config_ids.get(&ext_sid).cloned().unwrap_or_default();
+                (m, md, ef, ids)
+            } else {
+                (None, None, None, HashSet::new())
+            }
+        };
+
+        let mut next_model = prev_model.clone();
         if let Some(ref model_id) = config.model_id {
-            let res = self
-                .send_rpc(
-                    "session/set_config_option",
-                    json!({
-                        "sessionId": ext_sid,
-                        "configId": "model",
-                        "value": model_id
-                    }),
-                    Duration::from_secs(15),
-                )
-                .await;
-            if res.is_err() {
-                let _ = self
+            if prev_model.as_deref() != Some(model_id.as_str()) {
+                let res = self
                     .send_rpc(
-                        "session/set_model",
+                        "session/set_config_option",
                         json!({
                             "sessionId": ext_sid,
-                            "modelId": model_id
+                            "configId": "model",
+                            "value": model_id
                         }),
                         Duration::from_secs(15),
                     )
                     .await;
+                match res {
+                    Ok(val) => {
+                        let refreshed = extract_config_option_ids(&val);
+                        if !refreshed.is_empty() {
+                            known_config_ids = refreshed;
+                        }
+                        next_model = Some(model_id.clone());
+                    }
+                    Err(_) => {
+                        if self
+                            .send_rpc(
+                                "session/set_model",
+                                json!({
+                                    "sessionId": ext_sid,
+                                    "modelId": model_id
+                                }),
+                                Duration::from_secs(15),
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            next_model = Some(model_id.clone());
+                        }
+                    }
+                }
             }
         }
 
+        let mut next_mode = prev_mode.clone();
         if let Some(ref mode_id) = config.mode_id {
-            let res = self
-                .send_rpc(
-                    "session/set_mode",
-                    json!({
-                        "sessionId": ext_sid,
-                        "modeId": mode_id
-                    }),
-                    Duration::from_secs(10),
-                )
-                .await;
-            if res.is_err() {
-                let _ = self
+            if prev_mode.as_deref() != Some(mode_id.as_str()) {
+                let res = self
+                    .send_rpc(
+                        "session/set_mode",
+                        json!({
+                            "sessionId": ext_sid,
+                            "modeId": mode_id
+                        }),
+                        Duration::from_secs(10),
+                    )
+                    .await;
+                if res.is_ok() {
+                    next_mode = Some(mode_id.clone());
+                } else if self
                     .send_rpc(
                         "session/set_config_option",
                         json!({
@@ -946,23 +1004,59 @@ impl AcpClient {
                         }),
                         Duration::from_secs(10),
                     )
-                    .await;
+                    .await
+                    .is_ok()
+                {
+                    next_mode = Some(mode_id.clone());
+                }
             }
         }
 
+        let mut next_effort = prev_effort.clone();
         if let Some(ref effort) = config.thought_level {
-            if !effort.trim().is_empty() && effort != "off" {
-                let _ = self
-                    .send_rpc(
-                        "session/set_config_option",
-                        json!({
-                            "sessionId": ext_sid,
-                            "configId": "thought_level",
-                            "value": effort
-                        }),
-                        Duration::from_secs(10),
-                    )
-                    .await;
+            if !effort.trim().is_empty()
+                && effort != "off"
+                && prev_effort.as_deref() != Some(effort.as_str())
+            {
+                // Only send effort RPC when the session advertises an effort config option
+                // (or when the runtime didn't advertise configOptions at all).
+                let target_config_id: Option<&str> = if known_config_ids.is_empty() {
+                    Some("thought_level")
+                } else if known_config_ids.contains("thought_level") {
+                    Some("thought_level")
+                } else if known_config_ids.contains("reasoning_effort") {
+                    Some("reasoning_effort")
+                } else if known_config_ids.contains("variant") {
+                    Some("variant")
+                } else {
+                    None
+                };
+                if let Some(cfg_id) = target_config_id {
+                    let _ = self
+                        .send_rpc(
+                            "session/set_config_option",
+                            json!({
+                                "sessionId": ext_sid,
+                                "configId": cfg_id,
+                                "value": effort
+                            }),
+                            Duration::from_secs(10),
+                        )
+                        .await;
+                }
+                next_effort = Some(effort.clone());
+            }
+        }
+
+        {
+            let mut inner = self.inner.lock().await;
+            if let Some(ref mut p) = inner.proc {
+                p.applied_config
+                    .insert(ext_sid.clone(), (next_model, next_mode, next_effort));
+                if !known_config_ids.is_empty() {
+                    p.session_config_ids
+                        .insert(ext_sid.clone(), known_config_ids);
+                }
             }
         }
 
@@ -990,10 +1084,14 @@ impl AcpClient {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| "Missing sessionId in ACP session/new response".to_string())?
             .to_string();
+        let advertised = extract_config_option_ids(&res);
         {
             let mut inner = self.inner.lock().await;
             if let Some(ref mut p) = inner.proc {
                 p.loaded_sessions.insert(sid.clone());
+                if !advertised.is_empty() {
+                    p.session_config_ids.insert(sid.clone(), advertised);
+                }
             }
         }
         Ok(sid)

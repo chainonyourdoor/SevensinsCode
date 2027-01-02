@@ -451,9 +451,10 @@ pub fn register_opencode_plugin(paths: &DaemonPaths) {
     let cfg_dir = opencode_config_dir(paths);
     let _ = fs::create_dir_all(&cfg_dir);
     let cfg_path = cfg_dir.join("opencode.json");
-    let mut root: Value = fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+    let existing_raw = fs::read_to_string(&cfg_path).ok();
+    let mut root: Value = existing_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
         .filter(|v: &Value| v.is_object())
         .unwrap_or_else(|| json!({ "$schema": "https://opencode.ai/config.json" }));
 
@@ -482,6 +483,9 @@ pub fn register_opencode_plugin(paths: &DaemonPaths) {
         obj.insert("plugins".to_string(), Value::Array(kept));
     }
     if let Ok(formatted) = serde_json::to_string_pretty(&root) {
+        if existing_raw.as_deref() == Some(formatted.as_str()) {
+            return;
+        }
         let _ = atomic_write(&cfg_path, formatted.as_bytes(), 0o600);
     }
 }
