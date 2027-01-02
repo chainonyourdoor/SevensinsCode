@@ -557,7 +557,11 @@ class DaemonClient(
                     .put("mime_type", a.mimeType)
                     .put("size", a.size)
                     .put("kind", a.kind)
-                    .apply { if (!a.previewUrl.isNullOrBlank()) put("preview_url", a.previewUrl) }
+                    .apply {
+                        if (!a.previewUrl.isNullOrBlank()) put("preview_url", a.previewUrl)
+                        if (!a.modelPath.isNullOrBlank()) put("model_path", a.modelPath)
+                        if (!a.modelMimeType.isNullOrBlank()) put("model_mime_type", a.modelMimeType)
+                    }
             )
         }
         return arr
@@ -586,17 +590,26 @@ class DaemonClient(
                 .put("attachments", attachmentsJson(attachments))
         ).map { Unit }
 
-    suspend fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray): Result<AttachmentItem> =
+    suspend fun uploadAttachment(
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+        modelCopy: UploadPayload? = null
+    ): Result<AttachmentItem> =
         withContext(Dispatchers.IO) {
             if (baseUrl.isEmpty() || authToken.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("Not connected to SevensinsCode daemon"))
             }
             try {
                 val media = (mimeType.ifBlank { "application/octet-stream" }).toMediaType()
-                val body = MultipartBody.Builder()
+                val bodyBuilder = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
                     .addFormDataPart("file", filename, bytes.toRequestBody(media))
-                    .build()
+                if (modelCopy != null && modelCopy.bytes.isNotEmpty()) {
+                    val modelMedia = modelCopy.mimeType.ifBlank { "image/jpeg" }.toMediaType()
+                    bodyBuilder.addFormDataPart("model_file", modelCopy.name, modelCopy.bytes.toRequestBody(modelMedia))
+                }
+                val body = bodyBuilder.build()
                 val req = Request.Builder()
                     .url("$baseUrl/api/uploads")
                     .header("Authorization", "Bearer $authToken")
@@ -1717,7 +1730,9 @@ class DaemonClient(
         mimeType = o.optString("mime_type", fallbackMime),
         size = o.optLong("size", fallbackSize),
         kind = o.optString("kind", "file"),
-        previewUrl = o.optNullableString("preview_url")
+        previewUrl = o.optNullableString("preview_url"),
+        modelPath = o.optNullableString("model_path"),
+        modelMimeType = o.optNullableString("model_mime_type")
     )
 
     private fun parseMessages(arr: JSONArray?): List<ChatMessage> {

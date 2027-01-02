@@ -136,6 +136,8 @@ data class AttachmentItem(
     val size: Long = 0L,
     val kind: String = "file",
     val previewUrl: String? = null,
+    val modelPath: String? = null,
+    val modelMimeType: String? = null,
     val localPreviewBytes: ByteArray? = null
 ) {
     val isImage: Boolean

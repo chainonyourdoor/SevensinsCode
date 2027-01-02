@@ -777,11 +777,13 @@ pub fn read_file_preview(raw_path: &str) -> FilePreview {
 
 pub fn uploads_total_bytes(paths: &DaemonPaths) -> u64 {
     let mut total = 0u64;
-    if let Ok(rd) = fs::read_dir(paths.uploads_dir()) {
-        for entry in rd.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    total = total.saturating_add(meta.len());
+    for dir in [paths.uploads_dir(), paths.uploads_dir().join(".model")] {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        total = total.saturating_add(meta.len());
+                    }
                 }
             }
         }
@@ -791,10 +793,12 @@ pub fn uploads_total_bytes(paths: &DaemonPaths) -> u64 {
 
 pub fn clear_uploads(paths: &DaemonPaths) -> std::io::Result<usize> {
     let mut removed = 0usize;
-    if let Ok(rd) = fs::read_dir(paths.uploads_dir()) {
-        for entry in rd.flatten() {
-            if entry.path().is_file() && fs::remove_file(entry.path()).is_ok() {
-                removed += 1;
+    for dir in [paths.uploads_dir(), paths.uploads_dir().join(".model")] {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                if entry.path().is_file() && fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
+                }
             }
         }
     }

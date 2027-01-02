@@ -201,45 +201,83 @@ pub(super) async fn upload_file(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
+    let mut primary: Option<(String, Option<String>, Vec<u8>)> = None;
+    let mut model_copy: Option<(String, Option<String>, Vec<u8>)> = None;
+
     while let Ok(Some(field)) = multipart.next_field().await {
+        let field_name = field.name().unwrap_or("file").to_string();
         let filename = field.file_name().unwrap_or("upload.bin").to_string();
         let field_mime = field.content_type().map(|s| s.to_string());
         let Ok(bytes) = field.bytes().await else {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Failed reading upload" }))).into_response();
         };
-        let att_id = format!("att-{}", &uuid::Uuid::new_v4().to_string()[..10]);
-        let clean_name = safe_upload_name(&filename);
-        let saved_name = format!("{att_id}-{clean_name}");
-        let dest = state.paths.uploads_dir().join(&saved_name);
-        if let Err(e) = atomic_write(&dest, &bytes, 0o600) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+        if field_name == "model_file" {
+            model_copy = Some((filename, field_mime, bytes.to_vec()));
+        } else if primary.is_none() {
+            primary = Some((filename, field_mime, bytes.to_vec()));
         }
-        let (ext_kind, ext_mime) = classify_extension(&filename);
-        let (kind, mime) = if ext_kind == "FILE" && ext_mime == "application/octet-stream" {
-            match field_mime.as_deref() {
-                Some(m) if m.starts_with("image/") => ("IMAGE", m.to_string()),
-                Some(m) if m.starts_with("video/") => ("VIDEO", m.to_string()),
-                Some(m) if m.starts_with("audio/") => ("AUDIO", m.to_string()),
-                Some("application/pdf") => ("PDF", "application/pdf".to_string()),
-                Some(m) if !m.is_empty() => (ext_kind, m.to_string()),
-                _ => (ext_kind, ext_mime.to_string()),
+    }
+
+    let Some((filename, field_mime, bytes)) = primary else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "No file field in multipart upload" }))).into_response();
+    };
+
+    let att_id = format!("att-{}", &uuid::Uuid::new_v4().to_string()[..10]);
+    let clean_name = safe_upload_name(&filename);
+    let saved_name = format!("{att_id}-{clean_name}");
+    let dest = state.paths.uploads_dir().join(&saved_name);
+    if let Err(e) = atomic_write(&dest, &bytes, 0o600) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+
+    let (ext_kind, ext_mime) = classify_extension(&filename);
+    let (kind, mime) = if ext_kind == "FILE" && ext_mime == "application/octet-stream" {
+        match field_mime.as_deref() {
+            Some(m) if m.starts_with("image/") => ("IMAGE", m.to_string()),
+            Some(m) if m.starts_with("video/") => ("VIDEO", m.to_string()),
+            Some(m) if m.starts_with("audio/") => ("AUDIO", m.to_string()),
+            Some("application/pdf") => ("PDF", "application/pdf".to_string()),
+            Some(m) if !m.is_empty() => (ext_kind, m.to_string()),
+            _ => (ext_kind, ext_mime.to_string()),
+        }
+    } else {
+        (ext_kind, ext_mime.to_string())
+    };
+
+    let (model_path, model_mime_type) = if let Some((m_name, m_mime, m_bytes)) = model_copy {
+        if !m_bytes.is_empty() && kind == "IMAGE" {
+            let model_dir = state.paths.uploads_dir().join(".model");
+            let _ = std::fs::create_dir_all(&model_dir);
+            let m_saved = format!("{att_id}-{}", safe_upload_name(&m_name));
+            let m_dest = model_dir.join(&m_saved);
+            if atomic_write(&m_dest, &m_bytes, 0o600).is_ok() {
+                let resolved_m_mime = m_mime
+                    .filter(|s| s.starts_with("image/"))
+                    .unwrap_or_else(|| classify_extension(&m_name).1.to_string());
+                (Some(m_dest.to_string_lossy().to_string()), Some(resolved_m_mime))
+            } else {
+                (None, None)
             }
         } else {
-            (ext_kind, ext_mime.to_string())
-        };
-        return Json(json!({
-            "id": att_id,
-            "name": filename,
-            "saved_name": saved_name,
-            "path": dest.to_string_lossy(),
-            "mime_type": mime,
-            "size": bytes.len(),
-            "kind": kind,
-            "preview_url": format!("/api/uploads/{saved_name}")
-        }))
-        .into_response();
-    }
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": "No file field in multipart upload" }))).into_response()
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    Json(json!({
+        "id": att_id,
+        "name": filename,
+        "saved_name": saved_name,
+        "path": dest.to_string_lossy(),
+        "mime_type": mime,
+        "size": bytes.len(),
+        "kind": kind,
+        "preview_url": format!("/api/uploads/{saved_name}"),
+        "model_path": model_path,
+        "model_mime_type": model_mime_type
+    }))
+    .into_response()
 }
 
 pub(super) async fn get_upload_file(

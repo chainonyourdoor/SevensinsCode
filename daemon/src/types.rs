@@ -16,6 +16,11 @@ pub struct AttachmentRef {
     pub kind: String,
     #[serde(default)]
     pub preview_url: Option<String>,
+    /// Optional downscaled copy sent inline to AI models while `path` stays original HD.
+    #[serde(default)]
+    pub model_path: Option<String>,
+    #[serde(default)]
+    pub model_mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

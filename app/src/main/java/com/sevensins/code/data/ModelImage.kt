@@ -14,15 +14,14 @@ private const val JPEG_QUALITY = 88
 data class UploadPayload(val name: String, val mimeType: String, val bytes: ByteArray)
 
 /**
- * Shrinks large photos and screenshots before they reach a model. The limit is on
- * area rather than the longest side, so tall screenshots stay readable. Anything
- * that cannot be decoded is sent unchanged.
+ * Builds an optional lightweight copy of large photos/screenshots for inline AI vision input
+ * while the caller keeps and saves the untouched HD original.
+ * Returns null if the original is already compact or cannot be shrunk cleanly.
  */
-fun shrinkImageForModel(name: String, mimeType: String, bytes: ByteArray): UploadPayload {
-    val original = UploadPayload(name, mimeType, bytes)
+fun shrinkImageForModel(name: String, mimeType: String, bytes: ByteArray): UploadPayload? {
     val mime = mimeType.lowercase()
-    if (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp") return original
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return original
+    if (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp") return null
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
 
     return runCatching {
         var resized = false
@@ -39,7 +38,10 @@ fun shrinkImageForModel(name: String, mimeType: String, bytes: ByteArray): Uploa
                 resized = true
             }
         }
-        if (!resized && bytes.size <= MAX_BYTES) return original
+        if (!resized && bytes.size <= MAX_BYTES) {
+            bitmap.recycle()
+            return null
+        }
 
         val keepAlpha = mime == "image/png" && bitmap.hasAlpha()
         val out = ByteArrayOutputStream()
@@ -48,11 +50,12 @@ fun shrinkImageForModel(name: String, mimeType: String, bytes: ByteArray): Uploa
             JPEG_QUALITY,
             out
         )
+        bitmap.recycle()
         val encoded = out.toByteArray()
         when {
-            encoded.size >= bytes.size -> original
+            encoded.size >= bytes.size -> null
             keepAlpha -> UploadPayload(name, "image/png", encoded)
             else -> UploadPayload("${name.substringBeforeLast('.')}.jpg", "image/jpeg", encoded)
         }
-    }.getOrDefault(original)
+    }.getOrNull()
 }

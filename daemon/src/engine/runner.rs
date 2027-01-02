@@ -2338,17 +2338,33 @@ pub(crate) fn build_user_parts(text: &str, attachments: &[AttachmentRef]) -> Vec
     let mut notes = Vec::new();
 
     for att in attachments {
-        let path = Path::new(&att.path);
-        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
-        if att.kind == "IMAGE" && size <= 8 * 1024 * 1024 {
-            if let Ok(bytes) = fs::read(path) {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                parts.push(LlmContentPart::ImageBase64 {
-                    mime_type: att.mime_type.clone(),
-                    data: encoded,
-                });
-                notes.push(format!("- [image] {} -> {}", att.name, att.path));
-                continue;
+        let orig_path = Path::new(&att.path);
+        if att.kind == "IMAGE" {
+            let (inline_path, inline_mime) = att
+                .model_path
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.is_file())
+                .map(|p| {
+                    let m = att
+                        .model_mime_type
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&att.mime_type);
+                    (p, m)
+                })
+                .unwrap_or((orig_path, att.mime_type.as_str()));
+            let size = fs::metadata(inline_path).map(|m| m.len()).unwrap_or(u64::MAX);
+            if size <= 8 * 1024 * 1024 {
+                if let Ok(bytes) = fs::read(inline_path) {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    parts.push(LlmContentPart::ImageBase64 {
+                        mime_type: inline_mime.to_string(),
+                        data: encoded,
+                    });
+                    notes.push(format!("- [image] {} -> {} (original HD)", att.name, att.path));
+                    continue;
+                }
             }
         }
         let label = if att.kind.eq_ignore_ascii_case("VIDEO") || att.mime_type.starts_with("video/") {

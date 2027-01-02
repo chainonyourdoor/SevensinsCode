@@ -1341,21 +1341,44 @@ fn build_acp_prompt_blocks(text: &str, attachments: &[AttachmentRef]) -> Vec<Val
     let mut file_notes = Vec::new();
 
     for att in attachments {
-        let path = Path::new(&att.path);
-        let actual_size = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
-        if att.kind == "IMAGE" && actual_size <= 8 * 1024 * 1024 {
-            if let Ok(bytes) = fs::read(path) {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                blocks.push(json!({
-                    "type": "image",
-                    "data": encoded,
-                    "mimeType": att.mime_type
-                }));
-                continue;
+        let orig_path = Path::new(&att.path);
+        if att.kind == "IMAGE" {
+            let (inline_path, inline_mime, using_downscaled) = att
+                .model_path
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.is_file())
+                .map(|p| {
+                    let m = att
+                        .model_mime_type
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&att.mime_type);
+                    (p, m, true)
+                })
+                .unwrap_or((orig_path, att.mime_type.as_str(), false));
+            let inline_size = fs::metadata(inline_path).map(|m| m.len()).unwrap_or(u64::MAX);
+            if inline_size <= 8 * 1024 * 1024 {
+                if let Ok(bytes) = fs::read(inline_path) {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    blocks.push(json!({
+                        "type": "image",
+                        "data": encoded,
+                        "mimeType": inline_mime
+                    }));
+                    if using_downscaled {
+                        file_notes.push(format!(
+                            "[Attached image: {} — original HD file saved at {}]",
+                            att.name, att.path
+                        ));
+                    }
+                    continue;
+                }
             }
         }
+        let actual_size = fs::metadata(orig_path).map(|m| m.len()).unwrap_or(u64::MAX);
         if actual_size <= 128 * 1024 {
-            if let Ok(raw) = fs::read_to_string(path) {
+            if let Ok(raw) = fs::read_to_string(orig_path) {
                 let clipped: String = raw.chars().take(6000).collect();
                 file_notes.push(format!(
                     "[Attached file: {} ({})]\n```\n{}\n```",

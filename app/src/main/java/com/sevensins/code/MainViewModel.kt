@@ -507,11 +507,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun uploadAttachmentInternal(sourceName: String, sourceMime: String, sourceBytes: ByteArray) {
-        val (filename, mimeType, bytes) = withContext(Dispatchers.Default) {
-            shrinkImageForModel(sourceName, sourceMime, sourceBytes)
+    private suspend fun uploadAttachmentInternal(filename: String, mimeType: String, bytes: ByteArray) {
+        val modelCopy = withContext(Dispatchers.Default) {
+            shrinkImageForModel(filename, mimeType, bytes)
         }
-        daemonClient.uploadAttachment(filename, mimeType, bytes)
+        daemonClient.uploadAttachment(filename, mimeType, bytes, modelCopy)
             .onSuccess { att ->
                 val app = getApplication<Application>()
                 withContext(Dispatchers.IO) {
@@ -537,7 +537,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val targetMime = if (usePng) "image/png" else "image/jpeg"
                 val baseName = existing.name.substringBeforeLast('.').ifBlank { "marked" }
                 val fileName = if (usePng) "$baseName.png" else "$baseName.jpg"
-                daemonClient.uploadAttachment(fileName, targetMime, editedBytes)
+                val modelCopy = withContext(Dispatchers.Default) {
+                    shrinkImageForModel(fileName, targetMime, editedBytes)
+                }
+                daemonClient.uploadAttachment(fileName, targetMime, editedBytes, modelCopy)
                     .onSuccess { uploaded ->
                         val app = getApplication<Application>()
                         withContext(Dispatchers.IO) {
