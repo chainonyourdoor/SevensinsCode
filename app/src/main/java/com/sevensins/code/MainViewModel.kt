@@ -841,22 +841,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── Linux PTY Terminal ─────────────────────────────────────────────────
 
-    private fun openTerminalScreen() {
-        daemonClient.connectTerminalWs { snap ->
-            _terminalState.value = snap
-        }
-        viewModelScope.launch {
-            val state = daemonClient.getTerminalState().getOrNull()
-            if (state != null && state.running) {
-                _terminalState.value = state
-            } else {
-                daemonClient.startTerminal(engineState.value.cwd.ifBlank { null })
-                    .onSuccess { _terminalState.value = it }
-                    .onFailure { showToast(it.message ?: "Terminal start failed") }
-            }
-        }
-    }
-
     private fun stopTerminalPolling() {
         terminalPollJob?.cancel()
         terminalPollJob = null
@@ -869,16 +853,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             daemonClient.sendTerminalInput(data)
                 .onSuccess { _terminalState.value = it }
                 .onFailure { showToast(it.message ?: "Terminal write failed") }
-        }
-    }
-
-    fun restartTerminal() {
-        val cwd = engineState.value.cwd.ifBlank { null }
-        if (daemonClient.sendTerminalWsRestart(cwd)) return
-        viewModelScope.launch {
-            daemonClient.startTerminal(cwd)
-                .onSuccess { _terminalState.value = it }
-                .onFailure { showToast(it.message ?: "Terminal restart failed") }
         }
     }
 
@@ -1158,10 +1132,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _fallbackModels.value = fb
             }
         }
-    }
-
-    fun clearProviderTestResult() {
-        _providerTestResult.value = null
     }
 
     fun upsertProvider(
@@ -1477,8 +1447,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _agyOAuth.value = AgyOAuthStateData()
         }
     }
-
-    suspend fun exportAgyVaultBytes(): Result<ByteArray> = daemonClient.exportAgyVaultZip()
 
     fun exportAgyVault(writeBytes: (ByteArray) -> Result<Unit>) {
         viewModelScope.launch {

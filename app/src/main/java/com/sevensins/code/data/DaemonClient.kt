@@ -110,8 +110,6 @@ class DaemonClient(
         return sock.send(JSONObject().put("type", "stop").toString())
     }
 
-    fun currentBaseUrl(): String = baseUrl
-
     fun connect(url: String, token: String) {
         val cleanUrl = url.trim().trimEnd('/')
         val cleanToken = token.trim()
@@ -747,9 +745,6 @@ class DaemonClient(
 
     suspend fun deleteProvider(id: String): Result<List<CustomProvider>> =
         apiRequest("DELETE", "/api/providers/${enc(id)}").map { parseProviders(it.optJSONArray("providers")) }
-
-    suspend fun activateProvider(id: String): Result<List<CustomProvider>> =
-        apiRequest("POST", "/api/providers/${enc(id)}/activate").map { parseProviders(it.optJSONArray("providers")) }
 
     suspend fun testProvider(id: String): Result<ProviderTestResult> =
         apiRequest("POST", "/api/providers/${enc(id)}/test").map { parseProviderTest(it) }

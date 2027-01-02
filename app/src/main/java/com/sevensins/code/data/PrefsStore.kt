@@ -174,12 +174,4 @@ class PrefsStore(context: Context) {
             .apply()
     }
 
-    fun clearDaemonCache() {
-        prefs.edit()
-            .remove("cache_container")
-            .remove("cache_url")
-            .remove("cache_token")
-            .remove("cache_sha")
-            .apply()
-    }
 }

@@ -127,8 +127,4 @@ class NativeTerminalBackend(
         imm.showSoftInput(terminal, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    fun hideSoftInput() {
-        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(terminal.windowToken, 0)
-    }
 }
