@@ -184,7 +184,9 @@ pub fn build_router(state: AppState, token: AuthToken) -> Router {
 }
 
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let busy = state.engine.has_active_work().await;
     Json(json!({
+        "busy": busy,
         "ok": true,
         "service": "sevensinscoded",
         "version": DAEMON_VERSION,

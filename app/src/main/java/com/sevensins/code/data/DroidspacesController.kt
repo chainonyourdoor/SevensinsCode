@@ -34,7 +34,8 @@ data class DaemonHealthInfo(
     val version: String = "",
     val containerName: String = "",
     val bindAddr: String = "",
-    val instanceId: String = ""
+    val instanceId: String = "",
+    val busy: Boolean = false
 )
 
 class DroidspacesController(private val context: Context) {
@@ -185,7 +186,8 @@ class DroidspacesController(private val context: Context) {
                     version = obj.optString("version", ""),
                     containerName = obj.optString("container_name", ""),
                     bindAddr = obj.optString("bind_addr", ""),
-                    instanceId = obj.optString("instance_id", "")
+                    instanceId = obj.optString("instance_id", ""),
+                    busy = obj.optBoolean("busy", false)
                 )
             }
         } catch (_: Exception) {
@@ -559,6 +561,27 @@ class DroidspacesController(private val context: Context) {
         val port = allocatePort(containerName, scanRes.containers)
         val bindHost = if (target.netMode == "host") "127.0.0.1" else "0.0.0.0"
 
+        // A working agent is never interrupted: attach to it and update on a later connect.
+        if (target.running) {
+            val url = "http://127.0.0.1:$port"
+            val live = probeHttpHealth(url)
+            if (live.ok && live.busy && live.containerName == containerName) {
+                val token = readContainerToken(containerName).getOrNull()
+                if (token != null) {
+                    onProgress("Agent is busy, attaching without restarting…")
+                    return@withContext ProvisionDaemonResult(
+                        ok = true,
+                        baseUrl = url,
+                        token = token,
+                        containerName = containerName,
+                        port = port,
+                        // Differs from the bundled hash, so the next connect provisions again.
+                        deployedSha = "pending"
+                    )
+                }
+            }
+        }
+
         onProgress("Configuring port $port & storage for $containerName…")
         val cfgResult = ensureContainerConfig(rootDir, containerName, port, storageMode)
         if (cfgResult.isFailure) {
@@ -744,24 +767,36 @@ class DroidspacesController(private val context: Context) {
             WantedBy=multi-user.target
         """.trimIndent() + "\n"
 
+        // An unresponsive daemon is restarted even when nothing on disk changed.
+        val forceRestart = if (probeHttpHealth("http://127.0.0.1:$port").ok) 0 else 1
         val startDaemonScript = """
             mkdir -p /etc/sevensinscode $DATA_DIR /root/workspace
             cat << 'ENV_EOF' > $ENV_PATH
 $envContent
 ENV_EOF
             chmod 600 $ENV_PATH
+            STAMP_FILE=$DATA_DIR/running.stamp
+            stamp() {
+              cat $BIN_PATH $SIDECAR_BIN_PATH $SIDECAR_VER_PATH $PSIPHON_BIN_PATH $ENV_PATH /etc/systemd/system/$SERVICE_NAME 2>/dev/null | sha256sum | cut -d' ' -f1
+            }
+            unchanged() {
+              [ $forceRestart = 0 ] && [ "${'$'}(stamp)" = "${'$'}(cat ${'$'}STAMP_FILE 2>/dev/null)" ]
+            }
             if command -v systemctl >/dev/null 2>&1 && [ -S /run/systemd/private ]; then
               cat << 'UNIT_EOF' > /etc/systemd/system/$SERVICE_NAME
 $unitContent
 UNIT_EOF
               systemctl daemon-reload
               systemctl enable $SERVICE_NAME >/dev/null 2>&1 || true
-              systemctl restart $SERVICE_NAME
-            else
+              if ! { unchanged && systemctl is-active --quiet $SERVICE_NAME; }; then
+                systemctl restart $SERVICE_NAME && stamp > ${'$'}STAMP_FILE
+              fi
+            elif ! { unchanged && pidof sevensinscoded >/dev/null 2>&1; }; then
               pkill -f '$BIN_PATH' 2>/dev/null || true
               sleep 0.3
               set -a; . $ENV_PATH; set +a
               nohup $BIN_PATH > $DATA_DIR/daemon.log 2>&1 </dev/null &
+              stamp > ${'$'}STAMP_FILE
             fi
         """.trimIndent()
 

@@ -100,6 +100,13 @@ impl NativeEngine {
         telegram::spawn_telegram_bot_loop(Arc::clone(self));
     }
 
+    /// True while restarting the daemon would cut off work in progress.
+    pub async fn has_active_work(&self) -> bool {
+        !self.runs.lock().await.is_empty()
+            || !self.goal_cancels.lock().await.is_empty()
+            || !self.compacting.lock().await.is_empty()
+    }
+
     pub fn set_auto_approve(&self, enabled: bool) {
         if let Ok(mut g) = self.auto_approve.lock() {
             *g = enabled;
