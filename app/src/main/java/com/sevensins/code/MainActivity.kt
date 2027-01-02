@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.sevensins.code.ui.buildtest.BuildTestScreen
 import com.sevensins.code.ui.chat.ChatScreen
+import com.sevensins.code.ui.chat.MemorySheet
 import com.sevensins.code.ui.drawer.SessionDrawerContent
 import com.sevensins.code.ui.files.FilesEditorScreen
 import com.sevensins.code.ui.git.GitHubSheet
@@ -470,6 +471,15 @@ private fun SevensinsCodeApp(
                             )
                         }
                     ) {
+                        var showMemory by remember { mutableStateOf(false) }
+                        if (showMemory) {
+                            MemorySheet(
+                                memories = vm.memories.collectAsState().value,
+                                onAdd = { content, scope -> vm.upsertMemory("Fact", scope, content, "", false) },
+                                onDelete = vm::deleteMemory,
+                                onDismiss = { showMemory = false }
+                            )
+                        }
                         ChatScreen(
                             state = engineState,
                             hasProviders = providers.isNotEmpty() || infiniteOverview.installed || agyOverview.accounts.isNotEmpty(),
@@ -493,6 +503,10 @@ private fun SevensinsCodeApp(
                                 vm.refreshInspector()
                                 inspectorTab = 0
                                 showInspector = true
+                            },
+                            onOpenMemory = {
+                                vm.refreshMemories()
+                                showMemory = true
                             },
                             onOpenRewind = {
                                 vm.refreshInspector()
@@ -618,6 +632,7 @@ private fun SevensinsCodeApp(
                         onCreateFile = vm::createNewFile,
                         onCreateDir = vm::createNewDir,
                         onDeleteEntry = vm::deleteFsEntry,
+                        onRenameEntry = vm::renameFsEntry,
                         onUseFolder = vm::useFolderAsWorkspace
                     )
                 }

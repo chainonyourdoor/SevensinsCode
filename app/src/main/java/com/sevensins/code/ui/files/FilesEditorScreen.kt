@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Save
@@ -70,11 +71,13 @@ fun FilesEditorScreen(
     onCreateFile: (parent: String, name: String) -> Unit,
     onCreateDir: (parent: String, name: String) -> Unit,
     onDeleteEntry: (String) -> Unit,
+    onRenameEntry: (path: String, newName: String) -> Unit,
     onUseFolder: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     var createDialogMode by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
+    var renamePath by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = openedFile != null) {
         onCloseFile()
@@ -271,6 +274,12 @@ fun FilesEditorScreen(
                                 )
                             }
                         }
+                        IconButton(
+                            onClick = { renamePath = entry.path; newName = entry.path.substringAfterLast('/') },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
                         IconButton(onClick = { onDeleteEntry(entry.path) }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                         }
@@ -278,6 +287,22 @@ fun FilesEditorScreen(
                 }
             }
         }
+    }
+
+    renamePath?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamePath = null },
+            title = { Text("Rename") },
+            text = { FormTextField(value = newName, placeholder = "new-name", mono = true) { newName = it } },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = newName.trim()
+                    if (name.isNotEmpty() && name != target.substringAfterLast('/')) onRenameEntry(target, name)
+                    renamePath = null
+                }) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renamePath = null }) { Text("Cancel") } }
+        )
     }
 
     if (createDialogMode != null) {

@@ -1540,6 +1540,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshMemories() {
+        viewModelScope.launch {
+            daemonClient.listStructuredMemories(engineState.value.cwd.ifBlank { null })
+                .onSuccess { _memories.value = it }
+                .onFailure { showToast(it.message ?: "Could not load memory") }
+        }
+    }
+
     fun upsertMemory(folder: String, scope: String, content: String, triggersCsv: String, pinned: Boolean) {
         viewModelScope.launch {
             val triggers = triggersCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }

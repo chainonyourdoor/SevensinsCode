@@ -159,6 +159,7 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onOpenInspector: () -> Unit,
     onOpenRewind: () -> Unit,
+    onOpenMemory: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenFilePath: (String) -> Unit,
     onOpenWorkspaces: () -> Unit,
@@ -506,6 +507,11 @@ fun ChatScreen(
                         text = { Text(if (sessionSubagents.isNotEmpty()) "Subagents (${sessionSubagents.size})" else "Subagent deck") },
                         leadingIcon = { Icon(Icons.Rounded.Memory, null, tint = if (runningSubagents > 0) scheme.primary else scheme.onSurfaceVariant) },
                         onClick = { showHeaderMenu = false; showSubagentDeck = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Agent memory") },
+                        leadingIcon = { Icon(Icons.Rounded.Memory, null) },
+                        onClick = { showHeaderMenu = false; onOpenMemory() }
                     )
                     DropdownMenuItem(
                         text = { Text("Find in chat") },
