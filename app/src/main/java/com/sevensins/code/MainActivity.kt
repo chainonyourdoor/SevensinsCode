@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -173,7 +172,7 @@ class MainActivity : ComponentActivity() {
                     onConsumeVoiceDraft = { voiceDraft.value = null },
                     onPickImage = {
                         imagePickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
                     },
                     onPickAttachment = { attachLauncher.launch(arrayOf("*/*")) },
@@ -286,18 +285,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readAndUploadUri(uri: Uri) {
-        runCatching {
-            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-            var name = "attachment"
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) name = c.getString(idx) ?: name
-                }
-            }
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-            vm.uploadAttachment(name, mime, bytes)
-        }
+        vm.uploadAttachmentFromUri(uri)
     }
 }
 
@@ -347,6 +335,7 @@ private fun SevensinsCodeApp(
     val requestLog by vm.requestLog.collectAsState()
     val deviceBridge by vm.deviceBridgeStatus.collectAsState()
     val pendingAttachments by vm.pendingAttachments.collectAsState()
+    val attachmentUploading by vm.attachmentUploading.collectAsState()
     val chatDraft by vm.chatDraft.collectAsState()
     val savedAnswers by vm.savedAnswers.collectAsState()
     val usageStats by vm.usageStats.collectAsState()
@@ -505,6 +494,7 @@ private fun SevensinsCodeApp(
                             draftText = chatDraft,
                             onDraftChange = vm::updateChatDraft,
                             pendingAttachments = pendingAttachments,
+                            attachmentUploading = attachmentUploading,
                             improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
                             isVoiceListening = isVoiceListening,
@@ -556,6 +546,7 @@ private fun SevensinsCodeApp(
                             onPickImage = onPickImage,
                             onPickAttachment = onPickAttachment,
                             onRemoveAttachment = vm::removePendingAttachment,
+                            onReplaceAttachment = vm::replacePendingAttachment,
                             onStartVoiceInput = onStartVoiceInput,
                             onSpeakText = onSpeakText,
                             onSaveAnswer = vm::saveAnswerBookmark,

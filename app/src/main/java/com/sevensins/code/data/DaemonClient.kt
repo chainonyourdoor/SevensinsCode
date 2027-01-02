@@ -608,18 +608,7 @@ class DaemonClient(
                     if (!resp.isSuccessful) {
                         return@withContext Result.failure(IllegalStateException(o.optString("error", "Upload HTTP ${resp.code}")))
                     }
-                    Result.success(
-                        AttachmentItem(
-                            id = o.optString("id", ""),
-                            name = o.optString("name", filename),
-                            savedName = o.optString("saved_name", ""),
-                            path = o.optString("path", ""),
-                            mimeType = o.optString("mime_type", mimeType),
-                            size = o.optLong("size", bytes.size.toLong()),
-                            kind = o.optString("kind", "file"),
-                            previewUrl = o.optNullableString("preview_url")
-                        )
-                    )
+                    Result.success(parseAttachmentObject(o, fallbackName = filename, fallbackMime = mimeType, fallbackSize = bytes.size.toLong()))
                 }
             } catch (e: Exception) {
                 Result.failure(e)
@@ -1715,6 +1704,22 @@ class DaemonClient(
 
     // ─── JSON Parsers ───────────────────────────────────────────────────────
 
+    private fun parseAttachmentObject(
+        o: JSONObject,
+        fallbackName: String = "attachment",
+        fallbackMime: String = "application/octet-stream",
+        fallbackSize: Long = 0L
+    ): AttachmentItem = AttachmentItem(
+        id = o.optString("id", ""),
+        name = o.optString("name", fallbackName),
+        savedName = o.optString("saved_name", ""),
+        path = o.optString("path", ""),
+        mimeType = o.optString("mime_type", fallbackMime),
+        size = o.optLong("size", fallbackSize),
+        kind = o.optString("kind", "file"),
+        previewUrl = o.optNullableString("preview_url")
+    )
+
     private fun parseMessages(arr: JSONArray?): List<ChatMessage> {
         if (arr == null) return emptyList()
         return buildList {
@@ -1724,6 +1729,15 @@ class DaemonClient(
                     "user" -> MessageRole.USER
                     "system" -> MessageRole.SYSTEM
                     else -> MessageRole.ASSISTANT
+                }
+                val attArr = o.optJSONArray("attachments")
+                val attachments = buildList {
+                    if (attArr != null) {
+                        for (j in 0 until attArr.length()) {
+                            val a = attArr.optJSONObject(j) ?: continue
+                            add(parseAttachmentObject(a))
+                        }
+                    }
                 }
                 val toolsArr = o.optJSONArray("tools")
                 val tools = buildList {
@@ -1765,6 +1779,7 @@ class DaemonClient(
                         role = role,
                         text = o.optString("text", ""),
                         thought = o.optString("thought", ""),
+                        attachments = attachments,
                         tools = tools,
                         plan = plan,
                         streaming = o.optBoolean("streaming", false),

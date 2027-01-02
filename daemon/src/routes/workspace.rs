@@ -203,17 +203,32 @@ pub(super) async fn upload_file(
 ) -> impl IntoResponse {
     while let Ok(Some(field)) = multipart.next_field().await {
         let filename = field.file_name().unwrap_or("upload.bin").to_string();
+        let field_mime = field.content_type().map(|s| s.to_string());
         let Ok(bytes) = field.bytes().await else {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Failed reading upload" }))).into_response();
         };
-        let saved_name = safe_upload_name(&filename);
+        let att_id = format!("att-{}", &uuid::Uuid::new_v4().to_string()[..10]);
+        let clean_name = safe_upload_name(&filename);
+        let saved_name = format!("{att_id}-{clean_name}");
         let dest = state.paths.uploads_dir().join(&saved_name);
         if let Err(e) = atomic_write(&dest, &bytes, 0o600) {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
         }
-        let (kind, mime) = classify_extension(&filename);
+        let (ext_kind, ext_mime) = classify_extension(&filename);
+        let (kind, mime) = if ext_kind == "FILE" && ext_mime == "application/octet-stream" {
+            match field_mime.as_deref() {
+                Some(m) if m.starts_with("image/") => ("IMAGE", m.to_string()),
+                Some(m) if m.starts_with("video/") => ("VIDEO", m.to_string()),
+                Some(m) if m.starts_with("audio/") => ("AUDIO", m.to_string()),
+                Some("application/pdf") => ("PDF", "application/pdf".to_string()),
+                Some(m) if !m.is_empty() => (ext_kind, m.to_string()),
+                _ => (ext_kind, ext_mime.to_string()),
+            }
+        } else {
+            (ext_kind, ext_mime.to_string())
+        };
         return Json(json!({
-            "id": format!("att-{}", &uuid::Uuid::new_v4().to_string()[..10]),
+            "id": att_id,
             "name": filename,
             "saved_name": saved_name,
             "path": dest.to_string_lossy(),
@@ -231,12 +246,20 @@ pub(super) async fn get_upload_file(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> impl IntoResponse {
-    if name.contains('/') || name.contains("..") {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
         return (StatusCode::BAD_REQUEST, "Invalid name").into_response();
     }
     let path = state.paths.uploads_dir().join(&name);
+    let (_, content_type) = classify_extension(&name);
     match std::fs::read(&path) {
-        Ok(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "Not found").into_response(),
     }
 }

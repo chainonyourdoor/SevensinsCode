@@ -2257,7 +2257,12 @@ pub(crate) fn build_user_parts(text: &str, attachments: &[AttachmentRef]) -> Vec
                 continue;
             }
         }
-        notes.push(format!("- [file] {} -> {}", att.name, att.path));
+        let label = if att.kind.eq_ignore_ascii_case("VIDEO") || att.mime_type.starts_with("video/") {
+            "video"
+        } else {
+            "file"
+        };
+        notes.push(format!("- [{label}] {} -> {}", att.name, att.path));
     }
 
     let body = if notes.is_empty() {

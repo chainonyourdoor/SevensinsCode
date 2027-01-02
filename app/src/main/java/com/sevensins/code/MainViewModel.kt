@@ -1,6 +1,9 @@
 package com.sevensins.code
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sevensins.code.data.AgentProfileDetail
@@ -10,6 +13,7 @@ import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.AndroidStorageMode
 import com.sevensins.code.data.AppFontFamily
 import com.sevensins.code.data.AttachmentItem
+import com.sevensins.code.data.AttachmentMediaCache
 import com.sevensins.code.data.AutomationItemData
 import com.sevensins.code.data.ChatDensity
 import com.sevensins.code.data.CodeFontFamily
@@ -57,6 +61,7 @@ import com.sevensins.code.data.WorkspaceExecResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -161,6 +166,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val failedDraft = MutableStateFlow<String?>(null)
     private val _pendingAttachments = MutableStateFlow<List<AttachmentItem>>(emptyList())
     val pendingAttachments: StateFlow<List<AttachmentItem>> = _pendingAttachments.asStateFlow()
+
+    private val _attachmentUploading = MutableStateFlow(false)
+    val attachmentUploading: StateFlow<Boolean> = _attachmentUploading.asStateFlow()
 
     private val _chatDraft = MutableStateFlow("")
     val chatDraft: StateFlow<String> = _chatDraft.asStateFlow()
@@ -433,19 +441,117 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun uploadAttachmentFromUri(uri: Uri) {
+        viewModelScope.launch {
+            _attachmentUploading.value = true
+            try {
+                val app = getApplication<Application>()
+                val loaded = withContext(Dispatchers.IO) {
+                    val cr = app.contentResolver
+                    val mime = cr.getType(uri) ?: "application/octet-stream"
+                    var name = "attachment"
+                    var declaredSize = -1L
+                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) name = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: name
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) declaredSize = c.getLong(sizeIdx)
+                        }
+                    }
+                    val maxBytes = 60L * 1024L * 1024L
+                    if (declaredSize > maxBytes) {
+                        return@withContext Result.failure<Triple<String, String, ByteArray>>(
+                            IllegalArgumentException("File too large (max 60 MB)")
+                        )
+                    }
+                    if (!name.contains('.')) {
+                        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                            ?: when {
+                                mime.equals("video/mp4", ignoreCase = true) -> "mp4"
+                                mime.equals("video/webm", ignoreCase = true) -> "webm"
+                                mime.equals("video/quicktime", ignoreCase = true) -> "mov"
+                                mime.equals("image/png", ignoreCase = true) -> "png"
+                                mime.equals("image/webp", ignoreCase = true) -> "webp"
+                                mime.equals("image/jpeg", ignoreCase = true) -> "jpg"
+                                else -> null
+                            }
+                        if (!ext.isNullOrBlank()) name = "$name.$ext"
+                    }
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return@withContext Result.failure(IllegalStateException("Could not read selected file"))
+                    if (bytes.size.toLong() > maxBytes) {
+                        return@withContext Result.failure(IllegalArgumentException("File too large (max 60 MB)"))
+                    }
+                    Result.success(Triple(name, mime, bytes))
+                }
+                val (name, mime, bytes) = loaded.getOrElse {
+                    showToast(it.message ?: "Failed to read attachment")
+                    return@launch
+                }
+                uploadAttachmentInternal(name, mime, bytes)
+            } finally {
+                _attachmentUploading.value = false
+            }
+        }
+    }
+
     fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
         viewModelScope.launch {
-            daemonClient.uploadAttachment(filename, mimeType, bytes)
-                .onSuccess { att ->
-                    val withPreview = if (mimeType.startsWith("image/", ignoreCase = true)) {
-                        att.copy(localPreviewBytes = bytes)
-                    } else {
-                        att
-                    }
-                    _pendingAttachments.value = _pendingAttachments.value + withPreview
-                    showToast("Attached ${att.name}")
+            _attachmentUploading.value = true
+            try {
+                uploadAttachmentInternal(filename, mimeType, bytes)
+            } finally {
+                _attachmentUploading.value = false
+            }
+        }
+    }
+
+    private suspend fun uploadAttachmentInternal(filename: String, mimeType: String, bytes: ByteArray) {
+        daemonClient.uploadAttachment(filename, mimeType, bytes)
+            .onSuccess { att ->
+                val app = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    AttachmentMediaCache.seedLocalBytes(app, att, bytes)
                 }
-                .onFailure { showToast(it.message ?: "Attachment upload failed") }
+                val withPreview = if (att.isImage && bytes.size <= 6 * 1024 * 1024) {
+                    att.copy(localPreviewBytes = bytes)
+                } else {
+                    att
+                }
+                _pendingAttachments.value = _pendingAttachments.value + withPreview
+                showToast("Attached ${att.name}")
+            }
+            .onFailure { showToast(it.message ?: "Attachment upload failed") }
+    }
+
+    fun replacePendingAttachment(oldId: String, editedBytes: ByteArray) {
+        val existing = _pendingAttachments.value.firstOrNull { it.id == oldId } ?: return
+        viewModelScope.launch {
+            _attachmentUploading.value = true
+            try {
+                val usePng = existing.mimeType.equals("image/png", ignoreCase = true)
+                val targetMime = if (usePng) "image/png" else "image/jpeg"
+                val baseName = existing.name.substringBeforeLast('.').ifBlank { "marked" }
+                val fileName = if (usePng) "$baseName.png" else "$baseName.jpg"
+                daemonClient.uploadAttachment(fileName, targetMime, editedBytes)
+                    .onSuccess { uploaded ->
+                        val app = getApplication<Application>()
+                        withContext(Dispatchers.IO) {
+                            AttachmentMediaCache.seedLocalBytes(app, uploaded, editedBytes)
+                        }
+                        val updated = uploaded.copy(
+                            localPreviewBytes = if (editedBytes.size <= 6 * 1024 * 1024) editedBytes else null
+                        )
+                        _pendingAttachments.value = _pendingAttachments.value.map {
+                            if (it.id == oldId) updated else it
+                        }
+                        showToast("Updated ${updated.name}")
+                    }
+                    .onFailure { showToast(it.message ?: "Failed saving marked image") }
+            } finally {
+                _attachmentUploading.value = false
+            }
         }
     }
 

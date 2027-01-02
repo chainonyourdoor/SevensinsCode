@@ -137,7 +137,35 @@ data class AttachmentItem(
     val kind: String = "file",
     val previewUrl: String? = null,
     val localPreviewBytes: ByteArray? = null
-)
+) {
+    val isImage: Boolean
+        get() = kind.equals("IMAGE", ignoreCase = true) ||
+            mimeType.startsWith("image/", ignoreCase = true) ||
+            name.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+
+    val isVideo: Boolean
+        get() = kind.equals("VIDEO", ignoreCase = true) ||
+            mimeType.startsWith("video/", ignoreCase = true) ||
+            name.substringAfterLast('.', "").lowercase() in setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp")
+
+    val isVisualMedia: Boolean
+        get() = isImage || isVideo
+
+    val resolvedPreviewUrl: String?
+        get() = previewUrl?.takeIf { it.isNotBlank() }
+            ?: savedName.takeIf { it.isNotBlank() }?.let { "/api/uploads/$it" }
+            ?: path.substringAfterLast('/').takeIf { it.isNotBlank() && path.contains("/uploads/") }?.let { "/api/uploads/$it" }
+
+    val cacheKey: String
+        get() {
+            val raw = savedName.ifBlank {
+                path.substringAfterLast('/').ifBlank {
+                    id.ifBlank { name }
+                }
+            }
+            return raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        }
+}
 
 data class UsageSummaryData(
     val turns: Long = 0L,
@@ -286,6 +314,7 @@ data class ChatMessage(
     val role: MessageRole,
     val text: String = "",
     val thought: String = "",
+    val attachments: List<AttachmentItem> = emptyList(),
     val tools: List<ToolCallState> = emptyList(),
     val plan: List<PlanEntry> = emptyList(),
     val streaming: Boolean = false,

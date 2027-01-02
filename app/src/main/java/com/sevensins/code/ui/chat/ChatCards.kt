@@ -108,6 +108,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.data.AttachmentItem
 import com.sevensins.code.data.GoalSummaryData
 import com.sevensins.code.data.PendingSkillProposal
 import com.sevensins.code.data.PermissionRequest
@@ -120,30 +121,94 @@ import com.sevensins.code.ui.theme.expressivePanelBorder
 import kotlinx.coroutines.launch
 
 /**
- * Neutral tonal user message bubble — keeps accent color budget for status & actions.
+ * Neutral tonal user message bubble — displays attached images, videos, and files above the text
+ * so sent media remains visible and previewable across restarts.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UserMessageBubble(text: String, chatFontSizeSp: Float = 15f) {
+fun UserMessageBubble(
+    text: String,
+    attachments: List<AttachmentItem> = emptyList(),
+    chatFontSizeSp: Float = 15f,
+    retryKey: Any = Unit,
+    onAttachmentClick: ((AttachmentItem) -> Unit)? = null
+) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+    val visuals = remember(attachments) { attachments.filter { it.isVisualMedia } }
+    val files = remember(attachments) { attachments.filterNot { it.isVisualMedia } }
+
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val bubbleMax = minOf(560.dp, maxWidth * 0.88f)
-        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-            Surface(
-                color = scheme.surfaceContainerHigh,
-                contentColor = scheme.onSurface,
-                shape = shape,
-                modifier = Modifier.widthIn(max = bubbleMax)
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = chatFontSizeSp.sp,
-                            lineHeight = (chatFontSizeSp * 1.42f).sp
-                        ),
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (visuals.isNotEmpty()) {
+                if (visuals.size == 1) {
+                    val item = visuals.first()
+                    AttachmentThumbnailTile(
+                        attachment = item,
+                        modifier = Modifier
+                            .width(minOf(228.dp, bubbleMax))
+                            .height(172.dp),
+                        cornerRadius = 18.dp,
+                        retryKey = retryKey,
+                        onClick = { onAttachmentClick?.invoke(item) }
                     )
+                } else {
+                    FlowRow(
+                        modifier = Modifier.widthIn(max = bubbleMax),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        maxItemsInEachRow = 3
+                    ) {
+                        visuals.forEach { item ->
+                            AttachmentThumbnailTile(
+                                attachment = item,
+                                modifier = Modifier.size(106.dp),
+                                cornerRadius = 14.dp,
+                                retryKey = retryKey,
+                                onClick = { onAttachmentClick?.invoke(item) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (files.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.widthIn(max = bubbleMax),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    files.forEach { item ->
+                        AttachmentFilePill(
+                            attachment = item,
+                            onClick = { onAttachmentClick?.invoke(item) }
+                        )
+                    }
+                }
+            }
+
+            if (text.isNotBlank()) {
+                Surface(
+                    color = scheme.surfaceContainerHigh,
+                    contentColor = scheme.onSurface,
+                    shape = shape,
+                    modifier = Modifier.widthIn(max = bubbleMax)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = chatFontSizeSp.sp,
+                                lineHeight = (chatFontSizeSp * 1.42f).sp
+                            ),
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }

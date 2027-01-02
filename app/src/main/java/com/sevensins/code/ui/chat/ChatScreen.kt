@@ -1,18 +1,18 @@
 package com.sevensins.code.ui.chat
 
 import android.content.ClipData
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,11 +26,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,13 +67,13 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Search
@@ -97,6 +99,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -111,13 +115,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalFocusManager
@@ -158,6 +162,7 @@ fun ChatScreen(
     draftText: String,
     onDraftChange: (String) -> Unit,
     pendingAttachments: List<AttachmentItem>,
+    attachmentUploading: Boolean = false,
     improvingPrompt: Boolean,
     voiceDraftText: String?,
     isVoiceListening: Boolean = false,
@@ -180,6 +185,7 @@ fun ChatScreen(
     onPickImage: () -> Unit,
     onPickAttachment: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onReplaceAttachment: (id: String, editedBytes: ByteArray) -> Unit = { _, _ -> },
     onStartVoiceInput: () -> Unit,
     onSpeakText: (String) -> Unit,
     onSaveAnswer: (String) -> Unit,
@@ -211,9 +217,21 @@ fun ChatScreen(
     var showPlusMenu by remember { mutableStateOf(false) }
     var showWebPreview by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
+    var viewerTarget by remember { mutableStateOf<Pair<AttachmentItem, Boolean>?>(null) }
+    var isComposerFocused by remember { mutableStateOf(false) }
+    val composerFocusRequester = remember { FocusRequester() }
     var findOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    val imeVisible = WindowInsets.isImeVisible
+    var wasImeVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible) {
+        if (wasImeVisible && !imeVisible && input.isEmpty() && pendingAttachments.isEmpty()) {
+            focusManager.clearFocus()
+        }
+        wasImeVisible = imeVisible
+    }
 
     BackHandler(enabled = findOpen) {
         findOpen = false
@@ -723,9 +741,11 @@ fun ChatScreen(
             items(displayedMessages, key = { it.id }) { msg ->
                 ChatMessageEntry(
                     msg = msg,
+                    connected = state.connected,
                     chatFontSizeSp = chatFontSizeSp,
                     codeFontSizeSp = codeFontSizeSp,
                     onOpenFilePath = onOpenFilePath,
+                    onOpenAttachment = { att -> viewerTarget = att to false },
                     onSaveAnswer = onSaveAnswer,
                     onSpeakText = onSpeakText,
                     onQuote = { snippet ->
@@ -825,84 +845,6 @@ fun ChatScreen(
             }
         }
 
-        // Attachment Tray above composer (visual thumbnails for images, compact chips for files)
-        if (pendingAttachments.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                pendingAttachments.forEach { att ->
-                    val thumb = remember(att.id, att.localPreviewBytes) {
-                        att.localPreviewBytes?.let { decodeAttachmentThumbnail(it) }
-                    }
-                    if (thumb != null) {
-                        Box(modifier = Modifier.size(58.dp)) {
-                            Image(
-                                bitmap = thumb,
-                                contentDescription = att.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(scheme.surfaceContainerHighest)
-                            )
-                            Surface(
-                                onClick = { onRemoveAttachment(att.id) },
-                                shape = CircleShape,
-                                color = scheme.surface.copy(alpha = 0.86f),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(3.dp)
-                                    .size(20.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Close,
-                                        contentDescription = "Remove image",
-                                        tint = scheme.onSurface,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = scheme.secondaryContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (att.mimeType.startsWith("image/", ignoreCase = true)) Icons.Rounded.Image else Icons.Rounded.AttachFile,
-                                    contentDescription = null,
-                                    tint = scheme.onSecondaryContainer,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    att.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 140.dp)
-                                )
-                                IconButton(onClick = { onRemoveAttachment(att.id) }, modifier = Modifier.size(22.dp)) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = scheme.onSecondaryContainer, modifier = Modifier.size(13.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         // Slim borderless live-activity strip right above the composer
         val liveStrip = remember(state.busy, lastMsg, state.liveStatus) {
             resolveAgentStripState(lastMessage = lastMsg, liveStatus = state.liveStatus)
@@ -916,8 +858,17 @@ fun ChatScreen(
             total = liveStrip.total
         )
 
-        // Floating Concentric Rounded Pill MessageComposer with animated shimmer outline while busy
-        val composerShape = RoundedCornerShape(28.dp)
+        // Claude-style expanding composer:
+        // - Idle: compact single-row rounded pill.
+        // - Focused / typing / with attachments: smoothly expands into a multi-row card with
+        //   pending media thumbnails on top, full-width edge-to-edge text input in the middle,
+        //   and action buttons on the bottom row.
+        val composerExpanded = isComposerFocused ||
+            input.isNotEmpty() ||
+            pendingAttachments.isNotEmpty() ||
+            isVoiceListening ||
+            attachmentUploading
+        val composerShape = RoundedCornerShape(if (composerExpanded) 24.dp else 28.dp)
         val outlineIntensity by animateFloatAsState(
             targetValue = if (state.busy) 1f else 0f,
             animationSpec = tween(260),
@@ -929,12 +880,205 @@ fun ChatScreen(
             animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
             label = "composerShimmerPhase"
         )
+
+        // Keep BasicTextField mounted across collapsed <-> expanded transitions without dropping IME focus.
+        val latestInput = rememberUpdatedState(input)
+        val latestVoice = rememberUpdatedState(isVoiceListening)
+        val latestBusy = rememberUpdatedState(state.busy)
+        val latestExpanded = rememberUpdatedState(composerExpanded)
+        val latestOnDraftChange = rememberUpdatedState(onDraftChange)
+        val inputFieldSlot = remember {
+            movableContentOf<Modifier> { fieldModifier ->
+                val curScheme = MaterialTheme.colorScheme
+                val curInput = latestInput.value
+                val curVoice = latestVoice.value
+                val curBusy = latestBusy.value
+                val curExpanded = latestExpanded.value
+                Box(
+                    modifier = fieldModifier,
+                    contentAlignment = if (curExpanded) Alignment.TopStart else Alignment.CenterStart
+                ) {
+                    if (curInput.isEmpty()) {
+                        Text(
+                            text = when {
+                                curVoice -> "Listening… tap mic to stop"
+                                curBusy -> "Queue message"
+                                else -> "Message…"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (curVoice) curScheme.primary else curScheme.onSurfaceVariant
+                        )
+                    }
+                    BasicTextField(
+                        value = curInput,
+                        onValueChange = { latestOnDraftChange.value(it) },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = curScheme.onSurface),
+                        cursorBrush = SolidColor(curScheme.primary),
+                        minLines = 1,
+                        maxLines = if (curExpanded) 8 else 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(composerFocusRequester)
+                            .onFocusChanged { isComposerFocused = it.isFocused }
+                    )
+                }
+            }
+        }
+
+        val canSend = input.isNotBlank() || pendingAttachments.isNotEmpty()
+        val plusActionButton: @Composable () -> Unit = {
+            Box {
+                FilledTonalIconButton(
+                    onClick = { showPlusMenu = true },
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = scheme.surfaceContainerHighest,
+                        contentColor = scheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Attach or actions", modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = showPlusMenu, onDismissRequest = { showPlusMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Attach photo or video") },
+                        leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, Modifier.size(18.dp)) },
+                        onClick = { showPlusMenu = false; onPickImage() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Attach file") },
+                        leadingIcon = { Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp)) },
+                        onClick = { showPlusMenu = false; onPickAttachment() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Slash commands (/)") },
+                        onClick = { showPlusMenu = false; onDraftChange("/") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("New chat") },
+                        onClick = { showPlusMenu = false; onNewSession() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Autonomous goal") },
+                        onClick = { showPlusMenu = false; onOpenInspector() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Build & test") },
+                        onClick = { showPlusMenu = false; onOpenBuildTest() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Web preview (localhost)") },
+                        onClick = { showPlusMenu = false; showWebPreview = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Settings") },
+                        onClick = { showPlusMenu = false; onOpenSettings() }
+                    )
+                }
+            }
+        }
+        val trailingActionButtons: @Composable () -> Unit = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (input.trim().length >= 6 && !state.busy) {
+                    IconButton(
+                        onClick = {
+                            if (!improvingPrompt) {
+                                onImprovePrompt(input, activeMode) { improved -> onDraftChange(improved) }
+                            }
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        if (improvingPrompt) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = scheme.primary)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Improve prompt",
+                                tint = scheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+                if (isAgyModelActive) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            onCheckAgyUsage()
+                            showAgyQuotaSheet = true
+                        },
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = scheme.surfaceContainerHighest,
+                            contentColor = scheme.primary
+                        ),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Rounded.DonutLarge, contentDescription = "Agy usage", modifier = Modifier.size(19.dp))
+                    }
+                }
+                when {
+                    state.busy && !canSend -> {
+                        FilledTonalIconButton(
+                            onClick = onCancelTurn,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = scheme.errorContainer,
+                                contentColor = scheme.onErrorContainer
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Stop", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    !canSend -> {
+                        FilledTonalIconButton(
+                            onClick = onStartVoiceInput,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (isVoiceListening) scheme.errorContainer else scheme.surfaceContainerHighest,
+                                contentColor = if (isVoiceListening) scheme.onErrorContainer else scheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = if (isVoiceListening) "Stop listening" else "Voice input",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        FilledTonalIconButton(
+                            onClick = {
+                                val prompt = input
+                                onDraftChange("")
+                                focusManager.clearFocus()
+                                onSendPrompt(prompt)
+                            },
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = scheme.primary,
+                                contentColor = scheme.onPrimary
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Surface(
                 shape = composerShape,
                 color = scheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f))
                     .shimmerOutline(
                         shape = composerShape,
                         base = scheme.outlineVariant.copy(alpha = 0.45f),
@@ -945,190 +1089,124 @@ fun ChatScreen(
                         phase = { outlinePhase }
                     )
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Box {
-                        FilledTonalIconButton(
-                            onClick = { showPlusMenu = true },
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = scheme.surfaceContainerHighest,
-                                contentColor = scheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Attach or actions", modifier = Modifier.size(20.dp))
-                        }
-                        DropdownMenu(expanded = showPlusMenu, onDismissRequest = { showPlusMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Attach photo") },
-                                leadingIcon = { Icon(Icons.Rounded.Image, null, Modifier.size(18.dp)) },
-                                onClick = { showPlusMenu = false; onPickImage() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Attach file") },
-                                leadingIcon = { Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp)) },
-                                onClick = { showPlusMenu = false; onPickAttachment() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Slash commands (/)") },
-                                onClick = { showPlusMenu = false; onDraftChange("/") }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("New chat") },
-                                onClick = { showPlusMenu = false; onNewSession() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Autonomous goal") },
-                                onClick = { showPlusMenu = false; onOpenInspector() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Build & test") },
-                                onClick = { showPlusMenu = false; onOpenBuildTest() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Web preview (localhost)") },
-                                onClick = { showPlusMenu = false; showWebPreview = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Settings") },
-                                onClick = { showPlusMenu = false; onOpenSettings() }
-                            )
-                        }
-                    }
-
-                    if (state.busy && input.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .padding(start = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            DotLoading(dotSize = 3.5.dp, color = scheme.primary.copy(alpha = 0.85f))
-                        }
-                    }
-
-                    Box(
+                if (composerExpanded) {
+                    Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (input.isEmpty()) {
-                            Text(
-                                text = when {
-                                    isVoiceListening -> "Listening… tap mic to stop"
-                                    state.busy -> "Queue message"
-                                    else -> "Message…"
-                                },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (isVoiceListening) scheme.primary else scheme.onSurfaceVariant
-                            )
-                        }
-                        BasicTextField(
-                            value = input,
-                            onValueChange = onDraftChange,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
-                            cursorBrush = SolidColor(scheme.primary),
-                            maxLines = 6,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    val canSend = input.isNotBlank() || pendingAttachments.isNotEmpty()
-                    if (input.trim().length >= 6 && !state.busy) {
-                        IconButton(
-                            onClick = {
-                                if (!improvingPrompt) {
-                                    onImprovePrompt(input, activeMode) { improved -> onDraftChange(improved) }
+                        if (pendingAttachments.isNotEmpty() || attachmentUploading) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                pendingAttachments.forEach { att ->
+                                    if (att.isVisualMedia) {
+                                        AttachmentThumbnailTile(
+                                            attachment = att,
+                                            modifier = Modifier.size(76.dp),
+                                            cornerRadius = 15.dp,
+                                            retryKey = state.connected,
+                                            onClick = { viewerTarget = att to true },
+                                            onRemove = { onRemoveAttachment(att.id) }
+                                        )
+                                    } else {
+                                        AttachmentFilePill(
+                                            attachment = att,
+                                            onClick = { viewerTarget = att to true },
+                                            onRemove = { onRemoveAttachment(att.id) }
+                                        )
+                                    }
                                 }
-                            },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            if (improvingPrompt) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = scheme.primary)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Improve prompt",
-                                    tint = scheme.primary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                if (attachmentUploading) {
+                                    Surface(
+                                        shape = RoundedCornerShape(15.dp),
+                                        color = scheme.surfaceContainerHighest,
+                                        modifier = Modifier.size(76.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = scheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                        }
+
+                        inputFieldSlot(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 34.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            plusActionButton()
+                            if (state.busy && input.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .padding(start = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    DotLoading(dotSize = 3.5.dp, color = scheme.primary.copy(alpha = 0.85f))
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            trailingActionButtons()
                         }
                     }
-                    if (isAgyModelActive) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                onCheckAgyUsage()
-                                showAgyQuotaSheet = true
-                            },
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = scheme.surfaceContainerHighest,
-                                contentColor = scheme.primary
-                            ),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(Icons.Rounded.DonutLarge, contentDescription = "Agy usage", modifier = Modifier.size(19.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    when {
-                        state.busy && !canSend -> {
-                            FilledTonalIconButton(
-                                onClick = onCancelTurn,
-                                shape = CircleShape,
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = scheme.errorContainer,
-                                    contentColor = scheme.onErrorContainer
-                                ),
-                                modifier = Modifier.size(40.dp)
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        plusActionButton()
+                        if (state.busy && input.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .padding(start = 10.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.Stop, contentDescription = "Stop", modifier = Modifier.size(20.dp))
+                                DotLoading(dotSize = 3.5.dp, color = scheme.primary.copy(alpha = 0.85f))
                             }
                         }
-                        !canSend -> {
-                            FilledTonalIconButton(
-                                onClick = onStartVoiceInput,
-                                shape = CircleShape,
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = if (isVoiceListening) scheme.errorContainer else scheme.surfaceContainerHighest,
-                                    contentColor = if (isVoiceListening) scheme.onErrorContainer else scheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                    contentDescription = if (isVoiceListening) "Stop listening" else "Voice input",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        else -> {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    val prompt = input
-                                    onDraftChange("")
-                                    onSendPrompt(prompt)
-                                },
-                                shape = CircleShape,
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = scheme.primary,
-                                    contentColor = scheme.onPrimary
-                                ),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send", modifier = Modifier.size(20.dp))
-                            }
-                        }
+                        inputFieldSlot(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                        trailingActionButtons()
                     }
                 }
             }
         }
+    }
+
+    viewerTarget?.let { (att, editablePending) ->
+        AttachmentViewerDialog(
+            attachment = att,
+            editable = editablePending,
+            onDismiss = { viewerTarget = null },
+            onSaveEdited = if (editablePending) { bytes -> onReplaceAttachment(att.id, bytes) } else null,
+            onRemove = if (editablePending) { { onRemoveAttachment(att.id) } } else null,
+            onOpenFilePath = onOpenFilePath
+        )
     }
 
     if (showModelSheet) {
@@ -1302,9 +1380,11 @@ private fun resolveAgentStripState(
 @Composable
 private fun ChatMessageEntry(
     msg: ChatMessage,
+    connected: Boolean,
     chatFontSizeSp: Float,
     codeFontSizeSp: Float,
     onOpenFilePath: (String) -> Unit,
+    onOpenAttachment: (AttachmentItem) -> Unit,
     onSaveAnswer: (String) -> Unit,
     onSpeakText: (String) -> Unit,
     onQuote: (String) -> Unit
@@ -1314,7 +1394,13 @@ private fun ChatMessageEntry(
     val scope = rememberCoroutineScope()
 
     when (msg.role) {
-        MessageRole.USER -> UserMessageBubble(msg.text, chatFontSizeSp = chatFontSizeSp)
+        MessageRole.USER -> UserMessageBubble(
+            text = msg.text,
+            attachments = msg.attachments,
+            chatFontSizeSp = chatFontSizeSp,
+            retryKey = connected,
+            onAttachmentClick = onOpenAttachment
+        )
         MessageRole.SYSTEM -> {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -1794,15 +1880,3 @@ private fun ModelPickerBottomSheet(
         }
     }
 }
-
-private fun decodeAttachmentThumbnail(bytes: ByteArray, maxDim: Int = 256): ImageBitmap? = runCatching {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-    var sample = 1
-    while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
-        sample *= 2
-    }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-}.getOrNull()
