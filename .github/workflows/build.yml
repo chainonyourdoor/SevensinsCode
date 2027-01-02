@@ -83,13 +83,13 @@ jobs:
       - name: Test Rust sevensinscoded daemon
         if: ${{ inputs.run_tests }}
         working-directory: daemon
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build static ARM64 sevensinscoded binary
         working-directory: daemon
         run: |
           ulimit -n 8192 || true
-          cargo zigbuild --release --target aarch64-unknown-linux-musl
+          cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
           mkdir -p ../app/src/main/assets/daemon
           cp target/aarch64-unknown-linux-musl/release/sevensinscoded ../app/src/main/assets/daemon/sevensinscoded
           sha256sum ../app/src/main/assets/daemon/sevensinscoded | awk '{print $1}' > ../app/src/main/assets/daemon/sevensinscoded.sha256
@@ -117,7 +117,9 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/Psiphon-Labs/psiphon-tunnel-core.git "$RUNNER_TEMP/psiphon-tunnel-core"
+          git init -q "$RUNNER_TEMP/psiphon-tunnel-core"
+          git -C "$RUNNER_TEMP/psiphon-tunnel-core" fetch -q --depth 1 https://github.com/Psiphon-Labs/psiphon-tunnel-core.git 515c9365b86dda204e0759e870f2ba6690e043f4
+          git -C "$RUNNER_TEMP/psiphon-tunnel-core" checkout -q FETCH_HEAD
           cd "$RUNNER_TEMP/psiphon-tunnel-core/ConsoleClient"
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets/daemon"
           OUT="$GITHUB_WORKSPACE/app/src/main/assets/daemon/psiphon-tunnel-core"

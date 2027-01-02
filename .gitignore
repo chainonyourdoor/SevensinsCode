@@ -12,7 +12,6 @@ local.properties
 
 # Rust daemon
 daemon/target/
-daemon/Cargo.lock
 app/src/main/assets/daemon/sevensinscoded
 app/src/main/assets/daemon/sevensinscoded.sha256
 
