@@ -849,7 +849,7 @@ impl EngineDb {
                            existed_before, before_sha256, after_sha256, added_lines, deleted_lines, created_at
                     FROM checkpoints
                     WHERE session_id = ?1 AND file_path = ?2
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, rowid DESC
                     LIMIT ?3
                     "#,
                 )
@@ -868,7 +868,7 @@ impl EngineDb {
                            existed_before, before_sha256, after_sha256, added_lines, deleted_lines, created_at
                     FROM checkpoints
                     WHERE session_id = ?1
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, rowid DESC
                     LIMIT ?2
                     "#,
                 )
