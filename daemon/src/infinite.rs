@@ -875,7 +875,7 @@ async fn cancellable_sidecar_request(
     }
 }
 
-/// Permissions config injected into the private `opencode acp --standalone` server so every
+/// Permissions config injected into the `opencode acp` process so every
 /// mutating/shell tool asks the ACP client, allowing SevensinsCode's unified live permission
 /// engine (`should_ask_permission` + live mode switches + interactive permission cards) to
 /// decide every request identically to Custom Providers and Agy Account.
@@ -916,7 +916,7 @@ fn is_transport_error(msg: &str) -> bool {
         || low.contains("acp channel closed")
 }
 
-/// Runs a turn on OpenCode Infinite's free models via persistent `opencode acp --standalone`
+/// Runs a turn on OpenCode Infinite's free models via persistent `opencode acp`
 /// routed through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming,
 /// interactive permission cards, mid-turn mode switching, and automatic exit-IP recovery.
 #[allow(clippy::too_many_arguments)]
@@ -979,7 +979,7 @@ pub async fn run_infinite_turn(
     let launch_spec = AcpLaunchSpec {
         label: "OpenCode Infinite".to_string(),
         binary: bin,
-        args: vec!["acp".to_string(), "--standalone".to_string()],
+        args: vec!["acp".to_string()],
         env: vec![
             ("HOME".to_string(), paths.home_dir.to_string_lossy().to_string()),
             ("HTTP_PROXY".to_string(), gate.clone()),

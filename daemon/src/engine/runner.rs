@@ -628,7 +628,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         };
     }
 
-    // Route OpenCode Infinite free models through persistent `opencode acp --standalone`
+    // Route OpenCode Infinite free models through persistent `opencode acp`
     // over `infinite-sidecar`'s rotating gate (with live interactive permission cards,
     // mid-turn mode switches, multimodal attachments, plan/tool streaming & undo checkpoints).
     if effective_model_ref.starts_with(&format!("{}/", crate::infinite::INFINITE_PROVIDER_ID)) {
