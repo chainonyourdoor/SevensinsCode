@@ -38,7 +38,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
@@ -114,6 +113,7 @@ pub struct RunParams {
     pub db: Arc<EngineDb>,
     pub mcp: Arc<McpHub>,
     pub device_bridge: Arc<DeviceBridge>,
+    pub infinite_acp: Arc<crate::acp_client::AcpClient>,
     pub http: Client,
     pub events: broadcast::Sender<Value>,
     pub active_session_id: Arc<Mutex<Option<String>>>,
@@ -184,16 +184,16 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     }
     let _ = params.db.upsert_message(&sid, assistant_seq, &assistant_msg);
 
-    // Route OpenCode Infinite free models through the local OpenCode + infinite-sidecar gate
-    // (with shared Agent Profile, Memory, Rules, Cross-Model Handoff & Undo Checkpoints!)
+    // Route OpenCode Infinite free models through persistent `opencode acp --standalone`
+    // over `infinite-sidecar`'s rotating gate (with live interactive permission cards,
+    // mid-turn mode switches, multimodal attachments, plan/tool streaming & undo checkpoints).
     if effective_model_ref.starts_with(&format!("{}/", crate::infinite::INFINITE_PROVIDER_ID)) {
-        let att_paths: Vec<String> = initial_ui_msgs
+        let latest_attachments: Vec<AttachmentRef> = initial_ui_msgs
             .iter()
             .rev()
             .find(|m| m.role == "USER")
-            .map(|m| m.attachments.iter().map(|a| a.path.clone()).collect())
+            .map(|m| m.attachments.clone())
             .unwrap_or_default();
-        let is_auto = !should_ask_permission(perm_mode, *params.auto_approve.lock().unwrap(), ToolRisk::Shell);
         let last_synced = crate::infinite::load_mapped_infinite_session(&params.paths, &sid)
             .map(|m| m.last_synced_msg_count)
             .unwrap_or(0);
@@ -213,13 +213,16 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         let sid_c = sid.clone();
         let run_c = Arc::clone(&params.run);
         let aid_c = assistant_id.clone();
+        let acp_c = Arc::clone(&params.infinite_acp);
+        let cancel_c = params.cancel_rx.clone();
 
-        let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<crate::infinite::InfiniteStreamChunk>();
+        let (inf_tx, mut inf_rx) = mpsc::unbounded_channel::<crate::infinite::InfiniteEvent>();
         let forwarder = tokio::spawn(async move {
-            while let Some(ch) = chunk_rx.recv().await {
-                let viewed_now = active_sid_c.lock().await.as_deref() == Some(sid_c.as_str()) || is_viewed;
-                match ch {
-                    crate::infinite::InfiniteStreamChunk::Status {
+            while let Some(ev) = inf_rx.recv().await {
+                let viewed_now =
+                    active_sid_c.lock().await.as_deref() == Some(sid_c.as_str()) || is_viewed;
+                match ev {
+                    crate::infinite::InfiniteEvent::Status {
                         phase,
                         detail,
                         step,
@@ -239,14 +242,14 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             }));
                         }
                     }
-                    crate::infinite::InfiniteStreamChunk::Thought(t) => {
+                    crate::infinite::InfiniteEvent::Acp(crate::acp_client::AcpEvent::Thought(t)) => {
                         {
                             let mut live = run_c.live_messages.lock().await;
                             if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
                                 m.thought.push_str(&t);
                             }
                         }
-                        if is_viewed {
+                        if viewed_now {
                             let _ = events_c.send(json!({
                                 "type": "update",
                                 "update": {
@@ -256,14 +259,14 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             }));
                         }
                     }
-                    crate::infinite::InfiniteStreamChunk::Text(t) => {
+                    crate::infinite::InfiniteEvent::Acp(crate::acp_client::AcpEvent::Text(t)) => {
                         {
                             let mut live = run_c.live_messages.lock().await;
                             if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
                                 m.text.push_str(&t);
                             }
                         }
-                        if is_viewed {
+                        if viewed_now {
                             let _ = events_c.send(json!({
                                 "type": "update",
                                 "update": {
@@ -273,34 +276,36 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             }));
                         }
                     }
-                    crate::infinite::InfiniteStreamChunk::Tool {
+                    crate::infinite::InfiniteEvent::Acp(crate::acp_client::AcpEvent::Tool {
                         id,
                         name,
                         title,
                         status,
+                        kind,
                         raw_input,
                         raw_output,
-                    } => {
+                    }) => {
                         let tc = ToolCallState {
                             tool_call_id: id.clone(),
                             name: name.clone(),
                             title: title.clone(),
                             status: status.clone(),
-                            kind: "tool".to_string(),
+                            kind: kind.clone(),
                             raw_input: raw_input.clone(),
                             raw_output: raw_output.clone(),
                         };
                         {
                             let mut live = run_c.live_messages.lock().await;
                             if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
-                                if let Some(slot) = m.tools.iter_mut().find(|x| x.tool_call_id == id) {
+                                if let Some(slot) = m.tools.iter_mut().find(|x| x.tool_call_id == id)
+                                {
                                     *slot = tc;
                                 } else {
                                     m.tools.push(tc);
                                 }
                             }
                         }
-                        if is_viewed {
+                        if viewed_now {
                             let _ = events_c.send(json!({
                                 "type": "update",
                                 "update": {
@@ -309,67 +314,130 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                                     "name": name,
                                     "title": title,
                                     "status": status,
-                                    "kind": "tool",
+                                    "kind": kind,
                                     "rawInput": raw_input,
                                     "rawOutput": raw_output
                                 }
                             }));
                         }
                     }
+                    crate::infinite::InfiniteEvent::Acp(crate::acp_client::AcpEvent::Plan(
+                        entries,
+                    )) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.plan = entries.clone();
+                            }
+                        }
+                        if viewed_now {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "plan",
+                                    "entries": entries
+                                }
+                            }));
+                        }
+                    }
+                    crate::infinite::InfiniteEvent::Acp(crate::acp_client::AcpEvent::Usage {
+                        used,
+                        size,
+                    }) => {
+                        if viewed_now {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "usage_update",
+                                    "used": used,
+                                    "size": size
+                                }
+                            }));
+                        }
+                    }
+                    crate::infinite::InfiniteEvent::Acp(
+                        crate::acp_client::AcpEvent::PermissionRequest {
+                            rpc_id,
+                            rpc_id_str,
+                            title,
+                            name,
+                            detail,
+                            options,
+                        },
+                    ) => {
+                        let perm = PendingPermission {
+                            rpc_id: rpc_id.clone(),
+                            rpc_id_str: rpc_id_str.clone(),
+                            tool_title: title,
+                            tool_name: name,
+                            tool_detail: detail,
+                            options,
+                        };
+                        let (tx, rx) = oneshot::channel::<String>();
+                        {
+                            run_c
+                                .pending_permissions
+                                .lock()
+                                .await
+                                .insert(rpc_id_str.clone(), perm.clone());
+                            run_c
+                                .permission_waiters
+                                .lock()
+                                .await
+                                .insert(rpc_id_str.clone(), tx);
+                        }
+                        let _ = events_c.send(json!({
+                            "type": "permission_request",
+                            "permission": perm
+                        }));
+                        let acp_resp = Arc::clone(&acp_c);
+                        let run_resp = Arc::clone(&run_c);
+                        let events_resp = events_c.clone();
+                        let mut cancel_wait = cancel_c.clone();
+                        tokio::spawn(async move {
+                            let chosen = tokio::select! {
+                                biased;
+                                _ = cancel_wait.changed() => {
+                                    if *cancel_wait.borrow() {
+                                        "reject".to_string()
+                                    } else {
+                                        rx.await.unwrap_or_else(|_| "reject".to_string())
+                                    }
+                                }
+                                res = rx => res.unwrap_or_else(|_| "reject".to_string()),
+                            };
+                            run_resp.pending_permissions.lock().await.remove(&rpc_id_str);
+                            run_resp.permission_waiters.lock().await.remove(&rpc_id_str);
+                            let _ = events_resp.send(json!({
+                                "type": "permission_resolved",
+                                "rpc_id": rpc_id_str
+                            }));
+                            let _ = acp_resp.respond_permission(rpc_id, &chosen).await;
+                        });
+                    }
                 }
             }
         });
 
-        // `opencode run` takes its rules at launch, so a stricter mode chosen
-        // mid-turn can only be honoured by stopping the turn.
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let stricter = Arc::new(AtomicBool::new(false));
-        let watcher = {
-            let (db, sid, stricter) = (Arc::clone(&params.db), sid.clone(), Arc::clone(&stricter));
-            let mut user = params.cancel_rx.clone();
-            tokio::spawn(async move {
-                while !*user.borrow() {
-                    tokio::select! {
-                        changed = user.changed() => if changed.is_err() { break },
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
-                            let live = db.get_session(&sid).ok().flatten()
-                                .map(|s| PermissionMode::from_str(&s.permission_mode));
-                            if live.is_some_and(|m| freedom(m) < freedom(perm_mode)) {
-                                stricter.store(true, Ordering::Relaxed);
-                                break;
-                            }
-                        }
-                    }
-                }
-                let _ = stop_tx.send(true);
-            })
-        };
         let inf_res = crate::infinite::run_infinite_turn(
             &params.paths,
             &params.http,
+            &params.infinite_acp,
             &sid,
             &cwd_path,
             &effective_model_ref,
             thinking.as_str(),
+            &session.mode,
             &enriched_prompt,
-            &att_paths,
-            is_auto && !is_plan_mode,
-            perm_mode == PermissionMode::FullAccess && !is_plan_mode,
-            stop_rx,
-            move |ch| {
-                let _ = chunk_tx.send(ch);
-            },
+            &latest_attachments,
+            Arc::clone(&params.db),
+            perm_mode,
+            Arc::clone(&params.auto_approve),
+            params.cancel_rx.clone(),
+            inf_tx,
         )
         .await;
         let _ = forwarder.await;
-        watcher.abort();
-        let inf_res = inf_res.map_err(|e| {
-            if stricter.load(Ordering::Relaxed) {
-                "Stopped because the permission mode became stricter. Send again to continue.".to_string()
-            } else {
-                e
-            }
-        });
 
         let turn_error = match inf_res {
             Ok(out) => {
@@ -1464,14 +1532,6 @@ async fn commit_tool_outcome(
         is_error: !res.ok,
     });
     save_transcript(&params.db, sid, assistant_id, llm_history);
-}
-
-fn freedom(mode: PermissionMode) -> u8 {
-    match mode {
-        PermissionMode::ConfirmAll | PermissionMode::ConfirmRisky => 0,
-        PermissionMode::FullAuto => 1,
-        PermissionMode::FullAccess => 2,
-    }
 }
 
 /// A finished turn must not leave tools looking busy (cancel, error, denial).

@@ -80,7 +80,6 @@ pub(super) async fn run_agy_binary_action(
                 .await
                 .map(|_| ())
         };
-        engine.agy_acp.reset().await;
         crate::engine::llm::agy_ccpa::invalidate_cache();
         if let Err(err) = res {
             if let Ok(mut map) = jobs.lock() {
@@ -112,7 +111,6 @@ pub(super) async fn switch_agy_account(
 ) -> impl IntoResponse {
     match agy::switch_agy_account(&state.paths, &body.profile_id) {
         Ok(()) => {
-            state.engine.agy_acp.reset().await;
             crate::engine::llm::agy_ccpa::invalidate_cache();
             let _ = agy::fetch_and_cache_agy_models(&state.paths).await;
             state.engine.broadcast_state().await;
@@ -131,7 +129,6 @@ pub(super) async fn logout_agy_account(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     agy::logout_agy_account(&state.paths, &id);
-    state.engine.agy_acp.reset().await;
     crate::engine::llm::agy_ccpa::invalidate_cache();
     state.engine.broadcast_state().await;
     Json(json!({
@@ -195,7 +192,6 @@ pub(super) async fn import_agy_vault(
     }
     match agy::import_agy_vault_zip(&state.paths, &body) {
         Ok(count) => {
-            state.engine.agy_acp.reset().await;
             crate::engine::llm::agy_ccpa::invalidate_cache();
             agy::refresh_missing_emails(&state.paths).await;
             let _ = agy::fetch_and_cache_agy_models(&state.paths).await;

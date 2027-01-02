@@ -1,6 +1,10 @@
+use crate::acp_client::{AcpClient, AcpEvent, AcpLaunchSpec, AcpTurnConfig};
 use crate::config::{atomic_write, DaemonPaths};
+use crate::engine::db::EngineDb;
+use crate::engine::runner::PermissionMode;
 use crate::providers::{ApiMode, CustomProvider};
 use crate::routes::ToolJobState;
+use crate::types::AttachmentRef;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use reqwest::{Client, Method};
@@ -17,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tar::Archive;
 use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
 use zip::ZipArchive;
 
 pub const INFINITE_PROVIDER_ID: &str = "opencode-infinite";
@@ -832,23 +837,14 @@ pub struct InfiniteTurnOutcome {
 }
 
 #[derive(Debug, Clone)]
-pub enum InfiniteStreamChunk {
+pub enum InfiniteEvent {
     Status {
         phase: String,
         detail: String,
         step: u8,
         total: u8,
     },
-    Thought(String),
-    Text(String),
-    Tool {
-        id: String,
-        name: String,
-        title: String,
-        status: String,
-        raw_input: String,
-        raw_output: String,
-    },
+    Acp(AcpEvent),
 }
 
 async fn cancellable_sidecar_request(
@@ -858,7 +854,7 @@ async fn cancellable_sidecar_request(
     path_and_query: &str,
     body: Option<Value>,
     timeout_secs: u64,
-    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+    cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<Value, String> {
     if *cancel_rx.borrow() {
         return Err("Cancelled".to_string());
@@ -879,69 +875,70 @@ async fn cancellable_sidecar_request(
     }
 }
 
-/// Runs a turn on OpenCode Infinite's free models via the local OpenCode client routed
-/// through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming,
-/// live rotation/failover status updates, and automatic exit-IP recovery on free-limit errors.
-/// Translates the engine's permission mode into OpenCode rules. `opencode run`
-/// cannot prompt, so an "ask" rule is rejected unless `--auto` is passed, and
-/// a "deny" rule holds even then.
-fn opencode_permission_rules(auto_approve: bool, full_access: bool) -> Option<String> {
-    if full_access {
-        return None;
-    }
-    let rule = |action: &str, resource: &str, effect: &str| {
-        json!({ "action": action, "resource": resource, "effect": effect })
-    };
-    let rules = if auto_approve {
-        [
-            "rm -rf *",
-            "rm -fr *",
-            "git push --force*",
-            "git push -f*",
-            "git push * --force*",
-            "git reset --hard*",
-            "git clean -f*",
-            "find * -delete*",
+/// Permissions config injected into the private `opencode acp --standalone` server so every
+/// mutating/shell tool asks the ACP client, allowing SevensinsCode's unified live permission
+/// engine (`should_ask_permission` + live mode switches + interactive permission cards) to
+/// decide every request identically to Custom Providers and Agy Account.
+fn opencode_acp_ask_all_config() -> String {
+    json!({
+        "permissions": [
+            { "action": "shell", "resource": "*", "effect": "ask" },
+            { "action": "edit", "resource": "*", "effect": "ask" },
+            { "action": "write", "resource": "*", "effect": "ask" }
         ]
-        .iter()
-        .map(|pattern| rule("shell", pattern, "deny"))
-        .collect::<Vec<_>>()
-    } else {
-        vec![rule("shell", "*", "ask"), rule("edit", "*", "ask")]
-    };
-    Some(json!({ "permissions": rules }).to_string())
+    })
+    .to_string()
 }
 
-/// SIGINT makes `opencode run` cancel the session and its tools; a plain kill
-/// only removes the CLI and can leave the work running in its server.
-async fn interrupt_then_kill(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id() {
-        let _ = Command::new("kill").arg("-INT").arg(pid.to_string()).status().await;
-    }
-    if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
-        let _ = child.kill().await;
-    }
+fn is_free_limit_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("free usage limit")
+        || low.contains("freeusagelimit")
+        || low.contains("free-limit")
+        || low.contains("provider.free-limit")
+        || low.contains("quotaexceeded")
+        || low.contains("quota exceeded")
+        || low.contains("rate limit")
+        || low.contains("429")
 }
 
-pub async fn run_infinite_turn<F>(
+fn is_transport_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("econnrefused")
+        || low.contains("econnreset")
+        || low.contains("unable to connect")
+        || low.contains("socket connection was closed")
+        || low.contains("socket hang up")
+        || low.contains("etimedout")
+        || low.contains("proxy")
+        || low.contains("tunnel")
+        || low.contains("acp process exited")
+        || low.contains("acp channel closed")
+}
+
+/// Runs a turn on OpenCode Infinite's free models via persistent `opencode acp --standalone`
+/// routed through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming,
+/// interactive permission cards, mid-turn mode switching, and automatic exit-IP recovery.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_infinite_turn(
     paths: &DaemonPaths,
     http: &Client,
+    acp: &Arc<AcpClient>,
     local_session_id: &str,
     cwd: &Path,
     model_id: &str,
     thinking_level: &str,
+    mode: &str,
     prompt_text: &str,
-    attachment_paths: &[String],
-    auto_approve: bool,
-    full_access: bool,
-    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
-    mut on_chunk: F,
-) -> Result<InfiniteTurnOutcome, String>
-where
-    F: FnMut(InfiniteStreamChunk) + Send,
-{
+    attachments: &[AttachmentRef],
+    db: Arc<EngineDb>,
+    fallback_perm_mode: PermissionMode,
+    auto_approve: Arc<Mutex<bool>>,
+    mut cancel_rx: watch::Receiver<bool>,
+    event_tx: mpsc::UnboundedSender<InfiniteEvent>,
+) -> Result<InfiniteTurnOutcome, String> {
     let max_attempts: usize = 5;
-    on_chunk(InfiniteStreamChunk::Status {
+    let _ = event_tx.send(InfiniteEvent::Status {
         phase: "Preparing OpenCode Infinite…".to_string(),
         detail: "Checking runtime & proxy gate".to_string(),
         step: 1,
@@ -951,7 +948,7 @@ where
     let bin = match find_opencode_binary(paths) {
         Some(b) => b,
         None => {
-            on_chunk(InfiniteStreamChunk::Status {
+            let _ = event_tx.send(InfiniteEvent::Status {
                 phase: "Installing OpenCode CLI…".to_string(),
                 detail: "First-time runtime bootstrap".to_string(),
                 step: 1,
@@ -973,9 +970,37 @@ where
         .or_else(|| model_id.trim().strip_prefix("opencode/"))
         .unwrap_or(model_id.trim());
     let model_arg = format!("opencode/{clean_model}");
-    let _ = thinking_level;
+    let acp_mode = match mode.trim().to_ascii_lowercase().as_str() {
+        "plan" => "plan",
+        _ => "build",
+    };
 
     let gate = gate_proxy_url();
+    let launch_spec = AcpLaunchSpec {
+        label: "OpenCode Infinite".to_string(),
+        binary: bin,
+        args: vec!["acp".to_string(), "--standalone".to_string()],
+        env: vec![
+            ("HOME".to_string(), paths.home_dir.to_string_lossy().to_string()),
+            ("HTTP_PROXY".to_string(), gate.clone()),
+            ("HTTPS_PROXY".to_string(), gate.clone()),
+            ("ALL_PROXY".to_string(), gate.clone()),
+            ("http_proxy".to_string(), gate.clone()),
+            ("https_proxy".to_string(), gate.clone()),
+            ("all_proxy".to_string(), gate.clone()),
+            ("NO_PROXY".to_string(), "127.0.0.1,localhost,::1".to_string()),
+            ("no_proxy".to_string(), "127.0.0.1,localhost,::1".to_string()),
+            ("OPENCODE_DISABLE_CHANNEL_DB".to_string(), "1".to_string()),
+            ("OPENCODE_INFINITE_FREE_RETRY".to_string(), "0".to_string()),
+            ("OPENCODE_CONFIG_CONTENT".to_string(), opencode_acp_ask_all_config()),
+        ],
+    };
+    let turn_cfg = AcpTurnConfig {
+        model_id: Some(model_arg),
+        mode_id: Some(acp_mode.to_string()),
+        thought_level: Some(thinking_level.to_string()),
+    };
+
     let mut last_err = String::new();
     let mut tried_routes: Vec<String> = Vec::new();
     let mut route_limit_hits = 0usize;
@@ -1012,7 +1037,7 @@ where
         if !tried_routes.contains(&route_label) {
             tried_routes.push(route_label.clone());
         }
-        on_chunk(InfiniteStreamChunk::Status {
+        let _ = event_tx.send(InfiniteEvent::Status {
             phase: if attempt == 0 {
                 format!("Sending to {clean_model}…")
             } else {
@@ -1023,461 +1048,253 @@ where
             total: max_attempts as u8,
         });
 
-        let started = std::time::Instant::now();
-        let mut first_token_ms: Option<u64> = None;
-        let mut outcome = InfiniteTurnOutcome::default();
-        let mut emitted_text = false;
-        let mut hit_free_limit = false;
-        let mut hit_transport_err = false;
-
-        let mut cmd = Command::new(&bin);
-        cmd.arg("run")
-            .arg("--format")
-            .arg("json")
-            .arg("--thinking")
-            .arg("-m")
-            .arg(&model_arg);
-
-        if auto_approve {
-            cmd.arg("--auto");
-        }
-        if let Some(rules) = opencode_permission_rules(auto_approve, full_access) {
-            // A private server, so these rules reach the process that runs the tools.
-            cmd.arg("--standalone")
-                .env("OPENCODE_CONFIG_CONTENT", rules);
-        }
-        if let Some(oc_sid) = load_mapped_opencode_session(paths, local_session_id) {
-            cmd.arg("-s").arg(oc_sid);
-        }
-        for att in attachment_paths {
-            if Path::new(att).is_file() {
-                cmd.arg("-f").arg(att);
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel::<AcpEvent>();
+        let fwd_tx = event_tx.clone();
+        let emitted_any = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let emitted_c = Arc::clone(&emitted_any);
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = acp_rx.recv().await {
+                if matches!(ev, AcpEvent::Text(_) | AcpEvent::Thought(_) | AcpEvent::Tool { .. }) {
+                    emitted_c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let _ = fwd_tx.send(InfiniteEvent::Acp(ev));
             }
-        }
-        cmd.arg("--").arg(prompt_text);
-
-        if cwd.is_dir() {
-            cmd.current_dir(cwd);
-        }
-        cmd.env("HOME", &paths.home_dir)
-            .env("HTTP_PROXY", &gate)
-            .env("HTTPS_PROXY", &gate)
-            .env("ALL_PROXY", &gate)
-            .env("http_proxy", &gate)
-            .env("https_proxy", &gate)
-            .env("all_proxy", &gate)
-            .env("NO_PROXY", "127.0.0.1,localhost,::1")
-            .env("no_proxy", "127.0.0.1,localhost,::1")
-            .env("OPENCODE_DISABLE_CHANNEL_DB", "1")
-            .env("OPENCODE_INFINITE_FREE_RETRY", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed launching OpenCode Infinite runtime: {e}"))?;
-
-        let stdout = child.stdout.take().ok_or("Missing stdout pipe")?;
-        let stderr = child.stderr.take();
-        let stderr_task = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = String::new();
-            if let Some(mut err_pipe) = stderr {
-                let _ = err_pipe.read_to_string(&mut buf).await;
-            }
-            buf
         });
 
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut lines = BufReader::new(stdout).lines();
+        let existing_oc_sid = load_mapped_opencode_session(paths, local_session_id);
+        let turn_res = acp
+            .run_turn(
+                &launch_spec,
+                local_session_id,
+                existing_oc_sid.as_deref(),
+                cwd,
+                &turn_cfg,
+                prompt_text,
+                attachments,
+                Arc::clone(&db),
+                fallback_perm_mode,
+                Arc::clone(&auto_approve),
+                cancel_rx.clone(),
+                acp_tx,
+            )
+            .await;
 
-        loop {
-            let next_line = tokio::select! {
-                biased;
-                _ = cancel_rx.changed() => {
-                    if *cancel_rx.borrow() {
-                        interrupt_then_kill(&mut child).await;
-                        return Err("Cancelled".to_string());
+        let _ = forwarder.await;
+
+        match turn_res {
+            Ok(out) => {
+                if out.external_session_id.starts_with("ses_") {
+                    save_mapped_opencode_session(paths, local_session_id, &out.external_session_id);
+                }
+                return Ok(InfiniteTurnOutcome {
+                    text: out.text,
+                    thought: out.thought,
+                    input_tokens: out.input_tokens,
+                    output_tokens: out.output_tokens,
+                    cache_read_tokens: out.cache_read_tokens,
+                    duration_ms: out.duration_ms,
+                    first_token_ms: out.first_token_ms,
+                });
+            }
+            Err(err_msg) => {
+                if err_msg == "Cancelled" {
+                    return Err("Cancelled".to_string());
+                }
+                last_err = err_msg.clone();
+                let hit_free_limit = is_free_limit_error(&err_msg);
+                let hit_transport_err = is_transport_error(&err_msg);
+                let already_emitted = emitted_any.load(std::sync::atomic::Ordering::Relaxed);
+
+                if hit_transport_err {
+                    acp.reset().await;
+                }
+
+                if (hit_free_limit || hit_transport_err) && !already_emitted && attempt + 1 < max_attempts {
+                    cleanup_stale_state(paths);
+                    if hit_transport_err {
+                        let _ = event_tx.send(InfiniteEvent::Status {
+                            phase: "Reconnecting proxy gate…".to_string(),
+                            detail: format!("Attempt {}/{}", attempt + 1, max_attempts),
+                            step: (attempt + 1) as u8,
+                            total: max_attempts as u8,
+                        });
+                        let _ = ensure_auto_ready(paths, http).await;
+                    }
+                    route_limit_hits += 1;
+
+                    let live_st = sidecar_status_if_alive(paths, http).await;
+                    if live_st
+                        .as_ref()
+                        .and_then(|s| s.get("recovering").and_then(Value::as_bool))
+                        == Some(true)
+                    {
+                        let _ = cancellable_sidecar_request(
+                            paths,
+                            http,
+                            Method::POST,
+                            "/cancel",
+                            Some(json!({})),
+                            6,
+                            &mut cancel_rx,
+                        )
+                        .await;
+                    }
+                    let has_psiphon = live_st
+                        .as_ref()
+                        .and_then(|s| s.pointer("/routes/psiphon").and_then(Value::as_bool))
+                        .unwrap_or(false)
+                        || psiphon_binary(paths).is_file();
+                    let has_lantern = live_st
+                        .as_ref()
+                        .and_then(|s| s.pointer("/routes/lantern").and_then(Value::as_bool))
+                        .unwrap_or(false);
+                    let has_custom_socks = live_st
+                        .as_ref()
+                        .and_then(|s| s.pointer("/options/socks").and_then(Value::as_str))
+                        .is_some_and(|s| !s.trim().is_empty());
+                    let has_custom_proxies = live_st
+                        .as_ref()
+                        .and_then(|s| s.pointer("/options/custom").and_then(Value::as_str))
+                        .is_some_and(|s| !s.trim().is_empty());
+
+                    // Escalate only to routes that actually reset OpenCode Zen's free limit
+                    // (WARP -> PSIPHON -> LANTERN -> user-configured SOCKS/PROXY).
+                    let next_route = if route_limit_hits >= 2 {
+                        match active_route.as_str() {
+                            "WARP" | "AUTO" | "NONE" => {
+                                if has_psiphon {
+                                    Some("PSIPHON")
+                                } else if has_lantern {
+                                    Some("LANTERN")
+                                } else if has_custom_socks {
+                                    Some("SOCKS")
+                                } else if has_custom_proxies {
+                                    Some("PROXY")
+                                } else {
+                                    None
+                                }
+                            }
+                            "PSIPHON" => {
+                                if has_lantern {
+                                    Some("LANTERN")
+                                } else if has_custom_socks {
+                                    Some("SOCKS")
+                                } else if has_custom_proxies {
+                                    Some("PROXY")
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    let rot_res = if let Some(target_mode) = next_route {
+                        route_limit_hits = 0;
+                        active_route = target_mode.to_string();
+                        let _ = event_tx.send(InfiniteEvent::Status {
+                            phase: format!("Free limit hit — switching to {target_mode}…"),
+                            detail: format!(
+                                "{} · attempt {}/{}",
+                                if last_ip.is_empty() {
+                                    "Route exhausted".to_string()
+                                } else {
+                                    format!("Limit on {last_ip}")
+                                },
+                                attempt + 2,
+                                max_attempts
+                            ),
+                            step: (attempt + 1) as u8,
+                            total: max_attempts as u8,
+                        });
+                        cancellable_sidecar_request(
+                            paths,
+                            http,
+                            Method::POST,
+                            "/mode",
+                            Some(json!({ "mode": target_mode })),
+                            45,
+                            &mut cancel_rx,
+                        )
+                        .await
+                    } else {
+                        let _ = event_tx.send(InfiniteEvent::Status {
+                            phase: format!("Free limit hit — rotating {active_route} IP…"),
+                            detail: format!(
+                                "{} · attempt {}/{}",
+                                if last_ip.is_empty() {
+                                    "Requesting fresh exit".to_string()
+                                } else {
+                                    format!("Replacing {last_ip}")
+                                },
+                                attempt + 2,
+                                max_attempts
+                            ),
+                            step: (attempt + 1) as u8,
+                            total: max_attempts as u8,
+                        });
+                        cancellable_sidecar_request(
+                            paths,
+                            http,
+                            Method::POST,
+                            "/new-ip",
+                            Some(json!({})),
+                            40,
+                            &mut cancel_rx,
+                        )
+                        .await
+                    };
+
+                    if let Err(ref e) = rot_res {
+                        if e == "Cancelled" {
+                            return Err("Cancelled".to_string());
+                        }
+                    }
+                    if let Ok(ref v) = rot_res {
+                        if let Some(ip) = v
+                            .get("ip")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if ip == last_ip && active_route == "WARP" {
+                                route_limit_hits = route_limit_hits.max(1);
+                            }
+                            last_ip = ip.to_string();
+                        }
+                        if let Some(m) = v
+                            .get("active")
+                            .or_else(|| v.get("mode"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            active_route = m.to_ascii_uppercase();
+                        }
+                    } else if let Some(st) = sidecar_status_if_alive(paths, http).await {
+                        if let Some(ip) = st.get("ip").and_then(Value::as_str) {
+                            last_ip = ip.to_string();
+                        }
                     }
                     continue;
                 }
-                line = lines.next_line() => line,
-            };
 
-            match next_line {
-                Ok(Some(raw)) => {
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                        if trimmed.to_ascii_lowercase().contains("freeusagelimit")
-                            || trimmed.to_ascii_lowercase().contains("free usage limit")
-                        {
-                            hit_free_limit = true;
-                        }
-                        continue;
+                if hit_free_limit {
+                    let routes_note = if tried_routes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Tried: {}.", tried_routes.join(", "))
                     };
-
-                    if let Some(oc_sid) = val.get("sessionID").and_then(Value::as_str) {
-                        if oc_sid.starts_with("ses_") {
-                            save_mapped_opencode_session(paths, local_session_id, oc_sid);
-                        }
-                    }
-
-                    let evt_type = val.get("type").and_then(Value::as_str).unwrap_or("");
-                    match evt_type {
-                        "reasoning" => {
-                            if let Some(t) = val
-                                .get("part")
-                                .and_then(|p| p.get("text"))
-                                .and_then(Value::as_str)
-                            {
-                                if !t.is_empty() {
-                                    if first_token_ms.is_none() {
-                                        first_token_ms = Some(started.elapsed().as_millis() as u64);
-                                    }
-                                    if !outcome.thought.is_empty() {
-                                        outcome.thought.push_str("\n\n");
-                                        on_chunk(InfiniteStreamChunk::Thought("\n\n".to_string()));
-                                    }
-                                    outcome.thought.push_str(t);
-                                    on_chunk(InfiniteStreamChunk::Thought(t.to_string()));
-                                }
-                            }
-                        }
-                        "text" => {
-                            if let Some(t) = val
-                                .get("part")
-                                .and_then(|p| p.get("text"))
-                                .and_then(Value::as_str)
-                            {
-                                if !t.is_empty() {
-                                    if first_token_ms.is_none() {
-                                        first_token_ms = Some(started.elapsed().as_millis() as u64);
-                                    }
-                                    emitted_text = true;
-                                    if !outcome.text.is_empty() {
-                                        outcome.text.push('\n');
-                                        on_chunk(InfiniteStreamChunk::Text("\n".to_string()));
-                                    }
-                                    outcome.text.push_str(t);
-                                    on_chunk(InfiniteStreamChunk::Text(t.to_string()));
-                                }
-                            }
-                        }
-                        "tool_use" => {
-                            if let Some(part) = val.get("part") {
-                                let id = part
-                                    .get("id")
-                                    .or_else(|| part.get("partID"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("tool")
-                                    .to_string();
-                                let tool_name = part
-                                    .get("tool")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("tool")
-                                    .to_string();
-                                let state = part.get("state");
-                                let status = state
-                                    .and_then(|s| s.get("status"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("completed")
-                                    .to_string();
-                                let title = state
-                                    .and_then(|s| s.get("title"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(&tool_name)
-                                    .to_string();
-                                let raw_in = state
-                                    .and_then(|s| s.get("input"))
-                                    .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
-                                    .unwrap_or_default();
-                                let raw_out = state
-                                    .and_then(|s| s.get("output"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                on_chunk(InfiniteStreamChunk::Tool {
-                                    id,
-                                    name: tool_name,
-                                    title,
-                                    status,
-                                    raw_input: raw_in,
-                                    raw_output: raw_out,
-                                });
-                            }
-                        }
-                        "step_finish" => {
-                            if let Some(toks) = val.get("part").and_then(|p| p.get("tokens")) {
-                                outcome.input_tokens = outcome
-                                    .input_tokens
-                                    .saturating_add(toks.get("input").and_then(Value::as_u64).unwrap_or(0));
-                                outcome.output_tokens = outcome
-                                    .output_tokens
-                                    .saturating_add(toks.get("output").and_then(Value::as_u64).unwrap_or(0));
-                                outcome.cache_read_tokens = outcome.cache_read_tokens.saturating_add(
-                                    toks.get("cache")
-                                        .and_then(|c| c.get("read"))
-                                        .and_then(Value::as_u64)
-                                        .unwrap_or(0),
-                                );
-                            }
-                        }
-                        "error" => {
-                            let err_type = val
-                                .get("error")
-                                .and_then(|e| e.get("type"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_ascii_lowercase();
-                            let msg = val
-                                .get("error")
-                                .and_then(|e| e.get("message").or(Some(e)))
-                                .and_then(Value::as_str)
-                                .or_else(|| val.get("message").and_then(Value::as_str))
-                                .unwrap_or("OpenCode Infinite error");
-                            let low = msg.to_ascii_lowercase();
-                            if err_type.contains("free-limit")
-                                || err_type.contains("quota")
-                                || low.contains("free usage limit")
-                                || low.contains("quotaexceeded")
-                                || low.contains("free-limit")
-                                || low.contains("rate limit")
-                                || low.contains("429")
-                            {
-                                hit_free_limit = true;
-                            }
-                            if err_type.contains("transport")
-                                || low.contains("econnrefused")
-                                || low.contains("econnreset")
-                                || low.contains("unable to connect")
-                                || low.contains("socket connection was closed")
-                            {
-                                hit_transport_err = true;
-                            }
-                            last_err = msg.to_string();
-                        }
-                        _ => {}
-                    }
+                    let hint = if !psiphon_binary(paths).is_file() {
+                        " WARP shared IPs are currently rate-limited; open Settings → OpenCode Infinite to run Repair/Update (installs Psiphon failover) or add a custom SOCKS5/HTTP proxy."
+                    } else {
+                        " Open Settings → OpenCode Infinite to rotate route or configure a custom SOCKS5/HTTP proxy."
+                    };
+                    return Err(format!("OpenCode Zen free limit reached.{routes_note}{hint}"));
                 }
-                Ok(None) => break,
-                Err(e) => {
-                    last_err = format!("Stream read error: {e}");
-                    break;
-                }
+                return Err(last_err);
             }
         }
-
-        let status = child.wait().await.ok();
-        let stderr_text = stderr_task.await.unwrap_or_default();
-        let stderr_low = stderr_text.to_ascii_lowercase();
-        if stderr_low.contains("free usage limit")
-            || stderr_low.contains("freeusagelimit")
-            || stderr_low.contains("free-limit")
-        {
-            hit_free_limit = true;
-        }
-        if stderr_low.contains("econnrefused")
-            || stderr_low.contains("econnreset")
-            || stderr_low.contains("unable to connect")
-        {
-            hit_transport_err = true;
-        }
-
-        let ok_exit = status.is_some_and(|s| s.success());
-        if (ok_exit || emitted_text) && !hit_free_limit && !hit_transport_err {
-            outcome.duration_ms = started.elapsed().as_millis() as u64;
-            outcome.first_token_ms = first_token_ms.unwrap_or(outcome.duration_ms);
-            return Ok(outcome);
-        }
-
-        if (hit_free_limit || hit_transport_err) && !emitted_text && attempt + 1 < max_attempts {
-            // Ephemeral `opencode run` has exited: clear stale service.json / pending-resumes
-            // before sidecar rotates so sidecar probes cleanly via `opencode-cli` and never deadlocks.
-            cleanup_stale_state(paths);
-            if hit_transport_err {
-                on_chunk(InfiniteStreamChunk::Status {
-                    phase: "Reconnecting proxy gate…".to_string(),
-                    detail: format!("Attempt {}/{}", attempt + 1, max_attempts),
-                    step: (attempt + 1) as u8,
-                    total: max_attempts as u8,
-                });
-                let _ = ensure_auto_ready(paths, http).await;
-            }
-            route_limit_hits += 1;
-
-            let live_st = sidecar_status_if_alive(paths, http).await;
-            if live_st
-                .as_ref()
-                .and_then(|s| s.get("recovering").and_then(Value::as_bool))
-                == Some(true)
-            {
-                let _ = cancellable_sidecar_request(
-                    paths,
-                    http,
-                    Method::POST,
-                    "/cancel",
-                    Some(json!({})),
-                    6,
-                    &mut cancel_rx,
-                )
-                .await;
-            }
-            let has_psiphon = live_st
-                .as_ref()
-                .and_then(|s| s.pointer("/routes/psiphon").and_then(Value::as_bool))
-                .unwrap_or(false)
-                || psiphon_binary(paths).is_file();
-            let has_lantern = live_st
-                .as_ref()
-                .and_then(|s| s.pointer("/routes/lantern").and_then(Value::as_bool))
-                .unwrap_or(false);
-            let has_custom_socks = live_st
-                .as_ref()
-                .and_then(|s| s.pointer("/options/socks").and_then(Value::as_str))
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_custom_proxies = live_st
-                .as_ref()
-                .and_then(|s| s.pointer("/options/custom").and_then(Value::as_str))
-                .is_some_and(|s| !s.trim().is_empty());
-
-            // Escalate only to routes that actually reset OpenCode Zen's free limit
-            // (WARP -> PSIPHON -> LANTERN -> user-configured SOCKS/PROXY). Never burn 95s
-            // on Tor or empty public proxy lists which Zen always rejects with free-limit.
-            let next_route = if route_limit_hits >= 2 {
-                match active_route.as_str() {
-                    "WARP" | "AUTO" | "NONE" => {
-                        if has_psiphon {
-                            Some("PSIPHON")
-                        } else if has_lantern {
-                            Some("LANTERN")
-                        } else if has_custom_socks {
-                            Some("SOCKS")
-                        } else if has_custom_proxies {
-                            Some("PROXY")
-                        } else {
-                            None
-                        }
-                    }
-                    "PSIPHON" => {
-                        if has_lantern {
-                            Some("LANTERN")
-                        } else if has_custom_socks {
-                            Some("SOCKS")
-                        } else if has_custom_proxies {
-                            Some("PROXY")
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-
-            let rot_res = if let Some(target_mode) = next_route {
-                route_limit_hits = 0;
-                active_route = target_mode.to_string();
-                on_chunk(InfiniteStreamChunk::Status {
-                    phase: format!("Free limit hit — switching to {target_mode}…"),
-                    detail: format!(
-                        "{} · attempt {}/{}",
-                        if last_ip.is_empty() { "Route exhausted".to_string() } else { format!("Limit on {last_ip}") },
-                        attempt + 2,
-                        max_attempts
-                    ),
-                    step: (attempt + 1) as u8,
-                    total: max_attempts as u8,
-                });
-                cancellable_sidecar_request(
-                    paths,
-                    http,
-                    Method::POST,
-                    "/mode",
-                    Some(json!({ "mode": target_mode })),
-                    45,
-                    &mut cancel_rx,
-                )
-                .await
-            } else {
-                on_chunk(InfiniteStreamChunk::Status {
-                    phase: format!("Free limit hit — rotating {active_route} IP…"),
-                    detail: format!(
-                        "{} · attempt {}/{}",
-                        if last_ip.is_empty() { "Requesting fresh exit".to_string() } else { format!("Replacing {last_ip}") },
-                        attempt + 2,
-                        max_attempts
-                    ),
-                    step: (attempt + 1) as u8,
-                    total: max_attempts as u8,
-                });
-                cancellable_sidecar_request(
-                    paths,
-                    http,
-                    Method::POST,
-                    "/new-ip",
-                    Some(json!({})),
-                    40,
-                    &mut cancel_rx,
-                )
-                .await
-            };
-
-            if let Err(ref e) = rot_res {
-                if e == "Cancelled" {
-                    return Err("Cancelled".to_string());
-                }
-            }
-            if let Ok(ref v) = rot_res {
-                if let Some(ip) = v.get("ip").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    if ip == last_ip && active_route == "WARP" {
-                        // Same shared WARP IP returned — escalate immediately on next failure.
-                        route_limit_hits = route_limit_hits.max(1);
-                    }
-                    last_ip = ip.to_string();
-                }
-                if let Some(m) = v
-                    .get("active")
-                    .or_else(|| v.get("mode"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    active_route = m.to_ascii_uppercase();
-                }
-            } else if let Some(st) = sidecar_status_if_alive(paths, http).await {
-                if let Some(ip) = st.get("ip").and_then(Value::as_str) {
-                    last_ip = ip.to_string();
-                }
-            }
-            continue;
-        }
-
-        if last_err.is_empty() {
-            let clean_err = stderr_text.trim();
-            last_err = if clean_err.is_empty() {
-                "OpenCode Infinite request failed (no output)".to_string()
-            } else {
-                clean_err.chars().take(360).collect()
-            };
-        }
-        if hit_free_limit {
-            let routes_note = if tried_routes.is_empty() {
-                String::new()
-            } else {
-                format!(" Tried: {}.", tried_routes.join(", "))
-            };
-            let hint = if !psiphon_binary(paths).is_file() {
-                " WARP shared IPs are currently rate-limited; open Settings → OpenCode Infinite to run Repair/Update (installs Psiphon failover) or add a custom SOCKS5/HTTP proxy."
-            } else {
-                " Open Settings → OpenCode Infinite to rotate route or configure a custom SOCKS5/HTTP proxy."
-            };
-            return Err(format!("OpenCode Zen free limit reached.{routes_note}{hint}"));
-        }
-        return Err(last_err);
     }
 
     Err(if last_err.is_empty() {
@@ -2632,14 +2449,24 @@ pub async fn uninstall(
 }
 
 #[cfg(test)]
-mod permission_rule_tests {
-    use super::opencode_permission_rules;
+mod acp_infinite_tests {
+    use super::{is_free_limit_error, is_transport_error, opencode_acp_ask_all_config};
 
     #[test]
-    fn rules_follow_the_engine_mode() {
-        assert!(opencode_permission_rules(true, true).is_none());
-        assert!(opencode_permission_rules(false, false).unwrap().contains("\"ask\""));
-        let auto = opencode_permission_rules(true, false).unwrap();
-        assert!(auto.contains("\"deny\"") && !auto.contains("\"ask\""));
+    fn ask_all_config_routes_mutating_actions_to_acp_client() {
+        let cfg = opencode_acp_ask_all_config();
+        assert!(cfg.contains("\"shell\""));
+        assert!(cfg.contains("\"edit\""));
+        assert!(cfg.contains("\"write\""));
+        assert!(cfg.contains("\"ask\""));
+    }
+
+    #[test]
+    fn error_classifiers_catch_zen_limit_and_proxy_drops() {
+        assert!(is_free_limit_error("AI.Error.QuotaExceeded: Free usage limit reached"));
+        assert!(is_free_limit_error("provider.free-limit"));
+        assert!(is_transport_error("ECONNREFUSED 127.0.0.1:18120 proxy"));
+        assert!(is_transport_error("OpenCode Infinite ACP process exited"));
+        assert!(!is_free_limit_error("syntax error in user file"));
     }
 }

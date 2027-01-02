@@ -81,6 +81,7 @@ pub(super) async fn run_infinite_action(
                 .await
                 .map(|_| ())
         };
+        engine.infinite_acp.reset().await;
         if let Err(err) = res {
             if let Ok(mut map) = jobs.lock() {
                 if let Some(j) = map.get_mut(INFINITE_PROVIDER_ID) {
@@ -113,6 +114,7 @@ pub(super) async fn start_infinite_sidecar(State(state): State<AppState>) -> imp
 }
 
 pub(super) async fn stop_infinite_sidecar(State(state): State<AppState>) -> impl IntoResponse {
+    state.engine.infinite_acp.reset().await;
     match infinite::stop_sidecar(&state.paths, &state.http).await {
         Ok(_) => {
             let overview =

@@ -1,12 +1,15 @@
-//! Persistent Agent Client Protocol (ACP) JSON-RPC client for `agy acp --stdio`.
-//! Keeps one long-lived `agy` process running for fast turns, multimodal attachments,
-//! live thought/tool/plan streaming, interactive permission requests bridged into
-//! SevensinsCode's unified UI, and shared MCP servers.
+//! Reusable Agent Client Protocol (ACP) JSON-RPC stdio client.
+//!
+//! Single source of truth for any external CLI agent that speaks ACP over stdio
+//! (currently OpenCode Infinite via `opencode acp`). Provides:
+//! - Persistent child process lifecycle & clean `session/cancel` / reset
+//! - Full streaming (`agent_thought_chunk`, `agent_message_chunk`, `tool_call`,
+//!   `tool_call_update`, `plan`, `usage_update`)
+//! - Live interactive permission gating (`session/request_permission`) backed by
+//!   the engine's shared `should_ask_permission` + `command_risk` classification,
+//!   re-reading the session's live permission mode & `auto_approve` on every call
+//! - Multimodal prompt blocks (inline images + file previews) and shared MCP servers.
 
-use crate::agy::{
-    agy_live_auth_dir, find_agy_binary, has_agy_token, load_mapped_agy_session,
-    resolve_agy_raw_model_id, save_mapped_agy_session, AgyTurnOutcome,
-};
 use crate::config::DaemonPaths;
 use crate::ecosystem::acp_mcp_servers_json;
 use crate::engine::db::EngineDb;
@@ -18,7 +21,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -26,8 +29,40 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
+/// Launch specification for spawning an ACP-compatible stdio agent process.
 #[derive(Debug, Clone)]
-pub enum AgyAcpEvent {
+pub struct AcpLaunchSpec {
+    pub label: String,
+    pub binary: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Optional per-turn configuration applied right after `session/new` or `session/load`.
+#[derive(Debug, Clone, Default)]
+pub struct AcpTurnConfig {
+    /// Applied via `session/set_config_option` (`configId = "model"`) with `session/set_model` fallback.
+    pub model_id: Option<String>,
+    /// Applied via `session/set_mode` (e.g. `"plan"` / `"build"`) with `session/set_config_option` fallback.
+    pub mode_id: Option<String>,
+    /// Optional reasoning effort / thought level (`configId = "reasoning_effort"` or `"thought_level"`).
+    pub thought_level: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AcpTurnOutcome {
+    pub external_session_id: String,
+    pub text: String,
+    pub thought: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub duration_ms: u64,
+    pub first_token_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum AcpEvent {
     Thought(String),
     Text(String),
     Tool {
@@ -54,7 +89,7 @@ pub enum AgyAcpEvent {
     },
 }
 
-/// Agy tool inputs have no fixed schema, so check every string in them.
+/// External ACP tool inputs vary by runtime, so scan every string recursively for destructive commands.
 fn any_destructive_string(value: &Value) -> bool {
     match value {
         Value::String(s) => is_destructive_command(s),
@@ -88,7 +123,8 @@ fn extract_command_string(raw_input: Option<&Value>, title: &str) -> Option<Stri
     }
 }
 
-pub(crate) fn classify_agy_tool_risk(
+/// Maps ACP tool names/kinds/titles into the engine's unified `ToolRisk` taxonomy.
+pub(crate) fn classify_acp_tool_risk(
     name: &str,
     title: &str,
     raw_input: Option<&Value>,
@@ -112,12 +148,17 @@ pub(crate) fn classify_agy_tool_risk(
             | "glob"
             | "find"
             | "find_files"
+            | "list"
             | "list_dir"
             | "list_directory"
             | "fetch"
+            | "webfetch"
             | "web_search"
             | "web_fetch"
             | "think"
+            | "todoread"
+            | "todowrite"
+            | "question"
     ) {
         return ToolRisk::ReadOnly;
     }
@@ -137,7 +178,10 @@ pub(crate) fn classify_agy_tool_risk(
     ) {
         return ToolRisk::WorkspaceWrite;
     }
-    if matches!(lower.as_str(), "execute" | "shell" | "bash" | "run_command" | "terminal") {
+    if matches!(
+        lower.as_str(),
+        "execute" | "shell" | "bash" | "run_command" | "terminal"
+    ) {
         if let Some(cmd) = extract_command_string(raw_input, title) {
             if is_readonly_command(&cmd) {
                 return ToolRisk::ReadOnly;
@@ -186,7 +230,7 @@ fn is_allow_like(opt: &PermissionOption) -> bool {
     false
 }
 
-/// Picks the best allow option for auto-approval. Prefers one-off grants (`allow_once`)
+/// Picks the safest allow option for auto-approval. Prefers one-off grants (`allow_once`)
 /// so a single auto-approved call never permanently silences future destructive prompts.
 pub(crate) fn pick_allow_option(
     options: &[PermissionOption],
@@ -218,6 +262,7 @@ pub(crate) fn pick_allow_option(
 
 struct AcpProc {
     generation: u64,
+    label: String,
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
     loaded_sessions: HashSet<String>,
@@ -225,11 +270,11 @@ struct AcpProc {
 
 struct ActiveTurnSink {
     local_session_id: String,
-    agy_session_id: String,
+    external_session_id: String,
     db: Arc<EngineDb>,
     fallback_perm_mode: PermissionMode,
     auto_approve: Arc<StdMutex<bool>>,
-    tx: mpsc::UnboundedSender<AgyAcpEvent>,
+    tx: mpsc::UnboundedSender<AcpEvent>,
 }
 
 #[derive(Default)]
@@ -241,13 +286,13 @@ struct AcpInner {
     active_turn: Option<ActiveTurnSink>,
 }
 
-pub struct AgyAcpClient {
+pub struct AcpClient {
     paths: DaemonPaths,
     inner: Arc<Mutex<AcpInner>>,
     turn_lock: Arc<Mutex<()>>,
 }
 
-impl AgyAcpClient {
+impl AcpClient {
     pub fn new(paths: DaemonPaths) -> Arc<Self> {
         Arc::new(Self {
             paths,
@@ -262,28 +307,32 @@ impl AgyAcpClient {
             inner.generation = inner.generation.wrapping_add(1);
             let waiters = std::mem::take(&mut inner.pending_rpc);
             for (_, tx) in waiters {
-                let _ = tx.send(Err("Agy ACP process reset".to_string()));
+                let _ = tx.send(Err("ACP process reset".to_string()));
             }
             inner.active_turn = None;
             inner.proc.take().map(|p| p.child)
         };
         if let Some(mut child) = old_child {
             let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
         }
     }
 
-    async fn write_line_to_stdin(stdin: &Arc<Mutex<ChildStdin>>, payload: &Value) -> Result<(), String> {
+    async fn write_line_to_stdin(
+        stdin: &Arc<Mutex<ChildStdin>>,
+        payload: &Value,
+    ) -> Result<(), String> {
         let mut line = serde_json::to_string(payload).map_err(|e| e.to_string())?;
         line.push('\n');
         let mut guard = stdin.lock().await;
         guard
             .write_all(line.as_bytes())
             .await
-            .map_err(|e| format!("Failed writing to agy acp stdin: {e}"))?;
+            .map_err(|e| format!("Failed writing to ACP stdin: {e}"))?;
         guard
             .flush()
             .await
-            .map_err(|e| format!("Failed flushing agy acp stdin: {e}"))
+            .map_err(|e| format!("Failed flushing ACP stdin: {e}"))
     }
 
     async fn write_json_line(&self, payload: &Value) -> Result<(), String> {
@@ -293,24 +342,30 @@ impl AgyAcpClient {
                 .proc
                 .as_ref()
                 .map(|p| Arc::clone(&p.stdin))
-                .ok_or_else(|| "Agy ACP process is not running".to_string())?
+                .ok_or_else(|| "ACP process is not running".to_string())?
         };
         Self::write_line_to_stdin(&stdin, payload).await
     }
 
-    async fn send_rpc(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
-        let (id, rx, stdin) = {
+    async fn send_rpc(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let (id, rx, stdin, label) = {
             let mut inner = self.inner.lock().await;
-            let stdin = inner
+            let proc = inner
                 .proc
                 .as_ref()
-                .map(|p| Arc::clone(&p.stdin))
-                .ok_or_else(|| "Agy ACP process is not running".to_string())?;
+                .ok_or_else(|| "ACP process is not running".to_string())?;
+            let stdin = Arc::clone(&proc.stdin);
+            let label = proc.label.clone();
             inner.next_id = inner.next_id.wrapping_add(1);
             let id = inner.next_id;
             let (tx, rx) = oneshot::channel();
             inner.pending_rpc.insert(id, tx);
-            (id, rx, stdin)
+            (id, rx, stdin, label)
         };
 
         let req = json!({
@@ -327,11 +382,11 @@ impl AgyAcpClient {
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err("Agy ACP channel closed".to_string()),
+            Ok(Err(_)) => Err(format!("{label} ACP channel closed")),
             Err(_) => {
                 let mut inner = self.inner.lock().await;
                 inner.pending_rpc.remove(&id);
-                Err(format!("Agy ACP request '{method}' timed out"))
+                Err(format!("{label} ACP request '{method}' timed out"))
             }
         }
     }
@@ -353,7 +408,11 @@ impl AgyAcpClient {
         .await
     }
 
-    async fn ensure_started(self: &Arc<Self>, cwd: &Path) -> Result<(), String> {
+    async fn ensure_started(
+        self: &Arc<Self>,
+        spec: &AcpLaunchSpec,
+        cwd: &Path,
+    ) -> Result<(), String> {
         let alive = {
             let mut inner = self.inner.lock().await;
             if let Some(ref mut proc) = inner.proc {
@@ -372,31 +431,33 @@ impl AgyAcpClient {
             return Ok(());
         }
 
-        let bin = find_agy_binary(&self.paths)
-            .ok_or_else(|| "Antigravity CLI (agy) is not installed in this container".to_string())?;
-        if !has_agy_token(&agy_live_auth_dir(&self.paths)) {
-            return Err("No signed-in Agy account. Sign in under Settings -> Models & Providers -> Agy Account.".to_string());
-        }
-
         let effective_cwd = if cwd.is_dir() {
             cwd.to_path_buf()
         } else {
             self.paths.default_workspace()
         };
 
-        let mut cmd = Command::new(&bin);
-        cmd.arg("acp")
+        let mut cmd = Command::new(&spec.binary);
+        cmd.args(&spec.args)
             .current_dir(&effective_cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        crate::agy::configure_agy_cmd(&mut cmd, &self.paths.home_dir);
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed spawning agy acp: {e}"))?;
-        let stdin = child.stdin.take().ok_or("Missing agy acp stdin")?;
-        let stdout = child.stdout.take().ok_or("Missing agy acp stdout")?;
+            .map_err(|e| format!("Failed spawning {} ACP: {e}", spec.label))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("Missing {} ACP stdin", spec.label))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("Missing {} ACP stdout", spec.label))?;
         let stdin_arc = Arc::new(Mutex::new(stdin));
 
         let gen_id = {
@@ -405,6 +466,7 @@ impl AgyAcpClient {
             let g = inner.generation;
             inner.proc = Some(AcpProc {
                 generation: g,
+                label: spec.label.clone(),
                 child,
                 stdin: stdin_arc,
                 loaded_sessions: HashSet::new(),
@@ -413,6 +475,7 @@ impl AgyAcpClient {
         };
 
         let client_reader = Arc::clone(self);
+        let label_exit = spec.label.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -424,13 +487,12 @@ impl AgyAcpClient {
                     client_reader.handle_incoming(gen_id, val).await;
                 }
             }
-            // Process exited — wake any pending RPCs for this generation
             let mut inner = client_reader.inner.lock().await;
             if inner.proc.as_ref().is_some_and(|p| p.generation == gen_id) {
                 inner.proc = None;
                 let waiters = std::mem::take(&mut inner.pending_rpc);
                 for (_, tx) in waiters {
-                    let _ = tx.send(Err("Agy ACP process exited".to_string()));
+                    let _ = tx.send(Err(format!("{label_exit} ACP process exited")));
                 }
             }
         });
@@ -452,7 +514,7 @@ impl AgyAcpClient {
 
         if let Err(e) = init_res {
             self.reset().await;
-            return Err(format!("Agy ACP initialize failed: {e}"));
+            return Err(format!("{} ACP initialize failed: {e}", spec.label));
         }
         Ok(())
     }
@@ -473,11 +535,28 @@ impl AgyAcpClient {
                 };
                 if let Some(tx) = waiter {
                     if let Some(err) = val.get("error") {
-                        let msg = err
+                        let base_msg = err
                             .get("message")
                             .and_then(Value::as_str)
-                            .unwrap_or("Agy ACP error")
-                            .to_string();
+                            .unwrap_or("ACP error");
+                        let data_detail = err
+                            .get("data")
+                            .map(|d| match d {
+                                Value::String(s) => s.clone(),
+                                Value::Object(map) => map
+                                    .get("message")
+                                    .or_else(|| map.get("details"))
+                                    .and_then(Value::as_str)
+                                    .map(String::from)
+                                    .unwrap_or_else(|| serde_json::to_string(d).unwrap_or_default()),
+                                other => serde_json::to_string(other).unwrap_or_default(),
+                            })
+                            .unwrap_or_default();
+                        let msg = if !data_detail.is_empty() && !base_msg.contains(&data_detail) {
+                            format!("{base_msg}: {data_detail}")
+                        } else {
+                            base_msg.to_string()
+                        };
                         let _ = tx.send(Err(msg));
                     } else {
                         let _ = tx.send(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
@@ -487,12 +566,15 @@ impl AgyAcpClient {
             return;
         }
 
-        // Incoming RPC request from `agy acp` (e.g. `session/request_permission`)
+        // Incoming RPC request from ACP server (e.g. `session/request_permission`)
         if has_id && method.is_some() {
             let rpc_id = val.get("id").cloned().unwrap_or(Value::Null);
             if method.as_deref() == Some("session/request_permission") {
-                self.handle_permission_request(rpc_id, val.get("params").cloned().unwrap_or(Value::Null))
-                    .await;
+                self.handle_permission_request(
+                    rpc_id,
+                    val.get("params").cloned().unwrap_or(Value::Null),
+                )
+                .await;
             } else {
                 let _ = self
                     .write_json_line(&json!({
@@ -569,9 +651,7 @@ impl AgyAcpClient {
             }
         }
 
-        // Read the LIVE session permission mode and auto_approve flag so mid-turn
-        // changes in the header menu or tapping "Always allow" take effect immediately.
-        let risk = classify_agy_tool_risk(&name, &title, tool_call.and_then(|t| t.get("rawInput")));
+        let risk = classify_acp_tool_risk(&name, &title, tool_call.and_then(|t| t.get("rawInput")));
 
         let sink_info = {
             let inner = self.inner.lock().await;
@@ -591,6 +671,7 @@ impl AgyAcpClient {
             return;
         };
 
+        // Always read live permission_mode & auto_approve so mid-turn mode switches take effect immediately.
         let live_mode = db
             .get_session(&local_sid)
             .ok()
@@ -600,7 +681,8 @@ impl AgyAcpClient {
         let needs_ask = should_ask_permission(live_mode, live_auto, risk);
 
         if !needs_ask {
-            if let Some(allow) = pick_allow_option(&options, live_mode == PermissionMode::FullAccess) {
+            if let Some(allow) = pick_allow_option(&options, live_mode == PermissionMode::FullAccess)
+            {
                 let _ = self.respond_permission(rpc_id, &allow.option_id).await;
                 return;
             }
@@ -610,7 +692,7 @@ impl AgyAcpClient {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        let _ = tx.send(AgyAcpEvent::PermissionRequest {
+        let _ = tx.send(AcpEvent::PermissionRequest {
             rpc_id,
             rpc_id_str,
             title,
@@ -624,7 +706,10 @@ impl AgyAcpClient {
         let tx = {
             let inner = self.inner.lock().await;
             match inner.active_turn.as_ref() {
-                Some(t) if session_id.is_none() || session_id == Some(t.agy_session_id.as_str()) => {
+                Some(t)
+                    if session_id.is_none()
+                        || session_id == Some(t.external_session_id.as_str()) =>
+                {
                     t.tx.clone()
                 }
                 _ => return,
@@ -643,7 +728,7 @@ impl AgyAcpClient {
                     .and_then(Value::as_str)
                 {
                     if !text.is_empty() {
-                        let _ = tx.send(AgyAcpEvent::Thought(text.to_string()));
+                        let _ = tx.send(AcpEvent::Thought(text.to_string()));
                     }
                 }
             }
@@ -654,7 +739,7 @@ impl AgyAcpClient {
                     .and_then(Value::as_str)
                 {
                     if !text.is_empty() {
-                        let _ = tx.send(AgyAcpEvent::Text(text.to_string()));
+                        let _ = tx.send(AcpEvent::Text(text.to_string()));
                     }
                 }
             }
@@ -681,7 +766,11 @@ impl AgyAcpClient {
                 let status = update
                     .get("status")
                     .and_then(Value::as_str)
-                    .unwrap_or(if kind == "tool_call" { "in_progress" } else { "completed" })
+                    .unwrap_or(if kind == "tool_call" {
+                        "in_progress"
+                    } else {
+                        "completed"
+                    })
                     .to_string();
                 let tool_kind = update
                     .get("kind")
@@ -697,7 +786,7 @@ impl AgyAcpClient {
                     .or_else(|| update.get("content"))
                     .map(stringify_value)
                     .unwrap_or_default();
-                let _ = tx.send(AgyAcpEvent::Tool {
+                let _ = tx.send(AcpEvent::Tool {
                     id,
                     name,
                     title,
@@ -731,7 +820,7 @@ impl AgyAcpClient {
                         })
                         .collect();
                     if !parsed.is_empty() {
-                        let _ = tx.send(AgyAcpEvent::Plan(parsed));
+                        let _ = tx.send(AcpEvent::Plan(parsed));
                     }
                 }
             }
@@ -739,7 +828,7 @@ impl AgyAcpClient {
                 let used = update.get("used").and_then(Value::as_u64).unwrap_or(0);
                 let size = update.get("size").and_then(Value::as_u64).unwrap_or(0);
                 if used > 0 || size > 0 {
-                    let _ = tx.send(AgyAcpEvent::Usage { used, size });
+                    let _ = tx.send(AcpEvent::Usage { used, size });
                 }
             }
             _ => {}
@@ -748,11 +837,9 @@ impl AgyAcpClient {
 
     async fn ensure_session(
         self: &Arc<Self>,
-        local_session_id: &str,
+        existing_external_id: Option<&str>,
         cwd: &Path,
-        model_ref: &str,
-        thinking_level: &str,
-        mode: &str,
+        config: &AcpTurnConfig,
     ) -> Result<String, String> {
         let cwd_str = if cwd.is_dir() {
             cwd.to_string_lossy().to_string()
@@ -760,24 +847,24 @@ impl AgyAcpClient {
             self.paths.default_workspace().to_string_lossy().to_string()
         };
         let mcp_servers = acp_mcp_servers_json(&self.paths);
-        let mapped = load_mapped_agy_session(&self.paths, local_session_id);
 
-        let agy_sid = if let Some(ref existing) = mapped {
+        let ext_sid = if let Some(existing) = existing_external_id.filter(|s| !s.trim().is_empty())
+        {
             let already_loaded = {
                 let inner = self.inner.lock().await;
                 inner
                     .proc
                     .as_ref()
-                    .is_some_and(|p| p.loaded_sessions.contains(&existing.external_id))
+                    .is_some_and(|p| p.loaded_sessions.contains(existing))
             };
             if already_loaded {
-                existing.external_id.clone()
+                existing.to_string()
             } else {
                 let load_res = self
                     .send_rpc(
                         "session/load",
                         json!({
-                            "sessionId": existing.external_id,
+                            "sessionId": existing,
                             "cwd": cwd_str,
                             "mcpServers": mcp_servers
                         }),
@@ -788,56 +875,90 @@ impl AgyAcpClient {
                     Ok(_) => {
                         let mut inner = self.inner.lock().await;
                         if let Some(ref mut p) = inner.proc {
-                            p.loaded_sessions.insert(existing.external_id.clone());
+                            p.loaded_sessions.insert(existing.to_string());
                         }
-                        existing.external_id.clone()
+                        existing.to_string()
                     }
-                    Err(_) => {
-                        // Session missing on agy side — open a fresh session
-                        self.create_acp_session(local_session_id, &cwd_str, &mcp_servers)
-                            .await?
-                    }
+                    Err(_) => self.create_acp_session(&cwd_str, &mcp_servers).await?,
                 }
             }
         } else {
-            self.create_acp_session(local_session_id, &cwd_str, &mcp_servers)
-                .await?
+            self.create_acp_session(&cwd_str, &mcp_servers).await?
         };
 
-        // Apply selected model, thinking effort, and mode cleanly
-        let raw_model = resolve_agy_raw_model_id(&self.paths, model_ref, thinking_level);
-        let _ = self
-            .send_rpc(
-                "session/set_config_option",
-                json!({
-                    "sessionId": agy_sid,
-                    "configId": "model",
-                    "value": raw_model
-                }),
-                Duration::from_secs(15),
-            )
-            .await;
-
-        if mode == "plan" {
-            let _ = self
+        if let Some(ref model_id) = config.model_id {
+            let res = self
                 .send_rpc(
                     "session/set_config_option",
                     json!({
-                        "sessionId": agy_sid,
-                        "configId": "mode",
-                        "value": "plan"
+                        "sessionId": ext_sid,
+                        "configId": "model",
+                        "value": model_id
+                    }),
+                    Duration::from_secs(15),
+                )
+                .await;
+            if res.is_err() {
+                let _ = self
+                    .send_rpc(
+                        "session/set_model",
+                        json!({
+                            "sessionId": ext_sid,
+                            "modelId": model_id
+                        }),
+                        Duration::from_secs(15),
+                    )
+                    .await;
+            }
+        }
+
+        if let Some(ref mode_id) = config.mode_id {
+            let res = self
+                .send_rpc(
+                    "session/set_mode",
+                    json!({
+                        "sessionId": ext_sid,
+                        "modeId": mode_id
                     }),
                     Duration::from_secs(10),
                 )
                 .await;
+            if res.is_err() {
+                let _ = self
+                    .send_rpc(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": ext_sid,
+                            "configId": "mode",
+                            "value": mode_id
+                        }),
+                        Duration::from_secs(10),
+                    )
+                    .await;
+            }
         }
 
-        Ok(agy_sid)
+        if let Some(ref effort) = config.thought_level {
+            if !effort.trim().is_empty() && effort != "off" {
+                let _ = self
+                    .send_rpc(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": ext_sid,
+                            "configId": "thought_level",
+                            "value": effort
+                        }),
+                        Duration::from_secs(10),
+                    )
+                    .await;
+            }
+        }
+
+        Ok(ext_sid)
     }
 
     async fn create_acp_session(
         self: &Arc<Self>,
-        local_session_id: &str,
         cwd_str: &str,
         mcp_servers: &Value,
     ) -> Result<String, String> {
@@ -855,7 +976,7 @@ impl AgyAcpClient {
             .get("sessionId")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Missing sessionId in agy acp session/new response".to_string())?
+            .ok_or_else(|| "Missing sessionId in ACP session/new response".to_string())?
             .to_string();
         {
             let mut inner = self.inner.lock().await;
@@ -863,38 +984,42 @@ impl AgyAcpClient {
                 p.loaded_sessions.insert(sid.clone());
             }
         }
-        save_mapped_agy_session(&self.paths, local_session_id, &sid, 0);
         Ok(sid)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_turn(
         self: &Arc<Self>,
+        spec: &AcpLaunchSpec,
         local_session_id: &str,
+        existing_external_id: Option<&str>,
         cwd: &Path,
-        model_ref: &str,
-        thinking_level: &str,
-        mode: &str,
+        config: &AcpTurnConfig,
         prompt_text: &str,
         attachments: &[AttachmentRef],
         db: Arc<EngineDb>,
         fallback_perm_mode: PermissionMode,
         auto_approve: Arc<StdMutex<bool>>,
         mut cancel_rx: watch::Receiver<bool>,
-        event_tx: mpsc::UnboundedSender<AgyAcpEvent>,
-    ) -> Result<AgyTurnOutcome, String> {
-        let _guard = self.turn_lock.lock().await;
-        self.ensure_started(cwd).await?;
+        event_tx: mpsc::UnboundedSender<AcpEvent>,
+    ) -> Result<AcpTurnOutcome, String> {
+        if *cancel_rx.borrow() {
+            return Err("Cancelled".to_string());
+        }
 
-        let agy_sid = self
-            .ensure_session(local_session_id, cwd, model_ref, thinking_level, mode)
+        let _guard = self.turn_lock.lock().await;
+        self.ensure_started(spec, cwd).await?;
+
+        let ext_sid = self
+            .ensure_session(existing_external_id, cwd, config)
             .await?;
 
-        let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<AgyAcpEvent>();
+        let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<AcpEvent>();
         {
             let mut inner = self.inner.lock().await;
             inner.active_turn = Some(ActiveTurnSink {
                 local_session_id: local_session_id.to_string(),
-                agy_session_id: agy_sid.clone(),
+                external_session_id: ext_sid.clone(),
                 db,
                 fallback_perm_mode,
                 auto_approve,
@@ -903,7 +1028,13 @@ impl AgyAcpClient {
         }
 
         let started = Instant::now();
-        let outcome_acc = Arc::new(Mutex::new((AgyTurnOutcome::default(), None::<u64>)));
+        let outcome_acc = Arc::new(Mutex::new((
+            AcpTurnOutcome {
+                external_session_id: ext_sid.clone(),
+                ..AcpTurnOutcome::default()
+            },
+            None::<u64>,
+        )));
         let acc_c = Arc::clone(&outcome_acc);
         let fwd_tx = event_tx.clone();
         let collector = tokio::spawn(async move {
@@ -911,19 +1042,19 @@ impl AgyAcpClient {
                 {
                     let mut acc = acc_c.lock().await;
                     match &ev {
-                        AgyAcpEvent::Thought(t) => {
+                        AcpEvent::Thought(t) => {
                             if acc.1.is_none() {
                                 acc.1 = Some(started.elapsed().as_millis() as u64);
                             }
                             acc.0.thought.push_str(t);
                         }
-                        AgyAcpEvent::Text(t) => {
+                        AcpEvent::Text(t) => {
                             if acc.1.is_none() {
                                 acc.1 = Some(started.elapsed().as_millis() as u64);
                             }
                             acc.0.text.push_str(t);
                         }
-                        AgyAcpEvent::Usage { used, .. } => {
+                        AcpEvent::Usage { used, .. } => {
                             if *used > 0 {
                                 acc.0.input_tokens = *used;
                             }
@@ -939,7 +1070,7 @@ impl AgyAcpClient {
         let prompt_fut = self.send_rpc(
             "session/prompt",
             json!({
-                "sessionId": agy_sid,
+                "sessionId": ext_sid,
                 "prompt": prompt_blocks
             }),
             Duration::from_secs(30 * 60),
@@ -953,8 +1084,10 @@ impl AgyAcpClient {
                     let _ = self.write_json_line(&json!({
                         "jsonrpc": "2.0",
                         "method": "session/cancel",
-                        "params": { "sessionId": agy_sid }
+                        "params": { "sessionId": ext_sid }
                     })).await;
+                    // Give the server a brief moment to settle the cancelled turn before dropping.
+                    let _ = tokio::time::timeout(Duration::from_secs(3), &mut prompt_fut).await;
                     Err("Cancelled".to_string())
                 } else {
                     prompt_fut.await
@@ -976,13 +1109,25 @@ impl AgyAcpClient {
         match rpc_result {
             Ok(val) => {
                 if let Some(u) = val.get("usage") {
-                    if let Some(inp) = u.get("inputTokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64) {
+                    if let Some(inp) = u
+                        .get("inputTokens")
+                        .or_else(|| u.get("input_tokens"))
+                        .and_then(Value::as_u64)
+                    {
                         outcome.input_tokens = inp;
                     }
-                    if let Some(out) = u.get("outputTokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64) {
+                    if let Some(out) = u
+                        .get("outputTokens")
+                        .or_else(|| u.get("output_tokens"))
+                        .and_then(Value::as_u64)
+                    {
                         outcome.output_tokens = out;
                     }
-                    if let Some(cache) = u.get("cacheReadTokens").or_else(|| u.get("cache_read_tokens")).and_then(Value::as_u64) {
+                    if let Some(cache) = u
+                        .get("cacheReadTokens")
+                        .or_else(|| u.get("cache_read_tokens"))
+                        .and_then(Value::as_u64)
+                    {
                         outcome.cache_read_tokens = cache;
                     }
                 }
@@ -1065,11 +1210,11 @@ mod tests {
     #[test]
     fn risk_classification_handles_readonly_write_and_destructive() {
         assert_eq!(
-            classify_agy_tool_risk("read_file", "Read Cargo.toml", None),
+            classify_acp_tool_risk("read_file", "Read Cargo.toml", None),
             ToolRisk::ReadOnly
         );
         assert_eq!(
-            classify_agy_tool_risk(
+            classify_acp_tool_risk(
                 "execute",
                 "ls -la",
                 Some(&json!({ "CommandLine": "ls -la" }))
@@ -1077,16 +1222,24 @@ mod tests {
             ToolRisk::ReadOnly
         );
         assert_eq!(
-            classify_agy_tool_risk("edit_file", "Edit main.rs", None),
+            classify_acp_tool_risk("edit_file", "Edit main.rs", None),
             ToolRisk::WorkspaceWrite
         );
         assert_eq!(
-            classify_agy_tool_risk(
+            classify_acp_tool_risk(
                 "execute",
                 "rm -rf /",
                 Some(&json!({ "CommandLine": "rm -rf /" }))
             ),
             ToolRisk::Destructive
+        );
+        assert_eq!(
+            classify_acp_tool_risk(
+                "bash",
+                "git status",
+                Some(&json!({ "command": "git status" }))
+            ),
+            ToolRisk::ReadOnly
         );
     }
 

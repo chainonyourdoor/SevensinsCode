@@ -54,7 +54,7 @@ pub struct NativeEngine {
     pub db: Arc<EngineDb>,
     pub mcp: Arc<McpHub>,
     pub device_bridge: Arc<DeviceBridge>,
-    pub agy_acp: Arc<crate::agy_acp::AgyAcpClient>,
+    pub infinite_acp: Arc<crate::acp_client::AcpClient>,
     pub http: Client,
     pub events: broadcast::Sender<Value>,
     active_session_id: Arc<Mutex<Option<String>>>,
@@ -76,7 +76,7 @@ impl NativeEngine {
         let db = Arc::new(EngineDb::open(&paths.engine_db_file())?);
         let mcp = Arc::new(McpHub::new(paths.clone(), http.clone()));
         let device_bridge = Arc::new(DeviceBridge::new(events.clone()));
-        let agy_acp = crate::agy_acp::AgyAcpClient::new(paths.clone());
+        let infinite_acp = crate::acp_client::AcpClient::new(paths.clone());
         let prefs = load_daemon_prefs(&paths);
         let _ = crate::profiles::ensure_profiles_store(&paths);
         Ok(Arc::new(Self {
@@ -84,7 +84,7 @@ impl NativeEngine {
             db,
             mcp,
             device_bridge,
-            agy_acp,
+            infinite_acp,
             http,
             events,
             active_session_id: Arc::new(Mutex::new(None)),
@@ -527,14 +527,14 @@ impl NativeEngine {
                         if perm.tool_name.eq_ignore_ascii_case("ask_user") {
                             continue;
                         }
-                        let risk = crate::agy_acp::classify_agy_tool_risk(
+                        let risk = crate::acp_client::classify_acp_tool_risk(
                             &perm.tool_name,
                             &perm.tool_title,
                             serde_json::from_str::<Value>(&perm.tool_detail).ok().as_ref(),
                         );
                         if !crate::engine::runner::should_ask_permission(new_mode, false, risk) {
                             if let Some(allow) =
-                                crate::agy_acp::pick_allow_option(&perm.options, full_access)
+                                crate::acp_client::pick_allow_option(&perm.options, full_access)
                             {
                                 let _ = run
                                     .resolve_permission(&perm.rpc_id_str, &allow.option_id)
@@ -861,6 +861,7 @@ impl NativeEngine {
             db: Arc::clone(&self.db),
             mcp: Arc::clone(&self.mcp),
             device_bridge: Arc::clone(&self.device_bridge),
+            infinite_acp: Arc::clone(&self.infinite_acp),
             http: self.http.clone(),
             events: self.events.clone(),
             active_session_id: Arc::clone(&self.active_session_id),
@@ -951,6 +952,7 @@ impl NativeEngine {
             db: Arc::clone(&self.db),
             mcp: Arc::clone(&self.mcp),
             device_bridge: Arc::clone(&self.device_bridge),
+            infinite_acp: Arc::clone(&self.infinite_acp),
             http: self.http.clone(),
             events: self.events.clone(),
             active_session_id: Arc::clone(&self.active_session_id),
