@@ -1,6 +1,7 @@
 package com.sevensins.code.ui.chat
 
 import android.content.ClipData
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -11,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
@@ -110,8 +113,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalFocusManager
@@ -149,6 +155,8 @@ fun ChatScreen(
     chatDensity: ChatDensity,
     chatFontSizeSp: Float,
     codeFontSizeSp: Float,
+    draftText: String,
+    onDraftChange: (String) -> Unit,
     pendingAttachments: List<AttachmentItem>,
     improvingPrompt: Boolean,
     voiceDraftText: String?,
@@ -169,6 +177,7 @@ fun ChatScreen(
     onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProviders: () -> Unit,
+    onPickImage: () -> Unit,
     onPickAttachment: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onStartVoiceInput: () -> Unit,
@@ -191,7 +200,7 @@ fun ChatScreen(
     val scheme = MaterialTheme.colorScheme
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var input by remember { mutableStateOf("") }
+    val input = draftText
     var showModelSheet by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
@@ -213,14 +222,14 @@ fun ChatScreen(
 
     LaunchedEffect(failedDraft) {
         if (!failedDraft.isNullOrBlank()) {
-            input = if (input.isBlank()) failedDraft else "$failedDraft\n$input"
+            onDraftChange(if (draftText.isBlank()) failedDraft else "$failedDraft\n$draftText")
             onConsumeFailedDraft()
         }
     }
 
     LaunchedEffect(voiceDraftText) {
         if (!voiceDraftText.isNullOrBlank()) {
-            input = if (input.isBlank()) voiceDraftText else "$input $voiceDraftText"
+            onDraftChange(if (draftText.isBlank()) voiceDraftText else "$draftText $voiceDraftText")
             onConsumeVoiceDraft()
         }
     }
@@ -721,7 +730,7 @@ fun ChatScreen(
                     onSpeakText = onSpeakText,
                     onQuote = { snippet ->
                         val quoted = snippet.lines().take(3).joinToString("\n") { "> $it" }
-                        input = "$quoted\n\n$input"
+                        onDraftChange("$quoted\n\n$draftText")
                     }
                 )
             }
@@ -804,7 +813,7 @@ fun ChatScreen(
                 Column(modifier = Modifier.padding(vertical = 6.dp)) {
                     matchingSlash.forEach { cmd ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { input = "/${cmd.name} " }.padding(horizontal = 14.dp, vertical = 9.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { onDraftChange("/${cmd.name} ") }.padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("/${cmd.name}", fontFamily = JetBrainsMonoFamily, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = scheme.primary)
@@ -816,36 +825,77 @@ fun ChatScreen(
             }
         }
 
-        // Attachment Tray above composer
+        // Attachment Tray above composer (visual thumbnails for images, compact chips for files)
         if (pendingAttachments.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 pendingAttachments.forEach { att ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = scheme.secondaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.AttachFile, null, tint = scheme.onSecondaryContainer, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                att.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSecondaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 140.dp)
+                    val thumb = remember(att.id, att.localPreviewBytes) {
+                        att.localPreviewBytes?.let { decodeAttachmentThumbnail(it) }
+                    }
+                    if (thumb != null) {
+                        Box(modifier = Modifier.size(58.dp)) {
+                            Image(
+                                bitmap = thumb,
+                                contentDescription = att.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(scheme.surfaceContainerHighest)
                             )
-                            IconButton(onClick = { onRemoveAttachment(att.id) }, modifier = Modifier.size(22.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = scheme.onSecondaryContainer, modifier = Modifier.size(13.dp))
+                            Surface(
+                                onClick = { onRemoveAttachment(att.id) },
+                                shape = CircleShape,
+                                color = scheme.surface.copy(alpha = 0.86f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(20.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Remove image",
+                                        tint = scheme.onSurface,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = scheme.secondaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (att.mimeType.startsWith("image/", ignoreCase = true)) Icons.Rounded.Image else Icons.Rounded.AttachFile,
+                                    contentDescription = null,
+                                    tint = scheme.onSecondaryContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    att.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 140.dp)
+                                )
+                                IconButton(onClick = { onRemoveAttachment(att.id) }, modifier = Modifier.size(22.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = scheme.onSecondaryContainer, modifier = Modifier.size(13.dp))
+                                }
                             }
                         }
                     }
@@ -913,13 +963,18 @@ fun ChatScreen(
                         }
                         DropdownMenu(expanded = showPlusMenu, onDismissRequest = { showPlusMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("Attach file or image") },
+                                text = { Text("Attach photo") },
+                                leadingIcon = { Icon(Icons.Rounded.Image, null, Modifier.size(18.dp)) },
+                                onClick = { showPlusMenu = false; onPickImage() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Attach file") },
                                 leadingIcon = { Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp)) },
                                 onClick = { showPlusMenu = false; onPickAttachment() }
                             )
                             DropdownMenuItem(
                                 text = { Text("Slash commands (/)") },
-                                onClick = { showPlusMenu = false; input = "/" }
+                                onClick = { showPlusMenu = false; onDraftChange("/") }
                             )
                             DropdownMenuItem(
                                 text = { Text("New chat") },
@@ -975,7 +1030,7 @@ fun ChatScreen(
                         }
                         BasicTextField(
                             value = input,
-                            onValueChange = { input = it },
+                            onValueChange = onDraftChange,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                             cursorBrush = SolidColor(scheme.primary),
                             maxLines = 6,
@@ -988,7 +1043,7 @@ fun ChatScreen(
                         IconButton(
                             onClick = {
                                 if (!improvingPrompt) {
-                                    onImprovePrompt(input, activeMode) { improved -> input = improved }
+                                    onImprovePrompt(input, activeMode) { improved -> onDraftChange(improved) }
                                 }
                             },
                             modifier = Modifier.size(38.dp)
@@ -1026,7 +1081,7 @@ fun ChatScreen(
                         state.busy && !canSend -> {
                             FilledTonalIconButton(
                                 onClick = onCancelTurn,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = CircleShape,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = scheme.errorContainer,
                                     contentColor = scheme.onErrorContainer
@@ -1057,7 +1112,7 @@ fun ChatScreen(
                             FilledTonalIconButton(
                                 onClick = {
                                     val prompt = input
-                                    input = ""
+                                    onDraftChange("")
                                     onSendPrompt(prompt)
                                 },
                                 shape = CircleShape,
@@ -1739,3 +1794,15 @@ private fun ModelPickerBottomSheet(
         }
     }
 }
+
+private fun decodeAttachmentThumbnail(bytes: ByteArray, maxDim: Int = 256): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sample = 1
+    while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}.getOrNull()

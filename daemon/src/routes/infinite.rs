@@ -161,7 +161,7 @@ pub(super) async fn set_infinite_mode(
     Json(body): Json<InfiniteModeBody>,
 ) -> impl IntoResponse {
     let mode = body.mode.trim().to_ascii_uppercase();
-    if mode.is_empty() || !mode.bytes().all(|b| b.is_ascii_alphanumeric() || b == '_' || b == '-') {
+    if mode.is_empty() || !mode.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Invalid Infinite mode" })),

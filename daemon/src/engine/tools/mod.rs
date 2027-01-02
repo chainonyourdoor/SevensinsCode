@@ -553,7 +553,7 @@ pub fn all_tool_defs(read_only_only: bool) -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "browser_inspect".into(),
-            description: "Headless Linux browser automation: open and render DOM (Chromium/Playwright or HTTP fallback), capture PNG screenshot, or evaluate JS on a URL or localhost dev server.".into(),
+            description: "Headless Linux browser automation: open and render Markdown/DOM (Blood Browser, Chromium/Playwright, or HTTP fallback), capture PNG screenshot, or evaluate JS on a URL or localhost dev server.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

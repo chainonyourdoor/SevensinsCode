@@ -135,7 +135,8 @@ data class AttachmentItem(
     val mimeType: String,
     val size: Long = 0L,
     val kind: String = "file",
-    val previewUrl: String? = null
+    val previewUrl: String? = null,
+    val localPreviewBytes: ByteArray? = null
 )
 
 data class UsageSummaryData(

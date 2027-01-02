@@ -552,7 +552,8 @@ const LINUX_TOOLS_CATALOG: &[LinuxToolSpec] = &[
     LinuxToolSpec { id: "openssh", bin: "ssh", alt_bin: None, display_name: "OpenSSH Client", description: "Remote SSH workspace connections", pkg_manager: "apt", package_name: "openssh-client", alt_package: None, recommended: true },
     LinuxToolSpec { id: "gh", bin: "gh", alt_bin: None, display_name: "GitHub CLI (gh)", description: "PRs, issues & GitHub workflow CLI", pkg_manager: "apt", package_name: "gh", alt_package: None, recommended: false },
     LinuxToolSpec { id: "tmux", bin: "tmux", alt_bin: None, display_name: "tmux", description: "Persistent terminal multiplexer", pkg_manager: "apt", package_name: "tmux", alt_package: None, recommended: false },
-    LinuxToolSpec { id: "chromium", bin: "chromium", alt_bin: Some("chromium-browser"), display_name: "Chromium", description: "Headless browser DOM & screenshots", pkg_manager: "apt", package_name: "chromium", alt_package: Some("chromium-browser"), recommended: false },
+    LinuxToolSpec { id: "blood-browser", bin: "blood-browser", alt_bin: None, display_name: "Blood Browser", description: "26 MB single-file headless browser for AI agents (HTML, Markdown, JS, screenshots, MCP)", pkg_manager: "blood-browser", package_name: "blood-browser", alt_package: None, recommended: true },
+    LinuxToolSpec { id: "chromium", bin: "chromium", alt_bin: Some("chromium-browser"), display_name: "Chromium", description: "Headless browser DOM & screenshots (heavy apt package)", pkg_manager: "apt", package_name: "chromium", alt_package: Some("chromium-browser"), recommended: false },
     LinuxToolSpec { id: "playwright", bin: "playwright", alt_bin: None, display_name: "Playwright", description: "Headless browser JS automation", pkg_manager: "npm", package_name: "playwright", alt_package: None, recommended: false },
 ];
 
@@ -738,6 +739,34 @@ pub(super) async fn get_env_doctor(
                         cand_ver = latest;
                     }
                 }
+            } else if spec.pkg_manager == "blood-browser" {
+                if installed {
+                    if let Ok(o) = std::process::Command::new("sh")
+                        .args(["-lc", &format!("timeout 4 '{}' version 2>/dev/null || true", path)])
+                        .output()
+                    {
+                        let raw = String::from_utf8_lossy(&o.stdout);
+                        if let Some(tok) = raw
+                            .split_whitespace()
+                            .find(|s| s.chars().any(|c| c.is_ascii_digit()))
+                        {
+                            inst_ver = tok.trim_start_matches('v').to_string();
+                        }
+                    }
+                }
+                if check_updates {
+                    if let Ok(o) = std::process::Command::new("sh")
+                        .args(["-lc", "curl -fsSL --max-time 6 -H 'User-Agent: SevensinsCode' https://api.github.com/repos/context-dot-dev/blood-browser/releases/latest 2>/dev/null || true"])
+                        .output()
+                    {
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                            if let Some(tag) = val.get("tag_name").and_then(|v| v.as_str()) {
+                                cand_ver = tag.trim().trim_start_matches('v').to_string();
+                                has_update = installed && !inst_ver.is_empty() && !cand_ver.is_empty() && inst_ver != cand_ver;
+                            }
+                        }
+                    }
+                }
             }
 
             checks.push(json!({
@@ -879,6 +908,12 @@ pub(super) async fn run_env_tool_action(
             ("npm", "uninstall") => format!("npm uninstall -g {pkg_name} 2>&1"),
             ("npm", "update") => format!("npm install -g {pkg_name}@latest 2>&1"),
             ("npm", _) => format!("npm install -g {pkg_name} 2>&1"),
+            ("blood-browser", "uninstall") => {
+                "rm -f /usr/local/bin/blood-browser /usr/local/bin/.blood-browser-installer \"$HOME/.local/bin/blood-browser\" \"$HOME/.local/bin/.blood-browser-installer\" && echo 'Removed blood-browser'".to_string()
+            }
+            ("blood-browser", _) => {
+                "curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh -s -- --prefix /usr/local --update-mode off 2>&1".to_string()
+            }
             _ => format!("echo 'Unsupported manager' && exit 1"),
         };
 

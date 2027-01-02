@@ -787,6 +787,17 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
         }
     }
 
+    let blood_bin = ["blood-browser"]
+        .iter()
+        .find(|bin| {
+            std::process::Command::new("sh")
+                .args(["-lc", &format!("command -v {bin} >/dev/null 2>&1")])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+        .copied();
+
     let chromium_bin = ["chromium", "chromium-browser", "google-chrome"]
         .iter()
         .find(|bin| {
@@ -800,13 +811,6 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
 
     match action {
         "screenshot" => {
-            let Some(bin) = chromium_bin else {
-                return ToolExecResult::err(
-                    "web",
-                    title,
-                    "Headless Chromium is not installed in this Linux container. Install via `apt install chromium` or Playwright.",
-                );
-            };
             let rel_out = args
                 .get("output_path")
                 .and_then(Value::as_str)
@@ -819,6 +823,45 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
                 ctx.cwd.join(rel_out)
             };
             let out_str = out_path.to_string_lossy().to_string();
+
+            if let Some(bb) = blood_bin {
+                let status = tokio::process::Command::new(bb)
+                    .args(["screenshot", &url, "--full-page", "-o", &out_str])
+                    .output()
+                    .await;
+                match status {
+                    Ok(o) if o.status.success() && out_path.exists() => {
+                        let size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                        return ToolExecResult::ok(
+                            "web",
+                            title,
+                            format!("Saved screenshot via blood-browser to `{out_str}` ({size} bytes)."),
+                        );
+                    }
+                    Ok(o) if chromium_bin.is_none() => {
+                        return ToolExecResult::err(
+                            "web",
+                            title,
+                            format!(
+                                "blood-browser screenshot failed: {}",
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            ),
+                        );
+                    }
+                    Err(e) if chromium_bin.is_none() => {
+                        return ToolExecResult::err("web", title, format!("Failed running {bb}: {e}"));
+                    }
+                    _ => {}
+                }
+            }
+
+            let Some(bin) = chromium_bin else {
+                return ToolExecResult::err(
+                    "web",
+                    title,
+                    "No headless browser installed. Install Blood Browser (26 MB) or Chromium in Settings → Linux Tools.",
+                );
+            };
             let status = tokio::process::Command::new(bin)
                 .args([
                     "--headless=new",
@@ -852,6 +895,26 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
         }
         "eval" => {
             let script = args.get("script").and_then(Value::as_str).unwrap_or("document.title");
+            if let Some(bb) = blood_bin {
+                let out = tokio::process::Command::new(bb)
+                    .args(["eval", &url, "--script", script])
+                    .output()
+                    .await;
+                if let Ok(o) = out {
+                    if o.status.success() {
+                        return ToolExecResult::ok(
+                            "web",
+                            title,
+                            String::from_utf8_lossy(&o.stdout)
+                                .trim()
+                                .chars()
+                                .take(12_000)
+                                .collect::<String>(),
+                        );
+                    }
+                }
+            }
+
             let node_script = format!(
                 "const {{ chromium }} = require('playwright');\n\
                  (async () => {{\n\
@@ -879,7 +942,7 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
                     "web",
                     title,
                     format!(
-                        "Playwright eval failed (ensure `playwright` is installed in node): {}",
+                        "JS eval failed (install Blood Browser or Playwright in Settings → Linux Tools): {}",
                         String::from_utf8_lossy(&o.stderr).trim()
                     ),
                 ),
@@ -887,6 +950,26 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
             }
         }
         _ => {
+            // Prefer Blood Browser clean Markdown rendering when installed
+            if let Some(bb) = blood_bin {
+                if let Ok(o) = tokio::process::Command::new(bb)
+                    .args(["markdown", &url])
+                    .output()
+                    .await
+                {
+                    if o.status.success() {
+                        let md = String::from_utf8_lossy(&o.stdout);
+                        if !md.trim().is_empty() {
+                            let clipped: String = md.chars().take(16_000).collect();
+                            return ToolExecResult::ok(
+                                "web",
+                                title,
+                                format!("[Blood Browser rendered Markdown]\n{clipped}"),
+                            );
+                        }
+                    }
+                }
+            }
             // Render DOM via headless Chromium --dump-dom if available, else clean HTTP fetch fallback
             if let Some(bin) = chromium_bin {
                 if let Ok(o) = tokio::process::Command::new(bin)
@@ -929,7 +1012,7 @@ pub async fn browser_inspect(args: &Value, ctx: &ToolContext) -> ToolExecResult 
                     ToolExecResult::ok(
                         "web",
                         title,
-                        format!("[HTTP {status} fallback — install chromium/playwright for JS DOM rendering]\n{clipped}"),
+                        format!("[HTTP {status} fallback — install Blood Browser or Chromium in Linux Tools for JS DOM rendering]\n{clipped}"),
                     )
                 }
                 Err(e) => ToolExecResult::err("web", title, format!("Browser request failed: {e}")),

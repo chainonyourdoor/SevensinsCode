@@ -153,7 +153,7 @@ enum class SettingsPage(
     PRIVACY("Privacy & Security", "Hide app preview in Android Recents (FLAG_SECURE)", "Device & Privacy", Icons.Rounded.Lock, "privacy security flag secure screenshot recents"),
     BACKUP("Backup & Export", "Export or restore local settings & saved answers JSON", "Device & Privacy", Icons.Rounded.Backup, "backup export import json transfer restore"),
     CONTAINER("Container Setup", "Active container, storage mount, start & stop containers", "Linux Engine & Device", Icons.Rounded.Dns, "droidspaces container setup linux storage mount port root"),
-    LINUX_TOOLS("Linux Tools", "Install, update & manage Linux environment packages", "Linux Engine & Device", Icons.Rounded.Build, "linux tools packages apt npm doctor git rg fd jq python node cargo sqlite chromium playwright update install"),
+    LINUX_TOOLS("Linux Tools", "Install, update & manage Linux environment packages", "Linux Engine & Device", Icons.Rounded.Build, "linux tools packages apt npm doctor git rg fd jq python node cargo sqlite blood-browser browser chromium playwright update install"),
     DEBUG("Device Bridge & Debug", "Reverse-RPC status, usage stats & LLM request log", "Linux Engine & Device", Icons.Rounded.BugReport, "debug request log device bridge rpc tokens latency stats")
 }
 

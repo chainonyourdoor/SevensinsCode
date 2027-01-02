@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
@@ -85,6 +86,12 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             readAndUploadUri(uri)
         }
+    }
+
+    private val imagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(6)
+    ) { uris: List<Uri> ->
+        uris.forEach { readAndUploadUri(it) }
     }
 
     private val agyBackupLauncher = registerForActivityResult(
@@ -164,6 +171,11 @@ class MainActivity : ComponentActivity() {
                     voiceDraftText = spokenText,
                     isVoiceListening = listening,
                     onConsumeVoiceDraft = { voiceDraft.value = null },
+                    onPickImage = {
+                        imagePickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
                     onPickAttachment = { attachLauncher.launch(arrayOf("*/*")) },
                     onBackupAgyVault = { agyBackupLauncher.launch("sevensins-agy-accounts.zip") },
                     onRestoreAgyVault = { agyRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
@@ -295,6 +307,7 @@ private fun SevensinsCodeApp(
     voiceDraftText: String?,
     isVoiceListening: Boolean,
     onConsumeVoiceDraft: () -> Unit,
+    onPickImage: () -> Unit,
     onPickAttachment: () -> Unit,
     onBackupAgyVault: () -> Unit,
     onRestoreAgyVault: () -> Unit,
@@ -334,6 +347,7 @@ private fun SevensinsCodeApp(
     val requestLog by vm.requestLog.collectAsState()
     val deviceBridge by vm.deviceBridgeStatus.collectAsState()
     val pendingAttachments by vm.pendingAttachments.collectAsState()
+    val chatDraft by vm.chatDraft.collectAsState()
     val savedAnswers by vm.savedAnswers.collectAsState()
     val usageStats by vm.usageStats.collectAsState()
     val improvingPrompt by vm.improvingPrompt.collectAsState()
@@ -488,6 +502,8 @@ private fun SevensinsCodeApp(
                             chatDensity = prefs.chatDensity,
                             chatFontSizeSp = prefs.chatFontSizeSp,
                             codeFontSizeSp = prefs.codeFontSizeSp,
+                            draftText = chatDraft,
+                            onDraftChange = vm::updateChatDraft,
                             pendingAttachments = pendingAttachments,
                             improvingPrompt = improvingPrompt,
                             voiceDraftText = voiceDraftText,
@@ -537,6 +553,7 @@ private fun SevensinsCodeApp(
                                 initialSettingsPage = SettingsPage.MODELS
                                 vm.navigateTo(AppScreen.SETTINGS)
                             },
+                            onPickImage = onPickImage,
                             onPickAttachment = onPickAttachment,
                             onRemoveAttachment = vm::removePendingAttachment,
                             onStartVoiceInput = onStartVoiceInput,

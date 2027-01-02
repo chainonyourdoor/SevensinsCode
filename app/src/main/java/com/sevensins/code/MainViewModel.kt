@@ -162,6 +162,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingAttachments = MutableStateFlow<List<AttachmentItem>>(emptyList())
     val pendingAttachments: StateFlow<List<AttachmentItem>> = _pendingAttachments.asStateFlow()
 
+    private val _chatDraft = MutableStateFlow("")
+    val chatDraft: StateFlow<String> = _chatDraft.asStateFlow()
+
+    fun updateChatDraft(text: String) {
+        _chatDraft.value = text
+    }
+
     private val _savedAnswers = MutableStateFlow(prefsStore.loadSavedAnswers())
     val savedAnswers: StateFlow<List<SavedAnswerItem>> = _savedAnswers.asStateFlow()
 
@@ -430,7 +437,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             daemonClient.uploadAttachment(filename, mimeType, bytes)
                 .onSuccess { att ->
-                    _pendingAttachments.value = _pendingAttachments.value + att
+                    val withPreview = if (mimeType.startsWith("image/", ignoreCase = true)) {
+                        att.copy(localPreviewBytes = bytes)
+                    } else {
+                        att
+                    }
+                    _pendingAttachments.value = _pendingAttachments.value + withPreview
                     showToast("Attached ${att.name}")
                 }
                 .onFailure { showToast(it.message ?: "Attachment upload failed") }
