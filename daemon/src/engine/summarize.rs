@@ -155,7 +155,7 @@ fn render_len(messages: &[LlmMessage]) -> usize {
 }
 
 /// Keeps the head and tail of long text; errors usually sit at the end.
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let total = text.chars().count();
     if total <= max {
         return text.to_string();

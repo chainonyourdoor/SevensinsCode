@@ -912,6 +912,17 @@ fn opencode_permission_rules(auto_approve: bool, full_access: bool) -> Option<St
     Some(json!({ "permissions": rules }).to_string())
 }
 
+/// SIGINT makes `opencode run` cancel the session and its tools; a plain kill
+/// only removes the CLI and can leave the work running in its server.
+async fn interrupt_then_kill(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let _ = Command::new("kill").arg("-INT").arg(pid.to_string()).status().await;
+    }
+    if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+}
+
 pub async fn run_infinite_turn<F>(
     paths: &DaemonPaths,
     http: &Client,
@@ -1086,7 +1097,7 @@ where
                 biased;
                 _ = cancel_rx.changed() => {
                     if *cancel_rx.borrow() {
-                        let _ = child.kill().await;
+                        interrupt_then_kill(&mut child).await;
                         return Err("Cancelled".to_string());
                     }
                     continue;

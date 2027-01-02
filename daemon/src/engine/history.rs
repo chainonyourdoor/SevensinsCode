@@ -3,6 +3,7 @@
 
 use crate::engine::llm::{LlmContentPart, LlmMessage};
 use crate::engine::runner::build_user_parts;
+use crate::engine::summarize::clip;
 use crate::types::ChatMessage;
 use std::collections::HashMap;
 
@@ -77,7 +78,15 @@ pub fn build_llm_messages(
                     .map(|t| match t.kind.as_str() {
                         // Command reports are the reply itself.
                         "report" => t.raw_output.clone(),
-                        _ => format!("[tool {} ({}): {}]", t.name, t.status, t.title),
+                        // No stored transcript (external agents): keep what the card holds.
+                        _ => {
+                            let note = format!("[tool {} ({}): {}]", t.name, t.status, t.title);
+                            if t.raw_output.trim().is_empty() {
+                                note
+                            } else {
+                                format!("{note}\n{}", clip(&t.raw_output, 1500))
+                            }
+                        }
                     })
                     .collect();
                 if summary.is_empty() {

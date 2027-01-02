@@ -38,6 +38,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
@@ -723,6 +724,30 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             }
         });
 
+        // `opencode run` takes its rules at launch, so a stricter mode chosen
+        // mid-turn can only be honoured by stopping the turn.
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let stricter = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let (db, sid, stricter) = (Arc::clone(&params.db), sid.clone(), Arc::clone(&stricter));
+            let mut user = params.cancel_rx.clone();
+            tokio::spawn(async move {
+                while !*user.borrow() {
+                    tokio::select! {
+                        changed = user.changed() => if changed.is_err() { break },
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                            let live = db.get_session(&sid).ok().flatten()
+                                .map(|s| PermissionMode::from_str(&s.permission_mode));
+                            if live.is_some_and(|m| freedom(m) < freedom(perm_mode)) {
+                                stricter.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = stop_tx.send(true);
+            })
+        };
         let inf_res = crate::infinite::run_infinite_turn(
             &params.paths,
             &params.http,
@@ -734,13 +759,21 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             &att_paths,
             is_auto && !is_plan_mode,
             perm_mode == PermissionMode::FullAccess && !is_plan_mode,
-            params.cancel_rx.clone(),
+            stop_rx,
             move |ch| {
                 let _ = chunk_tx.send(ch);
             },
         )
         .await;
         let _ = forwarder.await;
+        watcher.abort();
+        let inf_res = inf_res.map_err(|e| {
+            if stricter.load(Ordering::Relaxed) {
+                "Stopped because the permission mode became stricter. Send again to continue.".to_string()
+            } else {
+                e
+            }
+        });
 
         let turn_error = match inf_res {
             Ok(out) => {
@@ -1835,6 +1868,14 @@ async fn commit_tool_outcome(
         is_error: !res.ok,
     });
     save_transcript(&params.db, sid, assistant_id, llm_history);
+}
+
+fn freedom(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::ConfirmAll | PermissionMode::ConfirmRisky => 0,
+        PermissionMode::FullAuto => 1,
+        PermissionMode::FullAccess => 2,
+    }
 }
 
 /// A finished turn must not leave tools looking busy (cancel, error, denial).
