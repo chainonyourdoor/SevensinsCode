@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,8 +100,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.movableContentOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -122,6 +121,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalFocusManager
@@ -228,6 +229,7 @@ fun ChatScreen(
     var wasImeVisible by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
         if (wasImeVisible && !imeVisible && input.isEmpty() && pendingAttachments.isEmpty()) {
+            delay(120L)
             focusManager.clearFocus()
         }
         wasImeVisible = imeVisible
@@ -881,50 +883,6 @@ fun ChatScreen(
             label = "composerShimmerPhase"
         )
 
-        // Keep BasicTextField mounted across collapsed <-> expanded transitions without dropping IME focus.
-        val latestInput = rememberUpdatedState(input)
-        val latestVoice = rememberUpdatedState(isVoiceListening)
-        val latestBusy = rememberUpdatedState(state.busy)
-        val latestExpanded = rememberUpdatedState(composerExpanded)
-        val latestOnDraftChange = rememberUpdatedState(onDraftChange)
-        val inputFieldSlot = remember {
-            movableContentOf<Modifier> { fieldModifier ->
-                val curScheme = MaterialTheme.colorScheme
-                val curInput = latestInput.value
-                val curVoice = latestVoice.value
-                val curBusy = latestBusy.value
-                val curExpanded = latestExpanded.value
-                Box(
-                    modifier = fieldModifier,
-                    contentAlignment = if (curExpanded) Alignment.TopStart else Alignment.CenterStart
-                ) {
-                    if (curInput.isEmpty()) {
-                        Text(
-                            text = when {
-                                curVoice -> "Listening… tap mic to stop"
-                                curBusy -> "Queue message"
-                                else -> "Message…"
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (curVoice) curScheme.primary else curScheme.onSurfaceVariant
-                        )
-                    }
-                    BasicTextField(
-                        value = curInput,
-                        onValueChange = { latestOnDraftChange.value(it) },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = curScheme.onSurface),
-                        cursorBrush = SolidColor(curScheme.primary),
-                        minLines = 1,
-                        maxLines = if (curExpanded) 8 else 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(composerFocusRequester)
-                            .onFocusChanged { isComposerFocused = it.isFocused }
-                    )
-                }
-            }
-        }
-
         val canSend = input.isNotBlank() || pendingAttachments.isNotEmpty()
         val plusActionButton: @Composable () -> Unit = {
             Box {
@@ -1089,67 +1047,65 @@ fun ChatScreen(
                         phase = { outlinePhase }
                     )
             ) {
-                if (composerExpanded) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (pendingAttachments.isNotEmpty() || attachmentUploading) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                pendingAttachments.forEach { att ->
-                                    if (att.isVisualMedia) {
-                                        AttachmentThumbnailTile(
-                                            attachment = att,
-                                            modifier = Modifier.size(76.dp),
-                                            cornerRadius = 15.dp,
-                                            retryKey = state.connected,
-                                            onClick = { viewerTarget = att to true },
-                                            onRemove = { onRemoveAttachment(att.id) }
-                                        )
-                                    } else {
-                                        AttachmentFilePill(
-                                            attachment = att,
-                                            onClick = { viewerTarget = att to true },
-                                            onRemove = { onRemoveAttachment(att.id) }
-                                        )
-                                    }
-                                }
-                                if (attachmentUploading) {
-                                    Surface(
-                                        shape = RoundedCornerShape(15.dp),
-                                        color = scheme.surfaceContainerHighest,
-                                        modifier = Modifier.size(76.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                strokeWidth = 2.dp,
-                                                color = scheme.primary
+                // Single unified Layout keeps BasicTextField permanently mounted in the same slot
+                // (never detached/moved across branches), so Android IME focus & keyboard stay 100% solid.
+                Layout(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (composerExpanded) 10.dp else 8.dp,
+                            vertical = if (composerExpanded) 10.dp else 8.dp
+                        ),
+                    content = {
+                        Box(modifier = Modifier.layoutId("attachments")) {
+                            if (pendingAttachments.isNotEmpty() || attachmentUploading) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    pendingAttachments.forEach { att ->
+                                        if (att.isVisualMedia) {
+                                            AttachmentThumbnailTile(
+                                                attachment = att,
+                                                modifier = Modifier.size(76.dp),
+                                                cornerRadius = 15.dp,
+                                                retryKey = state.connected,
+                                                onClick = { viewerTarget = att to true },
+                                                onRemove = { onRemoveAttachment(att.id) }
                                             )
+                                        } else {
+                                            AttachmentFilePill(
+                                                attachment = att,
+                                                onClick = { viewerTarget = att to true },
+                                                onRemove = { onRemoveAttachment(att.id) }
+                                            )
+                                        }
+                                    }
+                                    if (attachmentUploading) {
+                                        Surface(
+                                            shape = RoundedCornerShape(15.dp),
+                                            color = scheme.surfaceContainerHighest,
+                                            modifier = Modifier.size(76.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = scheme.primary
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        inputFieldSlot(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 34.dp)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.layoutId("plus"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             plusActionButton()
@@ -1163,35 +1119,96 @@ fun ChatScreen(
                                     DotLoading(dotSize = 3.5.dp, color = scheme.primary.copy(alpha = 0.85f))
                                 }
                             }
-                            Spacer(Modifier.weight(1f))
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .layoutId("input")
+                                .heightIn(min = if (composerExpanded) 36.dp else 40.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                }
+                                .padding(
+                                    horizontal = if (composerExpanded) 6.dp else 12.dp,
+                                    vertical = if (composerExpanded) 4.dp else 8.dp
+                                ),
+                            contentAlignment = if (composerExpanded) Alignment.TopStart else Alignment.CenterStart
+                        ) {
+                            if (input.isEmpty()) {
+                                Text(
+                                    text = when {
+                                        isVoiceListening -> "Listening… tap mic to stop"
+                                        state.busy -> "Queue message"
+                                        else -> "Message…"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isVoiceListening) scheme.primary else scheme.onSurfaceVariant
+                                )
+                            }
+                            BasicTextField(
+                                value = input,
+                                onValueChange = onDraftChange,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                                cursorBrush = SolidColor(scheme.primary),
+                                minLines = 1,
+                                maxLines = if (composerExpanded) 8 else 1,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(composerFocusRequester)
+                                    .onFocusChanged { isComposerFocused = it.isFocused }
+                            )
+                        }
+
+                        Box(modifier = Modifier.layoutId("trailing")) {
                             trailingActionButtons()
                         }
                     }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        plusActionButton()
-                        if (state.busy && input.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .height(40.dp)
-                                    .padding(start = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                DotLoading(dotSize = 3.5.dp, color = scheme.primary.copy(alpha = 0.85f))
+                ) { measurables, constraints ->
+                    val maxW = constraints.maxWidth.coerceAtLeast(0)
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val rowGapPx = 8.dp.roundToPx()
+
+                    val attPlaceable = measurables.first { it.layoutId == "attachments" }.measure(loose.copy(maxWidth = maxW))
+                    val plusPlaceable = measurables.first { it.layoutId == "plus" }.measure(loose)
+                    val trailingPlaceable = measurables.first { it.layoutId == "trailing" }.measure(loose)
+                    val inputMeasurable = measurables.first { it.layoutId == "input" }
+
+                    if (composerExpanded) {
+                        val inputPlaceable = inputMeasurable.measure(loose.copy(minWidth = maxW, maxWidth = maxW))
+                        val attSectionH = if (attPlaceable.height > 0) attPlaceable.height + rowGapPx else 0
+                        val actionsH = maxOf(plusPlaceable.height, trailingPlaceable.height)
+                        val totalH = attSectionH + inputPlaceable.height + rowGapPx + actionsH
+
+                        layout(maxW, totalH) {
+                            if (attPlaceable.height > 0) {
+                                attPlaceable.placeRelative(0, 0)
                             }
+                            val inputY = attSectionH
+                            inputPlaceable.placeRelative(0, inputY)
+                            val actionsY = inputY + inputPlaceable.height + rowGapPx
+                            plusPlaceable.placeRelative(0, actionsY + (actionsH - plusPlaceable.height) / 2)
+                            trailingPlaceable.placeRelative(
+                                (maxW - trailingPlaceable.width).coerceAtLeast(0),
+                                actionsY + (actionsH - trailingPlaceable.height) / 2
+                            )
                         }
-                        inputFieldSlot(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                        trailingActionButtons()
+                    } else {
+                        val availInputW = (maxW - plusPlaceable.width - trailingPlaceable.width).coerceAtLeast(0)
+                        val inputPlaceable = inputMeasurable.measure(loose.copy(minWidth = availInputW, maxWidth = availInputW))
+                        val totalH = maxOf(plusPlaceable.height, inputPlaceable.height, trailingPlaceable.height)
+
+                        layout(maxW, totalH) {
+                            plusPlaceable.placeRelative(0, (totalH - plusPlaceable.height) / 2)
+                            inputPlaceable.placeRelative(plusPlaceable.width, (totalH - inputPlaceable.height) / 2)
+                            trailingPlaceable.placeRelative(
+                                (maxW - trailingPlaceable.width).coerceAtLeast(0),
+                                (totalH - trailingPlaceable.height) / 2
+                            )
+                        }
                     }
                 }
             }
