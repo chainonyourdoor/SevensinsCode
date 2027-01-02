@@ -232,6 +232,18 @@ fn is_allow_like(opt: &PermissionOption) -> bool {
 
 /// Picks the safest allow option for auto-approval. Prefers one-off grants (`allow_once`)
 /// so a single auto-approved call never permanently silences future destructive prompts.
+/// "Always allow" is remembered by the engine only. Passing it on would let the
+/// external agent stop asking even after the user picks a stricter mode.
+pub(crate) fn once_only(options: &[PermissionOption], chosen: String) -> String {
+    let picked_grant = options
+        .iter()
+        .any(|o| o.option_id == chosen && !is_reject_option(o));
+    match pick_allow_option(options, false) {
+        Some(once) if picked_grant => once.option_id.clone(),
+        _ => chosen,
+    }
+}
+
 pub(crate) fn pick_allow_option(
     options: &[PermissionOption],
     full_access: bool,

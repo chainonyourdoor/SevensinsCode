@@ -55,6 +55,7 @@ pub struct NativeEngine {
     pub mcp: Arc<McpHub>,
     pub device_bridge: Arc<DeviceBridge>,
     pub infinite_acp: Arc<crate::acp_client::AcpClient>,
+    pub agy_acp: Arc<crate::acp_client::AcpClient>,
     pub http: Client,
     pub events: broadcast::Sender<Value>,
     active_session_id: Arc<Mutex<Option<String>>>,
@@ -77,6 +78,7 @@ impl NativeEngine {
         let mcp = Arc::new(McpHub::new(paths.clone(), http.clone()));
         let device_bridge = Arc::new(DeviceBridge::new(events.clone()));
         let infinite_acp = crate::acp_client::AcpClient::new(paths.clone());
+        let agy_acp = crate::acp_client::AcpClient::new(paths.clone());
         let prefs = load_daemon_prefs(&paths);
         let _ = crate::profiles::ensure_profiles_store(&paths);
         Ok(Arc::new(Self {
@@ -85,6 +87,7 @@ impl NativeEngine {
             mcp,
             device_bridge,
             infinite_acp,
+            agy_acp,
             http,
             events,
             active_session_id: Arc::new(Mutex::new(None)),
@@ -862,6 +865,7 @@ impl NativeEngine {
             mcp: Arc::clone(&self.mcp),
             device_bridge: Arc::clone(&self.device_bridge),
             infinite_acp: Arc::clone(&self.infinite_acp),
+            agy_acp: Arc::clone(&self.agy_acp),
             http: self.http.clone(),
             events: self.events.clone(),
             active_session_id: Arc::clone(&self.active_session_id),
@@ -953,6 +957,7 @@ impl NativeEngine {
             mcp: Arc::clone(&self.mcp),
             device_bridge: Arc::clone(&self.device_bridge),
             infinite_acp: Arc::clone(&self.infinite_acp),
+            agy_acp: Arc::clone(&self.agy_acp),
             http: self.http.clone(),
             events: self.events.clone(),
             active_session_id: Arc::clone(&self.active_session_id),

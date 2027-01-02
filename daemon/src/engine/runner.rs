@@ -114,6 +114,7 @@ pub struct RunParams {
     pub mcp: Arc<McpHub>,
     pub device_bridge: Arc<DeviceBridge>,
     pub infinite_acp: Arc<crate::acp_client::AcpClient>,
+    pub agy_acp: Arc<crate::acp_client::AcpClient>,
     pub http: Client,
     pub events: broadcast::Sender<Value>,
     pub active_session_id: Arc<Mutex<Option<String>>>,
@@ -183,6 +184,449 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         live.push(assistant_msg.clone());
     }
     let _ = params.db.upsert_message(&sid, assistant_seq, &assistant_msg);
+
+    // Route Agy Account models through persistent `agy acp` (with shared profile, memory,
+    // cross-model handoff, multimodal attachments, interactive permissions & undo checkpoints!)
+    if effective_model_ref.starts_with(&format!("{}/", crate::agy::AGY_PROVIDER_ID)) {
+        let latest_attachments: Vec<AttachmentRef> = initial_ui_msgs
+            .iter()
+            .rev()
+            .find(|m| m.role == "USER")
+            .map(|m| m.attachments.clone())
+            .unwrap_or_default();
+
+        let last_synced = crate::agy::load_mapped_agy_session(&params.paths, &sid)
+            .map(|m| m.last_synced_msg_count)
+            .unwrap_or(0);
+        let enriched_prompt = build_external_prompt_with_handoff(
+            &params.paths,
+            &params.db,
+            &session,
+            &cwd_path,
+            &initial_ui_msgs,
+            last_synced,
+            &latest_user_text,
+        );
+        let before_snap = snapshot_workspace_files(&cwd_path);
+
+        let events_c = params.events.clone();
+        let active_sid_c = Arc::clone(&params.active_session_id);
+        let sid_c = sid.clone();
+        let run_c = Arc::clone(&params.run);
+        let aid_c = assistant_id.clone();
+        let agy_acp_c = Arc::clone(&params.agy_acp);
+
+        if active_sid_c.lock().await.as_deref() == Some(sid.as_str()) {
+            let clean_agy = effective_model_ref
+                .strip_prefix(&format!("{}/", crate::agy::AGY_PROVIDER_ID))
+                .unwrap_or(&effective_model_ref);
+            let _ = events_c.send(json!({
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "status",
+                    "phase": format!("Connecting to {clean_agy}…"),
+                    "detail": "Agy ACP runtime",
+                    "tone": "working"
+                }
+            }));
+        }
+
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel::<crate::acp_client::AcpEvent>();
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = acp_rx.recv().await {
+                let is_viewed = active_sid_c.lock().await.as_deref() == Some(sid_c.as_str());
+                match ev {
+                    crate::acp_client::AcpEvent::Thought(t) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.thought.push_str(&t);
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "agent_thought_chunk",
+                                    "content": { "type": "text", "text": t }
+                                }
+                            }));
+                        }
+                    }
+                    crate::acp_client::AcpEvent::Text(t) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.text.push_str(&t);
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": t }
+                                }
+                            }));
+                        }
+                    }
+                    crate::acp_client::AcpEvent::Tool {
+                        id,
+                        name,
+                        title,
+                        status,
+                        kind,
+                        raw_input,
+                        raw_output,
+                    } => {
+                        let tc = ToolCallState {
+                            tool_call_id: id.clone(),
+                            name: name.clone(),
+                            title: title.clone(),
+                            status: status.clone(),
+                            kind: kind.clone(),
+                            raw_input: raw_input.clone(),
+                            raw_output: raw_output.clone(),
+                        };
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                if let Some(slot) = m.tools.iter_mut().find(|x| x.tool_call_id == id) {
+                                    *slot = tc;
+                                } else {
+                                    m.tools.push(tc);
+                                }
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": id,
+                                    "name": name,
+                                    "title": title,
+                                    "status": status,
+                                    "kind": kind,
+                                    "rawInput": raw_input,
+                                    "rawOutput": raw_output
+                                }
+                            }));
+                        }
+                    }
+                    crate::acp_client::AcpEvent::Plan(entries) => {
+                        {
+                            let mut live = run_c.live_messages.lock().await;
+                            if let Some(m) = live.iter_mut().find(|m| m.id == aid_c) {
+                                m.plan = entries.clone();
+                            }
+                        }
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "plan",
+                                    "entries": entries
+                                }
+                            }));
+                        }
+                    }
+                    crate::acp_client::AcpEvent::Usage { used, size } => {
+                        if is_viewed && size > 0 {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "usage_update",
+                                    "used": used,
+                                    "size": size
+                                }
+                            }));
+                        }
+                    }
+                    crate::acp_client::AcpEvent::PermissionRequest {
+                        rpc_id,
+                        rpc_id_str,
+                        title,
+                        name,
+                        detail,
+                        options,
+                    } => {
+                        let perm = PendingPermission {
+                            rpc_id: rpc_id.clone(),
+                            rpc_id_str: rpc_id_str.clone(),
+                            session_id: sid_c.clone(),
+                            tool_title: title,
+                            tool_name: name,
+                            tool_detail: detail,
+                            options,
+                            created_at: chrono::Utc::now().timestamp_millis(),
+                        };
+                        let (tx, rx) = oneshot::channel::<String>();
+                        run_c
+                            .pending_permissions
+                            .lock()
+                            .await
+                            .insert(rpc_id_str.clone(), perm.clone());
+                        run_c
+                            .permission_waiters
+                            .lock()
+                            .await
+                            .insert(rpc_id_str.clone(), tx);
+                        if is_viewed {
+                            let _ = events_c.send(json!({
+                                "type": "permission_request",
+                                "permission": perm
+                            }));
+                        }
+                        let agy_acp_reply = Arc::clone(&agy_acp_c);
+                        let offered = perm.options.clone();
+                        let ev_reply = events_c.clone();
+                        let rid_reply = rpc_id_str.clone();
+                        tokio::spawn(async move {
+                            let chosen = rx.await.unwrap_or_else(|_| "reject".to_string());
+                            let chosen = crate::acp_client::once_only(&offered, chosen);
+                            let _ = agy_acp_reply.respond_permission(rpc_id, &chosen).await;
+                            let _ = ev_reply.send(json!({
+                                "type": "permission_resolved",
+                                "rpc_id": rid_reply
+                            }));
+                        });
+                    }
+                }
+            }
+        });
+
+        let acp_res = match crate::agy::find_agy_binary(&params.paths) {
+            None => Err("Antigravity CLI (agy) is not installed in this container".to_string()),
+            Some(binary) => {
+                let spec = crate::acp_client::AcpLaunchSpec {
+                    label: "Agy".to_string(),
+                    binary,
+                    args: vec!["acp".to_string()],
+                    env: crate::agy::agy_cmd_env(&params.paths.home_dir),
+                };
+                let config = crate::acp_client::AcpTurnConfig {
+                    model_id: Some(crate::agy::resolve_agy_raw_model_id(
+                        &params.paths,
+                        &effective_model_ref,
+                        thinking.as_str(),
+                    )),
+                    mode_id: is_plan_mode.then(|| "plan".to_string()),
+                    thought_level: None,
+                };
+                let external = crate::agy::load_mapped_agy_session(&params.paths, &sid);
+                params
+                    .agy_acp
+                    .run_turn(
+                        &spec,
+                        &sid,
+                        external.as_ref().map(|m| m.external_id.as_str()),
+                        &cwd_path,
+                        &config,
+                        &enriched_prompt,
+                        &latest_attachments,
+                        Arc::clone(&params.db),
+                        perm_mode,
+                        Arc::clone(&params.auto_approve),
+                        params.cancel_rx.clone(),
+                        acp_tx,
+                    )
+                    .await
+                    .map(|out| {
+                        crate::agy::save_mapped_agy_session(
+                            &params.paths,
+                            &sid,
+                            &out.external_session_id,
+                            last_synced,
+                        );
+                        crate::agy::AgyTurnOutcome {
+                            text: out.text,
+                            thought: out.thought,
+                            input_tokens: out.input_tokens,
+                            output_tokens: out.output_tokens,
+                            cache_read_tokens: out.cache_read_tokens,
+                            duration_ms: out.duration_ms,
+                            first_token_ms: out.first_token_ms,
+                        }
+                    })
+            }
+        };
+        let _ = forwarder.await;
+
+        // Clean up any dangling ACP permission prompts on turn exit/cancel
+        {
+            params.run.pending_permissions.lock().await.clear();
+            params.run.permission_waiters.lock().await.clear();
+        }
+
+        // Transparent fallback to headless stream-json ONLY if persistent ACP failed before streaming
+        let agy_res = match acp_res {
+            Ok(out) => Ok(out),
+            Err(acp_err) if !acp_err.eq_ignore_ascii_case("Cancelled") => {
+                let already_streamed = {
+                    let live = params.run.live_messages.lock().await;
+                    live.iter()
+                        .find(|m| m.id == assistant_id)
+                        .is_some_and(|m| !m.text.is_empty() || !m.tools.is_empty())
+                };
+                if already_streamed {
+                    Err(acp_err)
+                } else {
+                    let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
+                    let events_fb = params.events.clone();
+                    let run_fb = Arc::clone(&params.run);
+                    let aid_fb = assistant_id.clone();
+                    let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<crate::agy::AgyStreamChunk>();
+                    let fb_fwd = tokio::spawn(async move {
+                        while let Some(ch) = chunk_rx.recv().await {
+                            match ch {
+                                crate::agy::AgyStreamChunk::Thought(t) => {
+                                    {
+                                        let mut live = run_fb.live_messages.lock().await;
+                                        if let Some(m) = live.iter_mut().find(|m| m.id == aid_fb) {
+                                            m.thought.push_str(&t);
+                                        }
+                                    }
+                                    if is_viewed {
+                                        let _ = events_fb.send(json!({
+                                            "type": "update",
+                                            "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }
+                                        }));
+                                    }
+                                }
+                                crate::agy::AgyStreamChunk::Text(t) => {
+                                    {
+                                        let mut live = run_fb.live_messages.lock().await;
+                                        if let Some(m) = live.iter_mut().find(|m| m.id == aid_fb) {
+                                            m.text.push_str(&t);
+                                        }
+                                    }
+                                    if is_viewed {
+                                        let _ = events_fb.send(json!({
+                                            "type": "update",
+                                            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }
+                                        }));
+                                    }
+                                }
+                                crate::agy::AgyStreamChunk::Tool { id, name, title, status, raw_input, raw_output } => {
+                                    let tc = ToolCallState {
+                                        tool_call_id: id.clone(), name: name.clone(), title: title.clone(),
+                                        status: status.clone(), kind: "tool".to_string(),
+                                        raw_input: raw_input.clone(), raw_output: raw_output.clone(),
+                                    };
+                                    {
+                                        let mut live = run_fb.live_messages.lock().await;
+                                        if let Some(m) = live.iter_mut().find(|m| m.id == aid_fb) {
+                                            if let Some(slot) = m.tools.iter_mut().find(|x| x.tool_call_id == id) {
+                                                *slot = tc;
+                                            } else {
+                                                m.tools.push(tc);
+                                            }
+                                        }
+                                    }
+                                    if is_viewed {
+                                        let _ = events_fb.send(json!({
+                                            "type": "update",
+                                            "update": {
+                                                "sessionUpdate": "tool_call_update",
+                                                "toolCallId": id, "name": name, "title": title,
+                                                "status": status, "kind": "tool",
+                                                "rawInput": raw_input, "rawOutput": raw_output
+                                            }
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    let live_perm = params
+                        .db
+                        .get_session(&sid)
+                        .ok()
+                        .flatten()
+                        .map_or(perm_mode, |s| PermissionMode::from_str(&s.permission_mode));
+                    let fb_res = crate::agy::run_agy_turn(
+                        &params.paths,
+                        &sid,
+                        &cwd_path,
+                        &effective_model_ref,
+                        thinking.as_str(),
+                        &session.mode,
+                        &enriched_prompt,
+                        live_perm == PermissionMode::FullAccess,
+                        params.cancel_rx.clone(),
+                        move |ch| {
+                            let _ = chunk_tx.send(ch);
+                        },
+                    )
+                    .await;
+                    let _ = fb_fwd.await;
+                    fb_res
+                }
+            }
+            Err(cancelled) => Err(cancelled),
+        };
+
+        let turn_error = match agy_res {
+            Ok(out) => {
+                session.total_input_tokens = session.total_input_tokens.saturating_add(out.input_tokens);
+                session.total_output_tokens = session.total_output_tokens.saturating_add(out.output_tokens);
+                session.total_cache_read = session.total_cache_read.saturating_add(out.cache_read_tokens);
+                session.context_used = out.input_tokens.saturating_add(out.cache_read_tokens);
+                let _ = params.db.record_usage(&UsageEntry {
+                    session_id: sid.clone(),
+                    provider_id: crate::agy::AGY_PROVIDER_ID.to_string(),
+                    model_id: effective_model_ref
+                        .strip_prefix(&format!("{}/", crate::agy::AGY_PROVIDER_ID))
+                        .unwrap_or(&effective_model_ref)
+                        .to_string(),
+                    input_tokens: out.input_tokens,
+                    output_tokens: out.output_tokens,
+                    cache_read_tokens: out.cache_read_tokens,
+                    duration_ms: out.duration_ms,
+                    first_token_ms: out.first_token_ms,
+                    status: "ok".to_string(),
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                });
+                crate::agy::update_mapped_agy_sync_count(
+                    &params.paths,
+                    &sid,
+                    initial_ui_msgs.len() + 1,
+                );
+                None
+            }
+            Err(e) => Some(e),
+        };
+
+        record_external_checkpoints(&params.db, &sid, &assistant_id, &cwd_path, &before_snap);
+        finalize_turn_skill_proposals(
+            &params.paths,
+            &sid,
+            &params.run,
+            &assistant_id,
+            &params.events,
+        )
+        .await;
+
+        {
+            let mut live = params.run.live_messages.lock().await;
+            if let Some(m) = live.iter_mut().find(|m| m.id == assistant_id) {
+                m.streaming = false;
+                settle_unfinished_tools(m);
+                if let Some(ref err) = turn_error {
+                    m.error = Some(err.clone());
+                }
+            }
+        }
+        persist_live_assistant(&params.db, &sid, assistant_seq, &params.run, &assistant_id).await;
+        session.updated_at = chrono::Utc::now().timestamp_millis();
+        let _ = params.db.update_session_progress(&session);
+
+        return match turn_error {
+            Some(err) => Err(err),
+            None => Ok(session),
+        };
+    }
 
     // Route OpenCode Infinite free models through persistent `opencode acp --standalone`
     // over `infinite-sidecar`'s rotating gate (with live interactive permission cards,
@@ -393,6 +837,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             "permission": perm
                         }));
                         let acp_resp = Arc::clone(&acp_c);
+                        let offered = perm.options.clone();
                         let run_resp = Arc::clone(&run_c);
                         let events_resp = events_c.clone();
                         let mut cancel_wait = cancel_c.clone();
@@ -415,6 +860,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                                 "type": "permission_resolved",
                                 "rpc_id": rpc_id_str
                             }));
+                            let chosen = crate::acp_client::once_only(&offered, chosen);
                             let _ = acp_resp.respond_permission(rpc_id, &chosen).await;
                         });
                     }

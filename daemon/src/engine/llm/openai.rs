@@ -257,7 +257,6 @@ pub async fn stream_chat_completions(
                 id,
                 name: name.trim().to_string(),
                 arguments,
-                thought_signature: None,
             }))
             .await;
     }
@@ -482,7 +481,6 @@ pub async fn stream_responses(
                                         },
                                         name,
                                         arguments,
-                                        thought_signature: None,
                                     }))
                                     .await;
                             }
@@ -540,7 +538,6 @@ pub async fn stream_responses(
                     id: call_id,
                     name,
                     arguments,
-                    thought_signature: None,
                 }))
                 .await;
         }

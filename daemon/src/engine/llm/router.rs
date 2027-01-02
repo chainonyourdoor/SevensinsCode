@@ -1,9 +1,7 @@
 //! Resilient LLM Router: multi-key rotation, retry/backoff, stall timeout,
 //! and cross-provider fallback chains.
 
-use super::{
-    agy_ccpa, anthropic, gemini, openai, LlmError, LlmRequest, LlmToolCall, StreamEvent, TokenUsage,
-};
+use super::{anthropic, gemini, openai, LlmError, LlmRequest, LlmToolCall, StreamEvent, TokenUsage};
 use crate::providers::{provider_prefix, ApiMode, CustomProvider, ProvidersStore};
 use reqwest::Client;
 use std::time::{Duration, Instant};
@@ -334,10 +332,6 @@ async fn dispatch_single(
     cancel_rx: watch::Receiver<bool>,
     tx: mpsc::Sender<StreamEvent>,
 ) -> Result<(), LlmError> {
-    if provider.id == crate::agy::AGY_PROVIDER_ID {
-        let paths = crate::config::DaemonPaths::from_env();
-        return agy_ccpa::stream_ccpa(http, &paths, req, stall_timeout, cancel_rx, tx).await;
-    }
     match provider.api_mode {
         ApiMode::OpenaiCompatible => {
             openai::stream_chat_completions(http, provider, api_key, req, stall_timeout, cancel_rx, tx)

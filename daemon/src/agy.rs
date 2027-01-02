@@ -85,6 +85,16 @@ pub(crate) fn configure_agy_cmd(cmd: &mut Command, home: &Path) {
         .kill_on_drop(true);
 }
 
+/// The same environment as `configure_agy_cmd`, for the shared ACP launcher.
+pub(crate) fn agy_cmd_env(home: &Path) -> Vec<(String, String)> {
+    let mut cmd = Command::new("agy");
+    configure_agy_cmd(&mut cmd, home);
+    cmd.as_std()
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgyCatalogModel {
     pub id: String,
@@ -781,6 +791,9 @@ pub fn resolve_agy_raw_model_id(paths: &DaemonPaths, model_ref: &str, effort: &s
 }
 
 pub fn build_virtual_provider(paths: &DaemonPaths) -> Option<CustomProvider> {
+    if find_agy_binary(paths).is_none() {
+        return None;
+    }
     let accounts = list_signed_in_accounts(paths);
     if accounts.is_empty() {
         return None;

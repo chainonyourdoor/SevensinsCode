@@ -1,6 +1,5 @@
 //! Unified multi-provider streaming LLM contracts and adapters.
 
-pub mod agy_ccpa;
 pub mod anthropic;
 pub mod gemini;
 pub mod openai;
@@ -192,8 +191,6 @@ pub struct LlmToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thought_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,16 +395,7 @@ pub fn estimate_tokens_str(s: &str) -> u64 {
 
 pub fn estimate_context_window(model: &str) -> u64 {
     let m = model.to_ascii_lowercase();
-    if m.contains("gemini-4")
-        || m.contains("gemini-3")
-        || m.contains("gemini-2")
-        || m.contains("gemini-1.5")
-        || m.contains("neon")
-        || m.contains("helium")
-        || m.contains("hydrogen")
-        || m.contains("carbon")
-        || m.contains("argon")
-    {
+    if m.contains("gemini-2") || m.contains("gemini-3") || m.contains("gemini-1.5") {
         1_000_000
     } else if m.contains("claude") || m.contains("sonnet") || m.contains("opus") || m.contains("haiku") {
         200_000
