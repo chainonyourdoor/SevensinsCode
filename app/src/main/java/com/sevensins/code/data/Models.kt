@@ -109,6 +109,16 @@ enum class CodeFontFamily(val wireName: String, val label: String) {
     }
 }
 
+enum class ProgressBarStyle(val wireName: String, val label: String) {
+    SQUIGGLY("squiggly", "Squiggly"),
+    FLAT("flat", "Flat");
+
+    companion object {
+        fun fromWire(v: String?): ProgressBarStyle =
+            entries.firstOrNull { it.wireName.equals(v, ignoreCase = true) } ?: SQUIGGLY
+    }
+}
+
 data class SavedAnswerItem(
     val id: String,
     val sessionId: String,
@@ -241,6 +251,7 @@ data class UserPrefs(
     val themePalette: ThemePalette = ThemePalette.BLUE,
     val appFontFamily: AppFontFamily = AppFontFamily.APP,
     val codeFontFamily: CodeFontFamily = CodeFontFamily.JETBRAINS,
+    val progressBarStyle: ProgressBarStyle = ProgressBarStyle.SQUIGGLY,
     val chatDensity: ChatDensity = ChatDensity.COMFORTABLE,
     val chatFontSizeSp: Float = 15f,
     val codeFontSizeSp: Float = 12f,

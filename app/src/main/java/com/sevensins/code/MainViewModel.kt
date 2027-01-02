@@ -37,6 +37,7 @@ import com.sevensins.code.data.InfiniteOptionsData
 import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.PrefsStore
 import com.sevensins.code.data.ProfilesOverviewData
+import com.sevensins.code.data.ProgressBarStyle
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
@@ -344,6 +345,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCodeFontFamily(font: CodeFontFamily) {
         val next = _prefs.value.copy(codeFontFamily = font)
+        prefsStore.savePrefs(next)
+        _prefs.value = next
+    }
+
+    fun setProgressBarStyle(style: ProgressBarStyle) {
+        val next = _prefs.value.copy(progressBarStyle = style)
         prefsStore.savePrefs(next)
         _prefs.value = next
     }

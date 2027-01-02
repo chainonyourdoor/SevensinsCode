@@ -108,6 +108,7 @@ import com.sevensins.code.data.HookItemData
 import com.sevensins.code.data.InfiniteOptionsData
 import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.ProfilesOverviewData
+import com.sevensins.code.data.ProgressBarStyle
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
@@ -189,6 +190,7 @@ fun SettingsScreen(
     themePalette: ThemePalette,
     appFontFamily: AppFontFamily,
     codeFontFamily: CodeFontFamily,
+    progressBarStyle: ProgressBarStyle,
     chatDensity: ChatDensity,
     chatFontSizeSp: Float,
     codeFontSizeSp: Float,
@@ -269,6 +271,7 @@ fun SettingsScreen(
     onSetThemePalette: (ThemePalette) -> Unit,
     onSetAppFontFamily: (AppFontFamily) -> Unit,
     onSetCodeFontFamily: (CodeFontFamily) -> Unit,
+    onSetProgressBarStyle: (ProgressBarStyle) -> Unit,
     onSetChatDensity: (ChatDensity) -> Unit,
     onSetChatFontSize: (Float) -> Unit,
     onSetCodeFontSize: (Float) -> Unit,
@@ -736,6 +739,7 @@ fun SettingsScreen(
                     themePalette = themePalette,
                     appFontFamily = appFontFamily,
                     codeFontFamily = codeFontFamily,
+                    progressBarStyle = progressBarStyle,
                     chatDensity = chatDensity,
                     chatFontSizeSp = chatFontSizeSp,
                     codeFontSizeSp = codeFontSizeSp,
@@ -744,6 +748,7 @@ fun SettingsScreen(
                     onSetThemePalette = onSetThemePalette,
                     onSetAppFontFamily = onSetAppFontFamily,
                     onSetCodeFontFamily = onSetCodeFontFamily,
+                    onSetProgressBarStyle = onSetProgressBarStyle,
                     onSetChatDensity = onSetChatDensity,
                     onSetChatFontSize = onSetChatFontSize,
                     onSetCodeFontSize = onSetCodeFontSize

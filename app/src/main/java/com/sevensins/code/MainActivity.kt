@@ -155,7 +155,8 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = prefs.dynamicColor,
                 palette = prefs.themePalette,
                 appFontFamily = prefs.appFontFamily,
-                codeFontFamily = prefs.codeFontFamily
+                codeFontFamily = prefs.codeFontFamily,
+                progressBarStyle = prefs.progressBarStyle
             ) {
                 SevensinsCodeApp(
                     vm = vm,
@@ -687,6 +688,7 @@ private fun SevensinsCodeApp(
                         themePalette = prefs.themePalette,
                         appFontFamily = prefs.appFontFamily,
                         codeFontFamily = prefs.codeFontFamily,
+                        progressBarStyle = prefs.progressBarStyle,
                         chatDensity = prefs.chatDensity,
                         chatFontSizeSp = prefs.chatFontSizeSp,
                         codeFontSizeSp = prefs.codeFontSizeSp,
@@ -771,6 +773,7 @@ private fun SevensinsCodeApp(
                         onSetThemePalette = vm::setThemePalette,
                         onSetAppFontFamily = vm::setAppFontFamily,
                         onSetCodeFontFamily = vm::setCodeFontFamily,
+                        onSetProgressBarStyle = vm::setProgressBarStyle,
                         onSetChatDensity = vm::setChatDensity,
                         onSetChatFontSize = vm::setChatFontSize,
                         onSetCodeFontSize = vm::setCodeFontSize,

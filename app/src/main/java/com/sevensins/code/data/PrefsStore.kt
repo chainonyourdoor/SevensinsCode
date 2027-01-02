@@ -16,6 +16,7 @@ class PrefsStore(context: Context) {
         themePalette = ThemePalette.fromWire(prefs.getString("theme_palette", "blue")),
         appFontFamily = AppFontFamily.fromWire(prefs.getString("app_font_family", "app")),
         codeFontFamily = CodeFontFamily.fromWire(prefs.getString("code_font_family", "jetbrains")),
+        progressBarStyle = ProgressBarStyle.fromWire(prefs.getString("progress_bar_style", "squiggly")),
         chatDensity = ChatDensity.fromWire(prefs.getString("chat_density", "comfortable")),
         chatFontSizeSp = prefs.getFloat("chat_font_sp", 15f),
         codeFontSizeSp = prefs.getFloat("code_font_sp", 12f),
@@ -36,6 +37,7 @@ class PrefsStore(context: Context) {
             .putString("theme_palette", p.themePalette.wireName)
             .putString("app_font_family", p.appFontFamily.wireName)
             .putString("code_font_family", p.codeFontFamily.wireName)
+            .putString("progress_bar_style", p.progressBarStyle.wireName)
             .putString("chat_density", p.chatDensity.wireName)
             .putFloat("chat_font_sp", p.chatFontSizeSp)
             .putFloat("code_font_sp", p.codeFontSizeSp)
@@ -105,6 +107,7 @@ class PrefsStore(context: Context) {
             .put("themePalette", p.themePalette.wireName)
             .put("appFontFamily", p.appFontFamily.wireName)
             .put("codeFontFamily", p.codeFontFamily.wireName)
+            .put("progressBarStyle", p.progressBarStyle.wireName)
             .put("chatDensity", p.chatDensity.wireName)
             .put("chatFontSizeSp", p.chatFontSizeSp.toDouble())
             .put("codeFontSizeSp", p.codeFontSizeSp.toDouble())
@@ -125,6 +128,7 @@ class PrefsStore(context: Context) {
             themePalette = ThemePalette.fromWire(obj.optString("themePalette", cur.themePalette.wireName)),
             appFontFamily = AppFontFamily.fromWire(obj.optString("appFontFamily", cur.appFontFamily.wireName)),
             codeFontFamily = CodeFontFamily.fromWire(obj.optString("codeFontFamily", cur.codeFontFamily.wireName)),
+            progressBarStyle = ProgressBarStyle.fromWire(obj.optString("progressBarStyle", cur.progressBarStyle.wireName)),
             chatDensity = ChatDensity.fromWire(obj.optString("chatDensity", cur.chatDensity.wireName)),
             chatFontSizeSp = obj.optDouble("chatFontSizeSp", cur.chatFontSizeSp.toDouble()).toFloat().coerceIn(13f, 19f),
             codeFontSizeSp = obj.optDouble("codeFontSizeSp", cur.codeFontSizeSp.toDouble()).toFloat().coerceIn(10f, 16f),

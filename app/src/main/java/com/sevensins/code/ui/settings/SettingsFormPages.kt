@@ -1,11 +1,16 @@
 package com.sevensins.code.ui.settings
 
 import android.content.ClipData
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -17,10 +22,13 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -32,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sevensins.code.data.AndroidStorageMode
@@ -42,10 +51,12 @@ import com.sevensins.code.data.CodeFontFamily
 import com.sevensins.code.data.ConfigFileData
 import com.sevensins.code.data.DroidspacesStatus
 import com.sevensins.code.data.EcosystemOverviewData
+import com.sevensins.code.data.ProgressBarStyle
 import com.sevensins.code.data.SearchConfigData
 import com.sevensins.code.data.TelegramConfigData
 import com.sevensins.code.data.ThemeMode
 import com.sevensins.code.data.ThemePalette
+import com.sevensins.code.ui.chat.AppLinearProgressIndicator
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
 import com.sevensins.code.ui.theme.FormActionCard
 import com.sevensins.code.ui.theme.FormActionPill
@@ -57,6 +68,7 @@ import com.sevensins.code.ui.theme.FormStatusChip
 import com.sevensins.code.ui.theme.FormTextField
 import com.sevensins.code.ui.theme.FormTonalButton
 import com.sevensins.code.ui.theme.JetBrainsMonoFamily
+import com.sevensins.code.ui.theme.LocalProgressBarStyle
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
 import kotlinx.coroutines.launch
@@ -414,6 +426,7 @@ internal fun AppearanceSettingsPage(
     themePalette: ThemePalette,
     appFontFamily: AppFontFamily,
     codeFontFamily: CodeFontFamily,
+    progressBarStyle: ProgressBarStyle,
     chatDensity: ChatDensity,
     chatFontSizeSp: Float,
     codeFontSizeSp: Float,
@@ -422,6 +435,7 @@ internal fun AppearanceSettingsPage(
     onSetThemePalette: (ThemePalette) -> Unit,
     onSetAppFontFamily: (AppFontFamily) -> Unit,
     onSetCodeFontFamily: (CodeFontFamily) -> Unit,
+    onSetProgressBarStyle: (ProgressBarStyle) -> Unit,
     onSetChatDensity: (ChatDensity) -> Unit,
     onSetChatFontSize: (Float) -> Unit,
     onSetCodeFontSize: (Float) -> Unit
@@ -456,6 +470,57 @@ internal fun AppearanceSettingsPage(
         }
         section("Code font") {
             FormSegmentBar(CodeFontFamily.entries.map { it to it.label }, codeFontFamily, onSetCodeFontFamily)
+        }
+        section("Progress bar style") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ProgressBarStyle.entries.forEach { style ->
+                    val selected = progressBarStyle == style
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) scheme.secondaryContainer else scheme.surfaceContainerLow,
+                        contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .selectable(selected = selected, role = Role.RadioButton) {
+                                onSetProgressBarStyle(style)
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(min = 78.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                RadioButton(selected = selected, onClick = null)
+                            }
+                            CompositionLocalProvider(LocalProgressBarStyle provides style) {
+                                AppLinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    trackColor = scheme.outlineVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
         section("Chat density") {
             FormSegmentBar(ChatDensity.entries.map { it to it.label }, chatDensity, onSetChatDensity)

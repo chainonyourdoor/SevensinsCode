@@ -3,6 +3,13 @@ package com.sevensins.code.ui.chat
 import android.content.ClipData
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -712,15 +719,6 @@ fun ChatScreen(
                     }
                 )
             }
-            if (state.busy) {
-                item(key = "live_turn_status") {
-                    LiveTurnStatusRow(
-                        lastMessage = state.messages.lastOrNull(),
-                        liveStatus = state.liveStatus,
-                        startedAt = busySince
-                    )
-                }
-            }
             val latestCompleted = state.messages.lastOrNull()
             if (!state.busy && !findOpen && latestCompleted != null && latestCompleted.role == MessageRole.ASSISTANT && !latestCompleted.streaming && latestCompleted.text.isNotBlank()) {
                 item(key = "followup_chips_${latestCompleted.id}") {
@@ -849,13 +847,47 @@ fun ChatScreen(
             }
         }
 
-        // Floating Concentric Rounded Pill MessageComposer (ONLY place keeping subtle border)
+        // Slim borderless live-activity strip right above the composer
+        val liveStrip = remember(state.busy, lastMsg, state.liveStatus) {
+            resolveAgentStripState(lastMessage = lastMsg, liveStatus = state.liveStatus)
+        }
+        AgentStatusStrip(
+            action = liveStrip.text,
+            glyphKind = liveStrip.glyph,
+            busy = state.busy,
+            startedAt = busySince,
+            step = liveStrip.step,
+            total = liveStrip.total
+        )
+
+        // Floating Concentric Rounded Pill MessageComposer with animated shimmer outline while busy
+        val composerShape = RoundedCornerShape(28.dp)
+        val outlineIntensity by animateFloatAsState(
+            targetValue = if (state.busy) 1f else 0f,
+            animationSpec = tween(260),
+            label = "composerShimmerIntensity"
+        )
+        val outlinePhase by rememberInfiniteTransition(label = "composerShimmer").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
+            label = "composerShimmerPhase"
+        )
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = composerShape,
                 color = scheme.surfaceContainerHigh,
-                border = composerPanelBorder(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shimmerOutline(
+                        shape = composerShape,
+                        base = scheme.outlineVariant.copy(alpha = 0.45f),
+                        glow = scheme.primary.copy(alpha = 0.9f),
+                        width = 1.4.dp,
+                        arcs = 1,
+                        intensity = { outlineIntensity },
+                        phase = { outlinePhase }
+                    )
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -906,6 +938,17 @@ fun ChatScreen(
                         }
                     }
 
+                    if (state.busy && input.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .padding(start = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            DotLoading(dotSize = 3.5.dp, color = scheme.primary.copy(alpha = 0.85f))
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -917,8 +960,8 @@ fun ChatScreen(
                             Text(
                                 text = when {
                                     isVoiceListening -> "Listening… tap mic to stop"
-                                    state.busy -> "Steer agent or type /…"
-                                    else -> "Ask SevensinsCode…"
+                                    state.busy -> "Queue message"
+                                    else -> "Message…"
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = if (isVoiceListening) scheme.primary else scheme.onSurfaceVariant
@@ -977,7 +1020,7 @@ fun ChatScreen(
                         state.busy && !canSend -> {
                             FilledTonalIconButton(
                                 onClick = onCancelTurn,
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(14.dp),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = scheme.errorContainer,
                                     contentColor = scheme.onErrorContainer
@@ -1141,148 +1184,57 @@ private fun FollowUpChipsRow(
     }
 }
 
-@Composable
-private fun LiveTurnStatusRow(
+private data class AgentStripDisplay(
+    val text: String,
+    val glyph: ActivityGlyphKind,
+    val step: Int = 0,
+    val total: Int = 0
+)
+
+private fun resolveAgentStripState(
     lastMessage: ChatMessage?,
-    liveStatus: LiveStatusState?,
-    startedAt: Long
-) {
-    val scheme = MaterialTheme.colorScheme
-    fun seconds() = ((SystemClock.elapsedRealtime() - startedAt) / 1000).toInt()
-    var elapsedSec by remember(startedAt) { mutableIntStateOf(seconds()) }
-    LaunchedEffect(startedAt) {
-        while (true) {
-            delay(1000)
-            elapsedSec = seconds()
-        }
-    }
+    liveStatus: LiveStatusState?
+): AgentStripDisplay {
     val activeTool = lastMessage?.tools?.lastOrNull { it.status == "in_progress" || it.status == "running" }
-    val activeToolPres = remember(activeTool) { activeTool?.let { AgentActivityFormatter.present(it) } }
+    if (activeTool != null) {
+        val pres = AgentActivityFormatter.present(activeTool)
+        val glyph = when (pres.kind) {
+            ToolActivityKind.READ, ToolActivityKind.MEMORY -> ActivityGlyphKind.READ
+            ToolActivityKind.SEARCH -> ActivityGlyphKind.SEARCH
+            ToolActivityKind.WEB -> if (activeTool.name.contains("search")) ActivityGlyphKind.SEARCH else ActivityGlyphKind.READ
+            ToolActivityKind.EDIT -> ActivityGlyphKind.EDIT
+            ToolActivityKind.COMMAND -> ActivityGlyphKind.COMMAND
+            ToolActivityKind.VERIFY -> ActivityGlyphKind.VERIFY
+            ToolActivityKind.SUBAGENT -> ActivityGlyphKind.AGENT
+            else -> ActivityGlyphKind.WORKING
+        }
+        val cmdLine = pres.detail?.lineSequence()?.firstOrNull()?.trim()?.take(60)
+        val line = if (!cmdLine.isNullOrBlank() && !pres.activeTitle.contains(cmdLine.take(18))) {
+            "${pres.activeTitle} $cmdLine"
+        } else {
+            pres.activeTitle
+        }
+        return AgentStripDisplay(text = line, glyph = glyph)
+    }
     val statusPhase = liveStatus?.phase?.takeIf { it.isNotBlank() }
-    val statusDetail = liveStatus?.detail?.takeIf { it.isNotBlank() }
-    val statusText = when {
-        activeToolPres != null -> activeToolPres.activeTitle
-        statusPhase != null -> statusPhase
-        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> "Generating reply…"
-        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> "Reasoning…"
-        else -> "Working…"
+    if (statusPhase != null) {
+        val detail = liveStatus.detail.takeIf { it.isNotBlank() }
+        val text = if (detail != null) "$statusPhase · $detail" else statusPhase
+        val glyph = if (liveStatus.tone == "network") ActivityGlyphKind.NETWORK else ActivityGlyphKind.WORKING
+        return AgentStripDisplay(
+            text = text,
+            glyph = glyph,
+            step = liveStatus.step,
+            total = liveStatus.total
+        )
     }
-    val detailText = when {
-        activeToolPres != null -> activeToolPres.detail?.lineSequence()?.firstOrNull()?.take(68)
-        statusDetail != null -> statusDetail
-        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> {
-            val words = lastMessage.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-            if (words > 0) "$words words streamed" else null
-        }
-        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> {
-            val words = lastMessage.thought.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-            if (words > 0) "$words thought words" else null
-        }
-        else -> null
-    }
-
-    val tone = when {
-        activeTool != null && activeToolPres != null -> toneFor(activeTool.name, activeToolPres.kind)
-        liveStatus?.tone == "network" -> ActivityTone.NETWORK
-        lastMessage?.text.isNullOrBlank() -> ActivityTone.THINK
-        else -> ActivityTone.OTHER
-    }
-    val accent = if (tone == ActivityTone.OTHER) scheme.primary else tone.accent
-    val customIcon = when {
-        liveStatus?.tone == "network" && activeTool == null -> ActivityTone.NETWORK.icon
-        activeTool != null -> tone.icon
-        else -> null
-    }
-    val stepProgress = if (activeTool == null && liveStatus != null && liveStatus.step > 0 && liveStatus.total > 0) {
-        (liveStatus.step.toFloat() / liveStatus.total.toFloat()).coerceIn(0.08f, 1f)
-    } else {
-        null
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = scheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp)
-            ) {
-                WorkingMark(accent = accent, icon = customIcon)
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.shimmer(accent)
-                    )
-                    if (!detailText.isNullOrBlank()) {
-                        Text(
-                            text = detailText,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (activeTool == null && liveStatus != null && liveStatus.step > 0 && liveStatus.total > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = accent.copy(alpha = 0.16f)
-                        ) {
-                            Text(
-                                text = "${liveStatus.step}/${liveStatus.total}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = accent,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = scheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-            LiveProgressTrack(
-                accent = accent,
-                progress = stepProgress,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 8.dp)
-                    .height(3.dp)
-            )
-        }
+    return when {
+        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() ->
+            AgentStripDisplay(text = "Writing response…", glyph = ActivityGlyphKind.WRITE)
+        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() ->
+            AgentStripDisplay(text = "Thinking…", glyph = ActivityGlyphKind.THINK)
+        else ->
+            AgentStripDisplay(text = "Working…", glyph = ActivityGlyphKind.WORKING)
     }
 }
 

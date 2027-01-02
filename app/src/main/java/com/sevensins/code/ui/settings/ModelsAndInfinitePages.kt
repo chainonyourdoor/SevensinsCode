@@ -116,6 +116,8 @@ import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.ProviderApiMode
 import com.sevensins.code.data.ProviderCustomHeader
 import com.sevensins.code.data.ProviderTestResult
+import com.sevensins.code.ui.chat.AppLinearProgressIndicator
+import com.sevensins.code.ui.chat.DotLoading
 import com.sevensins.code.ui.theme.BadgeTone
 import com.sevensins.code.ui.theme.ExpressiveCard
 import com.sevensins.code.ui.theme.ExpressiveIconBadge
@@ -1098,26 +1100,12 @@ private fun InfiniteLiveJobContent(activeJob: EnvToolJobData) {
             }
         }
         if (!isErr) {
-            if (activeJob.progress <= 0.08f) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(CircleShape),
-                    color = accent,
-                    trackColor = scheme.surfaceContainerHighest
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { activeJob.progress.coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(CircleShape),
-                    color = accent,
-                    trackColor = scheme.surfaceContainerHighest
-                )
-            }
+            AppLinearProgressIndicator(
+                progress = activeJob.progress.takeIf { it > 0.08f },
+                color = accent,
+                trackColor = scheme.outlineVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         val tailLines = activeJob.log.lines().filter { it.isNotBlank() }.takeLast(5).joinToString("\n")
         if (tailLines.isNotBlank()) {
@@ -1303,32 +1291,27 @@ internal fun OpenCodeInfiniteSetupPage(
                 InfiniteLiveJobContent(activeJob = activeJob)
             }
         } else if (isRotating) {
-            ExpressiveCard(color = scheme.primaryContainer) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ExpressiveCard(color = scheme.surfaceContainerLow) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CircularProgressIndicator(
-                            color = scheme.onPrimaryContainer,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        DotLoading(dotSize = 4.dp, color = scheme.primary)
                         Text(
                             text = state.status?.message?.ifBlank { "Rotating exit IP…" } ?: "Rotating exit IP…",
                             style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onPrimaryContainer,
+                            color = scheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = onCancelRotation) {
                             Text("Cancel", color = scheme.error)
                         }
                     }
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape)
+                    AppLinearProgressIndicator(
+                        color = scheme.primary,
+                        trackColor = scheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

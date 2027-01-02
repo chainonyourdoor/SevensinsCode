@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
@@ -150,7 +151,9 @@ fun UserMessageBubble(text: String, chatFontSizeSp: Float = 15f) {
 }
 
 /**
- * Quiet collapsible reasoning block: muted label, rotating chevron, and a hairline guide rail.
+ * Quiet collapsible reasoning block inspired by clean agent transcripts:
+ * muted sparkles + "Thoughts ⌄" on the left, compact metrics on the right,
+ * and a hairline vertical rail beside the italic body when expanded.
  */
 @Composable
 fun ThinkingAccordionCard(
@@ -169,44 +172,69 @@ fun ThinkingAccordionCard(
             }
         }
     }
-    val wordCount = remember(thought) { thought.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
+    val approxTokens = remember(thought) { (thought.trim().length / 4).coerceAtLeast(1) }
+    val tokenLabel = remember(approxTokens) {
+        if (approxTokens >= 1000) "~%.1fk tokens".format(approxTokens / 1000f)
+        else "~$approxTokens tokens"
+    }
+    val metricsText = buildString {
+        if (elapsedSec > 0) append("${elapsedSec}s · ")
+        append(tokenLabel)
+    }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = spring(0.75f, 500f),
         label = "thinkingChevron"
     )
-    val guideColor = scheme.outlineVariant.copy(alpha = 0.7f)
+    val guideColor = scheme.outlineVariant.copy(alpha = 0.55f)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .heightIn(min = 34.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            ActivityNode(ActivityTone.THINK, running = streaming, failed = false)
-            val label = when {
-                streaming && elapsedSec > 0 -> "Thinking… ${elapsedSec}s · $wordCount words"
-                streaming -> "Thinking… $wordCount words"
-                elapsedSec > 0 -> "Thought for ${elapsedSec}s · $wordCount words"
-                else -> "Thought · $wordCount words"
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = if (streaming) scheme.primary else scheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (streaming) scheme.primary else scheme.onSurfaceVariant
+            Spacer(Modifier.width(9.dp))
+            ChatShimmerText(
+                text = if (streaming) "Thinking" else "Thoughts",
+                running = streaming,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (streaming) scheme.onSurface else scheme.onSurfaceVariant,
+                highlight = scheme.primary
             )
+            Spacer(Modifier.width(4.dp))
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowUp,
+                imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
                 tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(17.dp)
                     .graphicsLayer { rotationZ = rotation }
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = metricsText,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.7f)
             )
         }
         AnimatedVisibility(
@@ -214,10 +242,20 @@ fun ThinkingAccordionCard(
             enter = expandVertically(spring(0.8f, 450f)) + fadeIn(tween(180)),
             exit = shrinkVertically(spring(0.9f, 600f)) + fadeOut(tween(120))
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 46.dp, end = 6.dp, top = 2.dp, bottom = 8.dp)
+                    .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 8.dp)
+                    .drawBehind {
+                        drawRoundRect(
+                            guideColor,
+                            size = Size(1.5.dp.toPx(), size.height),
+                            cornerRadius = CornerRadius(1.dp.toPx())
+                        )
+                    }
+                    .padding(start = 13.dp)
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 SelectionContainer {
                     Text(
@@ -235,9 +273,11 @@ fun ThinkingAccordionCard(
 }
 
 /**
- * Grouped agent activity feed: consecutive read-only explore calls automatically fold
- * into one ExploreGroupRow ("Read 3 files, searched 2 times"), edits render as live code
- * diff cards, and test commands track VerificationEvidence (PASS / FAIL / STALE).
+ * Grouped agent activity feed:
+ * - While tools are actively running, a single quiet monochrome summary card with
+ *   a M3 Expressive wavy/flat progress bar highlights live execution (expandable to inspect).
+ * - Consecutive read-only explore calls fold into one clean inline row without boxes.
+ * - Test commands track VerificationEvidence (PASS / FAIL / STALE).
  */
 @Composable
 fun ToolExecutionTimeline(
@@ -245,18 +285,152 @@ fun ToolExecutionTimeline(
     onOpenFile: ((String) -> Unit)? = null
 ) {
     if (tools.isEmpty()) return
+    val runningTools = remember(tools) { tools.filter { it.status == "in_progress" || it.status == "running" } }
+    val doneTools = remember(tools) { tools.filterNot { it.status == "in_progress" || it.status == "running" } }
     val slots = remember(tools) { AgentActivityFormatter.groupTools(tools) }
     val evidence = remember(tools) { AgentActivityFormatter.collectVerificationEvidence(tools) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        slots.forEach { slot ->
-            when (slot) {
-                is ToolTimelineSlot.ExploreGroup -> ExploreGroupInlineRow(slot, onOpenFile)
-                is ToolTimelineSlot.Single -> ToolCallInlineItem(slot.tool, onOpenFile)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (runningTools.isNotEmpty()) {
+            RunningToolsSummaryCard(
+                runningTools = runningTools,
+                doneCount = doneTools.size,
+                onOpenFile = onOpenFile
+            )
+            // Keep already-finished items above/below visible cleanly if any finished before current batch
+            val doneSlots = remember(doneTools) { AgentActivityFormatter.groupTools(doneTools) }
+            doneSlots.forEach { slot ->
+                when (slot) {
+                    is ToolTimelineSlot.ExploreGroup -> ExploreGroupInlineRow(slot, onOpenFile)
+                    is ToolTimelineSlot.Single -> ToolCallInlineItem(slot.tool, onOpenFile)
+                }
+            }
+        } else {
+            slots.forEach { slot ->
+                when (slot) {
+                    is ToolTimelineSlot.ExploreGroup -> ExploreGroupInlineRow(slot, onOpenFile)
+                    is ToolTimelineSlot.Single -> ToolCallInlineItem(slot.tool, onOpenFile)
+                }
             }
         }
         if (evidence.isNotEmpty()) {
             VerificationEvidenceStrip(evidence)
+        }
+    }
+}
+
+@Composable
+private fun RunningToolsSummaryCard(
+    runningTools: List<ToolCallState>,
+    doneCount: Int,
+    onOpenFile: ((String) -> Unit)?
+) {
+    val scheme = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    val latest = runningTools.last()
+    val latestPres = remember(latest) { AgentActivityFormatter.present(latest) }
+    val tone = toneFor(latest.name, latestPres.kind)
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(0.75f, 500f),
+        label = "runningToolsChevron"
+    )
+    val totalCount = doneCount + runningTools.size
+    val progressFrac = if (totalCount > 1 && doneCount > 0) {
+        (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0.12f, 0.92f)
+    } else {
+        null
+    }
+    val headline = if (runningTools.size == 1) latestPres.activeTitle else "Running tools…"
+    val subline = buildString {
+        if (doneCount > 0) append("$doneCount done · ")
+        append("${runningTools.size} running")
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(scheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = tone.icon,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    ChatShimmerText(
+                        text = headline,
+                        running = true,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = scheme.onSurface,
+                        highlight = scheme.primary
+                    )
+                    Text(
+                        text = subline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = rotation }
+                )
+            }
+            AppLinearProgressIndicator(
+                progress = progressFrac,
+                color = scheme.primary,
+                trackColor = scheme.outlineVariant.copy(alpha = 0.35f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 11.dp)
+            )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(0.8f, 450f)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(0.9f, 600f)) + fadeOut(tween(120))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.3f))
+                    Spacer(Modifier.height(2.dp))
+                    runningTools.forEach { t ->
+                        ToolCallInlineItem(t, onOpenFile)
+                    }
+                }
+            }
         }
     }
 }
@@ -345,7 +519,7 @@ private fun InlineActivityRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
-    contentIndent: Dp = 46.dp,
+    contentIndent: Dp = 26.dp,
     content: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -354,54 +528,57 @@ private fun InlineActivityRow(
         animationSpec = spring(0.75f, 500f),
         label = "actTurn"
     )
-    val guideColor = scheme.outlineVariant.copy(alpha = 0.7f)
+    val breathe = if (running) {
+        val pulse by rememberInfiniteTransition(label = "inlineIcon").animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
+            label = "inlineIconPulse"
+        )
+        pulse
+    } else 1f
+    val iconTint = when {
+        failed -> scheme.error
+        running -> scheme.primary
+        else -> scheme.onSurfaceVariant
+    }
+    val guideColor = scheme.outlineVariant.copy(alpha = 0.55f)
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                // Rail joining this node to the next one.
-                val top = 38.dp.toPx()
-                if (size.height > top) {
-                    drawRoundRect(
-                        guideColor,
-                        topLeft = androidx.compose.ui.geometry.Offset(20.dp.toPx(), top),
-                        size = Size(2.dp.toPx(), size.height - top),
-                        cornerRadius = CornerRadius(1.dp.toPx())
-                    )
-                }
-            }
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .heightIn(min = 34.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .then(if (content != null) Modifier.clickable(onClick = onToggle) else Modifier)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            ActivityNode(tone, running, failed)
+            Icon(
+                imageVector = if (failed) Icons.Rounded.ErrorOutline else tone.icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { alpha = breathe }
+            )
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Text(
+                ChatShimmerText(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    running = running,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = when {
-                        running -> scheme.onSurfaceVariant
                         failed -> scheme.error
+                        running -> scheme.onSurfaceVariant
                         else -> scheme.onSurface
                     },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .then(if (running) Modifier.shimmer(tone.accent) else Modifier)
+                    highlight = scheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 val extra = detail?.trim()?.takeIf { it.isNotEmpty() && !title.contains(it.take(16)) }
                 if (extra != null) {
@@ -410,7 +587,7 @@ private fun InlineActivityRow(
                         style = MaterialTheme.typography.bodySmall.let {
                             if (detailMono) it.copy(fontFamily = JetBrainsMonoFamily) else it
                         },
-                        color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -420,21 +597,22 @@ private fun InlineActivityRow(
             if (count != null && count > 1) {
                 Text(
                     text = "$count",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.5.sp,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
+                        .clip(CircleShape)
                         .background(scheme.surfaceContainerHigh)
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
                 )
             }
             trailing?.invoke()
             if (content != null) {
                 Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn }
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(17.dp).graphicsLayer { rotationZ = turn }
                 )
             }
         }
@@ -447,7 +625,15 @@ private fun InlineActivityRow(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = contentIndent, end = 6.dp, top = 4.dp, bottom = 8.dp),
+                        .padding(start = 11.dp, end = 4.dp, top = 2.dp, bottom = 6.dp)
+                        .drawBehind {
+                            drawRoundRect(
+                                guideColor,
+                                size = Size(1.5.dp.toPx(), size.height),
+                                cornerRadius = CornerRadius(1.dp.toPx())
+                            )
+                        }
+                        .padding(start = (contentIndent - 11.dp).coerceAtLeast(12.dp)),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     content = content
                 )
@@ -513,7 +699,13 @@ private fun ToolCallInlineItem(
             }
         }
     ) {
-        if (isRunning) RunningBar(toneFor(tool.name, pres.kind).accent)
+        if (isRunning) {
+            AppLinearProgressIndicator(
+                color = scheme.primary,
+                trackColor = scheme.outlineVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+            )
+        }
         if (hasBody) Surface(
             color = scheme.surfaceContainerLowest,
             shape = RoundedCornerShape(16.dp),

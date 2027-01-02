@@ -31,6 +31,7 @@ import androidx.core.view.WindowCompat
 import com.sevensins.code.R
 import com.sevensins.code.data.AppFontFamily
 import com.sevensins.code.data.CodeFontFamily
+import com.sevensins.code.data.ProgressBarStyle
 import com.sevensins.code.data.ThemeMode
 import com.sevensins.code.data.ThemePalette
 
@@ -54,6 +55,7 @@ internal val StatusDark = StatusColors(
 
 val LocalStatusColors = staticCompositionLocalOf { StatusDark }
 val LocalCodeFontFamily = staticCompositionLocalOf<FontFamily> { JetBrainsMonoFamily }
+val LocalProgressBarStyle = staticCompositionLocalOf { ProgressBarStyle.SQUIGGLY }
 
 val AppTextFamily = FontFamily(
     Font(R.font.app_text, FontWeight.Normal),
@@ -213,6 +215,7 @@ fun SevensinsCodeTheme(
     palette: ThemePalette = ThemePalette.BLUE,
     appFontFamily: AppFontFamily = AppFontFamily.APP,
     codeFontFamily: CodeFontFamily = CodeFontFamily.JETBRAINS,
+    progressBarStyle: ProgressBarStyle = ProgressBarStyle.SQUIGGLY,
     content: @Composable () -> Unit
 ) {
     val dark = when (themeMode) {
@@ -242,7 +245,8 @@ fun SevensinsCodeTheme(
 
     CompositionLocalProvider(
         LocalStatusColors provides if (dark) StatusDark else StatusLight,
-        LocalCodeFontFamily provides resolvedCodeFont
+        LocalCodeFontFamily provides resolvedCodeFont,
+        LocalProgressBarStyle provides progressBarStyle
     ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
