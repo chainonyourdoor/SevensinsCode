@@ -1493,17 +1493,22 @@ fun MarkdownTextBlock(
                 }
                 is MdBlock.ListBlock -> {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        block.items.forEachIndexed { idx, item ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        block.items.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (item.indentLevel * 16).dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text(
-                                    text = if (block.ordered) "${idx + 1}." else "•",
+                                    text = item.marker,
                                     style = bodyStyle,
                                     fontWeight = FontWeight.SemiBold,
                                     color = scheme.primary
                                 )
                                 SelectionContainer(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = parseInlineMarkdown(item, scheme.primary, scheme.surfaceContainerHigh, codeFont),
+                                        text = parseInlineMarkdown(item.text, scheme.primary, scheme.surfaceContainerHigh, codeFont),
                                         style = bodyStyle,
                                         color = scheme.onSurface
                                     )
@@ -1659,11 +1664,17 @@ fun MarkdownTextBlock(
     }
 }
 
+private data class MdListItem(
+    val marker: String,
+    val text: String,
+    val indentLevel: Int = 0
+)
+
 private sealed class MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock()
     data class Paragraph(val text: String) : MdBlock()
     data class Quote(val text: String) : MdBlock()
-    data class ListBlock(val ordered: Boolean, val items: List<String>) : MdBlock()
+    data class ListBlock(val items: List<MdListItem>) : MdBlock()
     data class Table(
         val headers: List<String>,
         val rows: List<List<String>>,
@@ -1736,26 +1747,42 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             result.add(MdBlock.Quote(qLines.joinToString("\n")))
             continue
         }
-        // Unordered list
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-            val items = mutableListOf<String>()
-            while (i < lines.size && (lines[i].trim().startsWith("- ") || lines[i].trim().startsWith("* "))) {
-                items.add(lines[i].trim().drop(2).trim())
-                i++
-            }
-            result.add(MdBlock.ListBlock(false, items))
-            continue
-        }
-        // Ordered list
-        val ordRegex = Regex("^\\d+\\.\\s+(.+)$")
-        if (ordRegex.matches(trimmed)) {
-            val items = mutableListOf<String>()
+        // Ordered or unordered list (preserves explicit numbers & nested sub-bullet indentation)
+        val ordRegex = Regex("^(\\d+)\\.\\s+(.+)$")
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || ordRegex.matches(trimmed)) {
+            val items = mutableListOf<MdListItem>()
             while (i < lines.size) {
-                val m = ordRegex.matchEntire(lines[i].trim()) ?: break
-                items.add(m.groupValues[1])
-                i++
+                val rawLine = lines[i]
+                val t = rawLine.trim()
+                val leadingSpaces = rawLine.takeWhile { it == ' ' || it == '\t' }
+                    .sumOf { if (it == '\t') 4 else 1 }
+                val indent = (leadingSpaces / 2).coerceIn(0, 3)
+                val ordMatch = ordRegex.matchEntire(t)
+                when {
+                    ordMatch != null -> {
+                        items.add(
+                            MdListItem(
+                                marker = "${ordMatch.groupValues[1]}.",
+                                text = ordMatch.groupValues[2],
+                                indentLevel = indent
+                            )
+                        )
+                        i++
+                    }
+                    t.startsWith("- ") || t.startsWith("* ") -> {
+                        items.add(
+                            MdListItem(
+                                marker = if (indent > 0) "◦" else "•",
+                                text = t.drop(2).trim(),
+                                indentLevel = indent
+                            )
+                        )
+                        i++
+                    }
+                    else -> break
+                }
             }
-            result.add(MdBlock.ListBlock(true, items))
+            result.add(MdBlock.ListBlock(items))
             continue
         }
         // Paragraph
@@ -1783,6 +1810,16 @@ private fun parseInlineMarkdown(
     codeBg: Color,
     codeFont: FontFamily = JetBrainsMonoFamily
 ): AnnotatedString = buildAnnotatedString {
+    appendInlineMarkdown(text, accent, codeBg, codeFont, depth = 0)
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(
+    text: String,
+    accent: Color,
+    codeBg: Color,
+    codeFont: FontFamily,
+    depth: Int
+) {
     var i = 0
     val n = text.length
     while (i < n) {
@@ -1790,8 +1827,13 @@ private fun parseInlineMarkdown(
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
+                    val inner = text.substring(i + 2, end)
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        append(text.substring(i + 2, end))
+                        if (depth < 4) {
+                            appendInlineMarkdown(inner, accent, codeBg, codeFont, depth + 1)
+                        } else {
+                            append(inner)
+                        }
                     }
                     i = end + 2
                 } else {
@@ -1812,8 +1854,13 @@ private fun parseInlineMarkdown(
             text[i] == '*' && (i + 1 < n && text[i + 1] != ' ') -> {
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1) {
+                    val inner = text.substring(i + 1, end)
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(text.substring(i + 1, end))
+                        if (depth < 4) {
+                            appendInlineMarkdown(inner, accent, codeBg, codeFont, depth + 1)
+                        } else {
+                            append(inner)
+                        }
                     }
                     i = end + 1
                 } else {
