@@ -792,7 +792,7 @@ fun ChatScreen(
             }
 
             // Floating jump-to-bottom pill button when scrolled up in chat history
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showScrollToBottom && displayedMessages.isNotEmpty(),
                 enter = fadeIn(tween(150)) + scaleIn(tween(170), initialScale = 0.82f),
                 exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
