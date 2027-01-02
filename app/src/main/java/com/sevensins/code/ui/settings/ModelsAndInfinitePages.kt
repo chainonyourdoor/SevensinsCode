@@ -1,6 +1,15 @@
 package com.sevensins.code.ui.settings
 
 import android.content.ClipData
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -94,6 +103,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -1035,8 +1045,13 @@ internal fun CustomProviderEditorPage(
 
 // ─── Sub-Page 2: OpenCode Infinite Setup Page ────────────────────────────────
 
-private val INFINITE_PRIMARY_MODES = listOf("AUTO", "WARP", "PSIPHON", "TOR", "PROXY", "NONE")
-private val INFINITE_EXTRA_MODES = listOf("SOCKS", "LANTERN", "URNETWORK", "MULLVAD", "WINDSCRIBE")
+private val INFINITE_ALL_MODES = listOf(
+    "AUTO", "WARP",
+    "TOR", "PSIPHON",
+    "PROXY", "SOCKS",
+    "NONE", "LANTERN",
+    "MULLVAD", "WINDSCRIBE"
+)
 
 @Composable
 private fun InfiniteLiveJobContent(activeJob: EnvToolJobData) {
@@ -1250,7 +1265,7 @@ internal fun OpenCodeInfiniteSetupPage(
     val depsNeedAttention = remember(state.dependencies) {
         state.dependencies.any { (it.required && it.status != "ready") || it.status == "outdated" }
     }
-    var showExtraModes by remember { mutableStateOf(false) }
+    var routesOpen by remember { mutableStateOf(false) }
     var showDependencies by remember(depsNeedAttention) { mutableStateOf(depsNeedAttention) }
     var showRoutingOptions by remember { mutableStateOf(false) }
 
@@ -1524,109 +1539,150 @@ internal fun OpenCodeInfiniteSetupPage(
         }
     }
 
-    // 2. Route Mode Selector
+    // 2. Expandable Route Card (matches Drawer Tools expandable 2D segmented grid, with ON chips)
     ExpressiveSectionLabel("Route")
-    ExpressiveCard {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            INFINITE_PRIMARY_MODES.chunked(3).forEach { row ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { m ->
-                        val sel = activeMode == m && state.sidecarRunning
-                        val isAutoChild = activeMode == "AUTO" && activeChildRoute == m && state.sidecarRunning
-                        val label = if (m == "NONE") "DIRECT" else m
-                        Surface(
-                            onClick = { if (!isBusy) onSetMode(m) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = when {
-                                sel -> scheme.primary
-                                isAutoChild -> scheme.primaryContainer.copy(alpha = 0.7f)
-                                else -> scheme.surfaceContainerHigh
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (isAutoChild) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(statusColors.success)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                }
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = when {
-                                        sel -> scheme.onPrimary
-                                        isAutoChild -> scheme.onPrimaryContainer
-                                        else -> scheme.onSurface
-                                    },
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
+    val routeChevronTurn by animateFloatAsState(
+        targetValue = if (routesOpen) 180f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "routeChevron"
+    )
+    val routeCardRadius by animateDpAsState(
+        targetValue = if (routesOpen) 22.dp else 26.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "routeCardRadius"
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(routeCardRadius),
+        color = scheme.surfaceContainer
+    ) {
+        Column {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { routesOpen = !routesOpen }
+                    .heightIn(min = 52.dp)
+                    .padding(start = 10.dp, end = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = if (showExtraModes) "Hide extra routes" else "More routes",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
+                Box(
                     modifier = Modifier
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .clickable { showExtraModes = !showExtraModes }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-                if (activeMode == "AUTO" && state.sidecarRunning) {
+                        .background(scheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Public, null, Modifier.size(18.dp), tint = scheme.onPrimaryContainer)
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Auto-Reconnect",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Connection Route",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (!isBusy) scheme.primary else scheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = !isBusy) { onAutoConnect() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = routeHeadline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (activeMode == "AUTO" && state.sidecarRunning) {
+                    Surface(
+                        onClick = { if (!isBusy) onAutoConnect() },
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = "Reconnect",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (!isBusy) scheme.primary else scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = routeChevronTurn }
+                )
             }
 
-            if (showExtraModes) {
-                INFINITE_EXTRA_MODES.chunked(3).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { m ->
-                            val sel = activeMode == m && state.sidecarRunning
-                            Surface(
-                                onClick = { if (!isBusy) onSetMode(m) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (sel) scheme.primary else scheme.surfaceContainerHigh,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = m,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (sel) scheme.onPrimary else scheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
+            AnimatedVisibility(
+                visible = routesOpen,
+                enter = expandVertically(spring(0.75f, 420f)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(0.9f, 700f)) + fadeOut(tween(120))
+            ) {
+                val outer = 16.dp
+                val inner = 4.dp
+                val gridGap = 3.dp
+                val rows = INFINITE_ALL_MODES.chunked(2)
+                Column(
+                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(gridGap)
+                ) {
+                    rows.forEachIndexed { rowIdx, rowModes ->
+                        val isFirstRow = rowIdx == 0
+                        val isLastRow = rowIdx == rows.lastIndex
+                        Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
+                            rowModes.forEachIndexed { colIdx, m ->
+                                val isLeft = colIdx == 0
+                                val isRight = colIdx == rowModes.lastIndex
+                                val tileShape = RoundedCornerShape(
+                                    topStart = if (isFirstRow && isLeft) outer else inner,
+                                    topEnd = if (isFirstRow && isRight) outer else inner,
+                                    bottomStart = if (isLastRow && isLeft) outer else inner,
+                                    bottomEnd = if (isLastRow && isRight) outer else inner
+                                )
+                                val isSelected = activeMode == m && state.sidecarRunning
+                                val isAutoChild = activeMode == "AUTO" && activeChildRoute == m && state.sidecarRunning
+                                val isOn = isSelected || isAutoChild
+                                val label = if (m == "NONE") "DIRECT" else m
+                                Surface(
+                                    onClick = { if (!isBusy) onSetMode(m) },
+                                    shape = tileShape,
+                                    color = if (isSelected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                                    modifier = Modifier.weight(1f).height(46.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (isOn) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = statusColors.success.copy(alpha = 0.2f)
+                                            ) {
+                                                Text(
+                                                    text = "ON",
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusColors.success,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        repeat(3 - row.size) {
-                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }

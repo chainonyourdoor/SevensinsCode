@@ -1,6 +1,7 @@
 package com.sevensins.code.ui.drawer
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -8,8 +9,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
@@ -52,21 +57,25 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,10 +95,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sevensins.code.R
 import com.sevensins.code.data.SavedAnswerItem
 import com.sevensins.code.data.SessionSummary
 import com.sevensins.code.ui.theme.ExpressiveSegment
@@ -98,7 +109,7 @@ import com.sevensins.code.ui.theme.JetBrainsMonoFamily
 import com.sevensins.code.ui.theme.LocalStatusColors
 import com.sevensins.code.ui.theme.SettingsSegmentGap
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SessionDrawerContent(
     drawerOpen: Boolean,
@@ -144,17 +155,24 @@ fun SessionDrawerContent(
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var renameValue by remember { mutableStateOf("") }
+    var selectedSessionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
 
-    // Prevent keyboard from auto-opening when drawer opens or closes
+    // Prevent keyboard from auto-opening when drawer opens or closes; clear selection on close
     LaunchedEffect(drawerOpen) {
         if (!drawerOpen) {
             isSearchEditing = false
+            selectedSessionIds = emptySet()
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         } else {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
+    }
+
+    LaunchedEffect(viewTab, search) {
+        selectedSessionIds = emptySet()
     }
 
     LaunchedEffect(isSearchEditing) {
@@ -201,15 +219,35 @@ fun SessionDrawerContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_launcher_monochrome),
+                            contentDescription = "SevensinsCode",
+                            tint = scheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .graphicsLayer {
+                                    scaleX = 1.45f
+                                    scaleY = 1.45f
+                                }
+                        )
+                    }
                     Text(
                         text = "SevensinsCode",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     val isLive = connected || connecting
                     Surface(
@@ -317,48 +355,155 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Plain "Chat" header + Refresh button on far right
+            // Chat Header: Refresh morphs into contextual Edit / Archive / Delete when selecting chats
+            val isSelecting = selectedSessionIds.isNotEmpty()
+            val singleSelectedSession = remember(selectedSessionIds, visibleSessions) {
+                if (selectedSessionIds.size == 1) {
+                    val onlyId = selectedSessionIds.first()
+                    visibleSessions.firstOrNull { it.sessionId == onlyId }
+                } else null
+            }
+            val inArchivedTab = viewTab == 2 && search.isBlank()
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 14.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = when {
-                        viewTab == 1 && search.isBlank() -> "Saved"
-                        viewTab == 2 && search.isBlank() -> "Archived"
-                        else -> "Chat"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurfaceVariant
-                )
-                Surface(
-                    onClick = onRefreshSessions,
-                    shape = CircleShape,
-                    color = scheme.surfaceContainerHigh,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh chats",
-                            tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp)
+                if (isSelecting) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = { selectedSessionIds = emptySet() },
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear selection",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${selectedSessionIds.size} selected",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.primary
                         )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (singleSelectedSession != null) {
+                            Surface(
+                                onClick = {
+                                    renameTarget = singleSelectedSession
+                                    renameValue = singleSelectedSession.title
+                                    selectedSessionIds = emptySet()
+                                },
+                                shape = CircleShape,
+                                color = scheme.surfaceContainerHigh,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Rename chat",
+                                        tint = scheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                val ids = selectedSessionIds.toList()
+                                selectedSessionIds = emptySet()
+                                ids.forEach { onToggleArchive(it) }
+                            },
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (inArchivedTab) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                    contentDescription = if (inArchivedTab) "Unarchive selected" else "Archive selected",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                if (selectedSessionIds.size > 1) {
+                                    confirmBatchDelete = true
+                                } else {
+                                    val ids = selectedSessionIds.toList()
+                                    selectedSessionIds = emptySet()
+                                    ids.forEach { onDeleteSession(it) }
+                                }
+                            },
+                            shape = CircleShape,
+                            color = scheme.errorContainer,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Delete selected",
+                                    tint = scheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = when {
+                            viewTab == 1 && search.isBlank() -> "Saved"
+                            viewTab == 2 && search.isBlank() -> "Archived"
+                            else -> "Chat"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 2.dp)
+                    )
+                    Surface(
+                        onClick = onRefreshSessions,
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHigh,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh chats",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            // Segmented Chat / Saved List
+            // Pill Chat / Saved List
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)
+                verticalArrangement = Arrangement.spacedBy(if (viewTab == 1 && search.isBlank()) SettingsSegmentGap else 5.dp)
             ) {
                 if (viewTab == 1 && search.isBlank()) {
                     itemsIndexed(savedAnswers, key = { _, it -> it.id }) { idx, item ->
@@ -387,22 +532,33 @@ fun SessionDrawerContent(
                     if (visibleSessions.isEmpty()) {
                         item(key = "empty_chats") {
                             Text(
-                                text = "No chats yet",
+                                text = if (inArchivedTab) "No archived chats" else "No chats yet",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp)
                             )
                         }
                     } else {
-                        itemsIndexed(visibleSessions, key = { _, it -> it.sessionId }) { idx, session ->
-                            SidebarSessionSegmentRow(
-                                index = idx,
-                                count = visibleSessions.size,
+                        itemsIndexed(visibleSessions, key = { _, it -> it.sessionId }) { _, session ->
+                            val isChecked = session.sessionId in selectedSessionIds
+                            val toggleChecked = {
+                                selectedSessionIds = if (isChecked) {
+                                    selectedSessionIds - session.sessionId
+                                } else {
+                                    selectedSessionIds + session.sessionId
+                                }
+                            }
+                            SidebarSessionPillRow(
                                 session = session,
-                                selected = session.sessionId == activeSessionId,
+                                active = session.sessionId == activeSessionId,
                                 pinned = session.sessionId in pinnedIds,
                                 archived = session.sessionId in archivedIds,
-                                onSelect = { onSelectSession(session.sessionId) },
+                                selecting = isSelecting,
+                                checked = isChecked,
+                                onSelect = {
+                                    if (isSelecting) toggleChecked() else onSelectSession(session.sessionId)
+                                },
+                                onLongPress = toggleChecked,
                                 onRename = { renameTarget = session; renameValue = session.title },
                                 onTogglePin = { onTogglePin(session.sessionId) },
                                 onToggleArchive = { onToggleArchive(session.sessionId) },
@@ -413,7 +569,7 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Bottom Tools Panel (Borderless, No tap flash, Uniform 2D Vertical + Horizontal Segmented Grid)
+            // Bottom Tools Panel (Full-pill when collapsed, uniform 2D segmented grid when expanded)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -425,9 +581,14 @@ fun SessionDrawerContent(
                     animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "toolsChevron"
                 )
+                val toolsCornerRadius by animateDpAsState(
+                    targetValue = if (toolsOpen) 22.dp else 26.dp,
+                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                    label = "toolsCornerRadius"
+                )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(toolsCornerRadius),
                     color = scheme.surfaceContainer
                 ) {
                     Column {
@@ -611,6 +772,25 @@ fun SessionDrawerContent(
         }
     }
 
+    if (confirmBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("Delete ${selectedSessionIds.size} chats?") },
+            text = { Text("Selected chat sessions will be removed permanently.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ids = selectedSessionIds.toList()
+                    selectedSessionIds = emptySet()
+                    confirmBatchDelete = false
+                    ids.forEach { onDeleteSession(it) }
+                }) { Text("Delete", color = scheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (renameTarget != null) {
         AlertDialog(
             onDismissRequest = { renameTarget = null },
@@ -645,15 +825,17 @@ private fun SidebarFilterPill(label: String, selected: Boolean, onClick: () -> U
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun SidebarSessionSegmentRow(
-    index: Int,
-    count: Int,
+private fun SidebarSessionPillRow(
     session: SessionSummary,
-    selected: Boolean,
+    active: Boolean,
     pinned: Boolean,
     archived: Boolean,
+    selecting: Boolean,
+    checked: Boolean,
     onSelect: () -> Unit,
+    onLongPress: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
@@ -661,54 +843,135 @@ private fun SidebarSessionSegmentRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     var menuOpen by remember { mutableStateOf(false) }
+    val dismissState = rememberSwipeToDismissBoxState()
 
-    ExpressiveSegment(
-        index = index,
-        count = count,
-        selected = selected,
-        onClick = onSelect
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (pinned) {
-                        Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = scheme.primary, modifier = Modifier.size(13.dp))
-                    }
-                    Text(
-                        text = session.title.ifBlank { "Untitled chat" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+            onToggleArchive()
+            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
+    }
+
+    val containerColor = when {
+        checked -> scheme.primaryContainer
+        active -> scheme.secondaryContainer
+        else -> scheme.surfaceContainer
+    }
+    val titleColor = when {
+        checked -> scheme.onPrimaryContainer
+        active -> scheme.onSecondaryContainer
+        else -> scheme.onSurface
+    }
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = !selecting,
+        enableDismissFromEndToStart = !selecting,
+        backgroundContent = {
+            val dir = dismissState.dismissDirection
+            if (dir == SwipeToDismissBoxValue.Settled) {
+                Box(modifier = Modifier.fillMaxSize())
+            } else {
+                val align = if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                    Alignment.CenterStart
+                } else {
+                    Alignment.CenterEnd
                 }
-                if (session.cwd.isNotBlank()) {
-                    Text(
-                        text = session.cwd,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFamily,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(scheme.secondaryContainer)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = align
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                            contentDescription = if (archived) "Unarchive" else "Archive",
+                            tint = scheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (archived) "Unarchive" else "Archive",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
-            Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Chat options", tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onSelect,
+                    onLongClick = onLongPress
+                ),
+            shape = CircleShape,
+            color = containerColor
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(start = if (selecting) 12.dp else 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selecting) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = if (checked) "Selected" else "Not selected",
+                        tint = if (checked) scheme.primary else scheme.outlineVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onRename() })
-                    DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin") }, leadingIcon = { Icon(Icons.Rounded.PushPin, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onTogglePin() })
-                    DropdownMenuItem(text = { Text(if (archived) "Unarchive" else "Archive") }, leadingIcon = { Icon(Icons.Rounded.Archive, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onToggleArchive() })
-                    DropdownMenuItem(text = { Text("Delete", color = scheme.error) }, leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(18.dp), tint = scheme.error) }, onClick = { menuOpen = false; onDelete() })
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (pinned) {
+                            Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = scheme.primary, modifier = Modifier.size(13.dp))
+                        }
+                        Text(
+                            text = session.title.ifBlank { "Untitled chat" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (active || checked) FontWeight.SemiBold else FontWeight.Medium,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (session.cwd.isNotBlank()) {
+                        Text(
+                            text = session.cwd,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (!selecting) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Chat options", tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onRename() })
+                            DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin") }, leadingIcon = { Icon(Icons.Rounded.PushPin, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onTogglePin() })
+                            DropdownMenuItem(text = { Text(if (archived) "Unarchive" else "Archive") }, leadingIcon = { Icon(if (archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive, null, Modifier.size(18.dp)) }, onClick = { menuOpen = false; onToggleArchive() })
+                            DropdownMenuItem(text = { Text("Delete", color = scheme.error) }, leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(18.dp), tint = scheme.error) }, onClick = { menuOpen = false; onDelete() })
+                        }
+                    }
                 }
             }
         }

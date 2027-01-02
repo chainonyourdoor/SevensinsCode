@@ -3,10 +3,15 @@ package com.sevensins.code.ui.theme
 import android.app.Activity
 import android.content.ContextWrapper
 import android.os.Build
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
@@ -20,7 +25,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.Font
@@ -207,7 +214,13 @@ private fun CodeFontFamily.resolve(): FontFamily = when (this) {
     CodeFontFamily.SYSTEM_MONO -> FontFamily.Monospace
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private object NoIndicationNodeFactory : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = object : Modifier.Node() {}
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = 0
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SevensinsCodeTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -252,8 +265,13 @@ fun SevensinsCodeTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),
             typography = typography,
-            shapes = ExpressiveShapes,
-            content = content
-        )
+            shapes = ExpressiveShapes
+        ) {
+            CompositionLocalProvider(
+                LocalRippleConfiguration provides null,
+                LocalIndication provides NoIndicationNodeFactory,
+                content = content
+            )
+        }
     }
 }

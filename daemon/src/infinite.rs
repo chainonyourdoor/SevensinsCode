@@ -1199,28 +1199,15 @@ pub async fn run_infinite_turn(
                             .is_some_and(|s| !s.trim().is_empty());
 
                         // Prefer sidecar's native `/rotate` first (burns limited IP & probes clean exits);
-                        // escalate explicitly across WARP -> PSIPHON -> TOR -> LANTERN -> SOCKS/PROXY
-                        // if a route keeps hitting limits.
+                        // escalate in verified speed order: WARP (~0.2s) -> TOR (~0.9s) -> PSIPHON (~13s)
+                        // -> LANTERN -> SOCKS/PROXY when a route keeps hitting limits.
                         let next_route = if route_limit_hits >= 2 {
                             match active_route.as_str() {
                                 "WARP" | "AUTO" | "NONE" => {
-                                    if has_psiphon {
-                                        Some("PSIPHON")
-                                    } else if has_tor {
-                                        Some("TOR")
-                                    } else if has_lantern {
-                                        Some("LANTERN")
-                                    } else if has_custom_socks {
-                                        Some("SOCKS")
-                                    } else if has_custom_proxies {
-                                        Some("PROXY")
-                                    } else {
-                                        None
-                                    }
-                                }
-                                "PSIPHON" => {
                                     if has_tor {
                                         Some("TOR")
+                                    } else if has_psiphon {
+                                        Some("PSIPHON")
                                     } else if has_lantern {
                                         Some("LANTERN")
                                     } else if has_custom_socks {
@@ -1232,12 +1219,27 @@ pub async fn run_infinite_turn(
                                     }
                                 }
                                 "TOR" => {
-                                    if has_custom_socks {
+                                    if has_psiphon {
+                                        Some("PSIPHON")
+                                    } else if has_lantern {
+                                        Some("LANTERN")
+                                    } else if has_custom_socks {
                                         Some("SOCKS")
                                     } else if has_custom_proxies {
                                         Some("PROXY")
-                                    } else if has_psiphon {
-                                        Some("PSIPHON")
+                                    } else {
+                                        None
+                                    }
+                                }
+                                "PSIPHON" => {
+                                    if has_lantern {
+                                        Some("LANTERN")
+                                    } else if has_custom_socks {
+                                        Some("SOCKS")
+                                    } else if has_custom_proxies {
+                                        Some("PROXY")
+                                    } else if has_tor {
+                                        Some("TOR")
                                     } else {
                                         None
                                     }
