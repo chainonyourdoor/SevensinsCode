@@ -1,5 +1,6 @@
 package com.sevensins.code
 
+import com.sevensins.code.data.shrinkImageForModel
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -507,7 +508,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun uploadAttachmentInternal(filename: String, mimeType: String, bytes: ByteArray) {
+    private suspend fun uploadAttachmentInternal(sourceName: String, sourceMime: String, sourceBytes: ByteArray) {
+        val (filename, mimeType, bytes) = withContext(Dispatchers.Default) {
+            shrinkImageForModel(sourceName, sourceMime, sourceBytes)
+        }
         daemonClient.uploadAttachment(filename, mimeType, bytes)
             .onSuccess { att ->
                 val app = getApplication<Application>()
