@@ -59,11 +59,17 @@ pub fn build_llm_messages(
     transcripts: &HashMap<String, Vec<LlmMessage>>,
 ) -> Vec<LlmMessage> {
     let mut out = Vec::new();
-    for msg in &without_compact_exchanges(ui_msgs) {
+    let msgs = without_compact_exchanges(ui_msgs);
+    let latest_user = msgs.iter().rposition(|m| m.role == "USER");
+    for (index, msg) in msgs.iter().enumerate() {
         if msg.role == "USER" {
-            out.push(LlmMessage::User {
-                parts: build_user_parts(&msg.text, &msg.attachments),
-            });
+            let mut parts = build_user_parts(&msg.text, &msg.attachments);
+            // Only the newest message carries pixels. Older ones keep the text
+            // note with the file path, so images are not re-sent every turn.
+            if Some(index) != latest_user {
+                parts.retain(|p| !matches!(p, LlmContentPart::ImageBase64 { .. }));
+            }
+            out.push(LlmMessage::User { parts });
         } else if msg.role == "ASSISTANT" {
             if let Some(turn) = transcripts.get(&msg.id) {
                 out.extend(repair_tool_pairs(turn));

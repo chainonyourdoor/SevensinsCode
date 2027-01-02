@@ -223,7 +223,10 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             &ext_prompt_bundle.full_prompt
         };
         let cwd_snap = cwd_path.clone();
-        let snap_task = tokio::task::spawn_blocking(move || snapshot_workspace_files(&cwd_snap));
+        // Must finish before the agent runs, or undo records already-edited files.
+        let before_snap = tokio::task::spawn_blocking(move || snapshot_workspace_files(&cwd_snap))
+            .await
+            .unwrap_or_default();
 
         let events_c = params.events.clone();
         let active_sid_c = Arc::clone(&params.active_session_id);
@@ -621,7 +624,6 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             Err(e) => Some(e),
         };
 
-        let before_snap = snap_task.await.unwrap_or_default();
         spawn_external_checkpoints(
             Arc::clone(&params.db),
             sid.clone(),
@@ -694,7 +696,10 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             &ext_prompt_bundle.full_prompt
         };
         let cwd_snap = cwd_path.clone();
-        let snap_task = tokio::task::spawn_blocking(move || snapshot_workspace_files(&cwd_snap));
+        // Must finish before the agent runs, or undo records already-edited files.
+        let before_snap = tokio::task::spawn_blocking(move || snapshot_workspace_files(&cwd_snap))
+            .await
+            .unwrap_or_default();
         let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
         let events_c = params.events.clone();
         let active_sid_c = Arc::clone(&params.active_session_id);
@@ -969,7 +974,6 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             Err(e) => Some(e),
         };
 
-        let before_snap = snap_task.await.unwrap_or_default();
         spawn_external_checkpoints(
             Arc::clone(&params.db),
             sid.clone(),
