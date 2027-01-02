@@ -45,6 +45,8 @@ class DroidspacesController(private val context: Context) {
         private const val SIDECAR_ASSET = "daemon/infinite-sidecar"
         private const val SIDECAR_SHA_ASSET = "daemon/infinite-sidecar.sha256"
         private const val SIDECAR_VER_ASSET = "daemon/infinite-sidecar.version"
+        private const val PSIPHON_ASSET = "daemon/psiphon-tunnel-core"
+        private const val PSIPHON_SHA_ASSET = "daemon/psiphon-tunnel-core.sha256"
         private const val DAEMON_PORT_START = 8900
         private const val DAEMON_PORT_END = 8999
         private const val ANDROID_STORAGE_SRC = "/storage/emulated/0"
@@ -54,6 +56,7 @@ class DroidspacesController(private val context: Context) {
         private const val SIDECAR_LIB_DIR = "/usr/local/lib/sevensinscode"
         private const val SIDECAR_BIN_PATH = "/usr/local/lib/sevensinscode/infinite-sidecar"
         private const val SIDECAR_VER_PATH = "/usr/local/lib/sevensinscode/infinite-sidecar.version"
+        private const val PSIPHON_BIN_PATH = "/usr/local/lib/sevensinscode/psiphon-tunnel-core"
         private const val ENV_PATH = "/etc/sevensinscode/env"
         private const val TOKEN_PATH = "/etc/sevensinscode/token"
         private const val DATA_DIR = "/var/lib/sevensinscode"
@@ -154,6 +157,14 @@ class DroidspacesController(private val context: Context) {
 
     private fun hasBundledSidecar(): Boolean = runCatching {
         context.assets.open(SIDECAR_ASSET).use { true }
+    }.getOrDefault(false)
+
+    private fun bundledPsiphonSha(): String = runCatching {
+        context.assets.open(PSIPHON_SHA_ASSET).bufferedReader().use { it.readText().trim() }
+    }.getOrDefault("")
+
+    private fun hasBundledPsiphon(): Boolean = runCatching {
+        context.assets.open(PSIPHON_ASSET).use { true }
     }.getOrDefault(false)
 
     suspend fun probeHttpHealth(baseUrl: String): DaemonHealthInfo = withContext(Dispatchers.IO) {
@@ -676,6 +687,32 @@ class DroidspacesController(private val context: Context) {
                     }
                 } finally {
                     tmpSide.delete()
+                }
+            }
+        }
+
+        if (hasBundledPsiphon()) {
+            val bundledPsiSha = bundledPsiphonSha()
+            val remotePsiSha = runSu(
+                "${q(bin)} --name=${q(containerName)} run -- sh -c 'sha256sum $PSIPHON_BIN_PATH 2>/dev/null | cut -d\" \" -f1 || true'",
+                10
+            ).stdout.trim()
+            if (remotePsiSha.isEmpty() || (bundledPsiSha.isNotEmpty() && bundledPsiSha != remotePsiSha)) {
+                onProgress("Deploying psiphon-tunnel-core into $containerName…")
+                val tmpPsi = File(context.cacheDir, "psiphon-tunnel-core.bin")
+                try {
+                    context.assets.open(PSIPHON_ASSET).use { input ->
+                        FileOutputStream(tmpPsi).use { output -> input.copyTo(output, 65536) }
+                    }
+                    tmpPsi.setReadable(true, false)
+                    runSu(
+                        "cat ${q(tmpPsi.absolutePath)} | ${q(bin)} --name=${q(containerName)} --stdin run -- sh -c " +
+                            "'mkdir -p $SIDECAR_LIB_DIR && " +
+                            "cat > ${PSIPHON_BIN_PATH}.tmp && test -s ${PSIPHON_BIN_PATH}.tmp && chmod 755 ${PSIPHON_BIN_PATH}.tmp && mv -f ${PSIPHON_BIN_PATH}.tmp $PSIPHON_BIN_PATH'",
+                        35
+                    )
+                } finally {
+                    tmpPsi.delete()
                 }
             }
         }

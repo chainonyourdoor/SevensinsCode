@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QuestionMark
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Search
@@ -58,6 +59,7 @@ internal enum class ActivityTone(val icon: ImageVector, val accent: Color) {
     RUN(Icons.Rounded.Terminal, Color(0xFF34C58A)),
     TEST(Icons.Rounded.Science, Color(0xFF2DD4BF)),
     WEB(Icons.Rounded.Language, Color(0xFF6C8CFF)),
+    NETWORK(Icons.Rounded.Public, Color(0xFF38BDF8)),
     AGENT(Icons.Rounded.Hub, Color(0xFFE879C9)),
     MEMORY(Icons.Rounded.Psychology, Color(0xFFC084FC)),
     QUESTION(Icons.Rounded.QuestionMark, Color(0xFFFBBF24)),
@@ -139,35 +141,107 @@ internal fun Modifier.shimmer(accent: Color): Modifier {
 
 @Composable
 internal fun RunningBar(accent: Color) {
-    val phase = loop(1300)
-    Canvas(Modifier.fillMaxWidth().height(3.dp)) {
-        val w = size.width * 0.35f
-        val x = phase.value * (size.width + w) - w
-        drawLine(accent, Offset(x, size.height / 2), Offset(x + w, size.height / 2), size.height, StrokeCap.Round)
+    LiveProgressTrack(accent = accent, progress = null, modifier = Modifier.fillMaxWidth().height(3.dp))
+}
+
+/** Smooth gradient progress track: determinate when progress != null, fluid sweep otherwise. */
+@Composable
+internal fun LiveProgressTrack(
+    accent: Color,
+    progress: Float? = null,
+    modifier: Modifier = Modifier
+) {
+    val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+    val phase = loop(1350)
+    Canvas(modifier) {
+        val h = size.height
+        val y = h / 2f
+        drawLine(trackBg, Offset(0f, y), Offset(size.width, y), h, StrokeCap.Round)
+        if (progress != null && progress > 0f) {
+            val fillW = (size.width * progress.coerceIn(0.03f, 1f))
+            drawLine(
+                Brush.horizontalGradient(listOf(accent.copy(alpha = 0.65f), accent)),
+                Offset(0f, y),
+                Offset(fillW, y),
+                h,
+                StrokeCap.Round
+            )
+            // Soft highlight pulse gliding inside the filled region
+            val glowW = (fillW * 0.35f).coerceAtLeast(18f)
+            val gx = phase.value * (fillW + glowW) - glowW
+            val s = gx.coerceIn(0f, fillW)
+            val e = (gx + glowW).coerceIn(0f, fillW)
+            if (e > s) {
+                drawLine(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.45f), Color.Transparent),
+                        startX = gx,
+                        endX = gx + glowW
+                    ),
+                    Offset(s, y),
+                    Offset(e, y),
+                    h,
+                    StrokeCap.Round
+                )
+            }
+        } else {
+            val w = size.width * 0.38f
+            val x = phase.value * (size.width + w) - w
+            val s = x.coerceIn(0f, size.width)
+            val e = (x + w).coerceIn(0f, size.width)
+            if (e > s) {
+                drawLine(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, accent, accent.copy(alpha = 0.85f), Color.Transparent),
+                        startX = x,
+                        endX = x + w
+                    ),
+                    Offset(s, y),
+                    Offset(e, y),
+                    h,
+                    StrokeCap.Round
+                )
+            }
+        }
     }
 }
 
-/** The SevensinsCode mark, breathing inside an orbiting arc while the agent works. */
+/** The SevensinsCode mark, breathing inside a soft halo and dual orbiting arcs while working. */
 @Composable
-internal fun WorkingMark(accent: Color) {
+internal fun WorkingMark(accent: Color, icon: ImageVector? = null) {
     val phase = loop(1600)
-    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(28.dp)) {
-            val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
-            drawArc(accent, phase.value * 360f, 80f, false, style = stroke)
-            drawArc(accent.copy(alpha = 0.35f), phase.value * 360f + 180f, 50f, false, style = stroke)
-        }
-        Icon(
-            painter = painterResource(R.drawable.ic_launcher_monochrome),
-            contentDescription = null,
-            tint = accent,
-            // The launcher vector has wide safe-zone padding, so scale the glyph up.
-            modifier = Modifier.size(18.dp).graphicsLayer {
-                val breath = kotlin.math.sin(phase.value * 2.0 * Math.PI).toFloat()
-                scaleX = 1.75f + 0.14f * breath
-                scaleY = 1.75f + 0.14f * breath
-            }
+    Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(50))
+                .background(accent.copy(alpha = 0.14f))
         )
+        Canvas(Modifier.size(32.dp)) {
+            val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+            drawArc(accent, phase.value * 360f, 95f, false, style = stroke)
+            drawArc(accent.copy(alpha = 0.32f), phase.value * 360f + 180f, 60f, false, style = stroke)
+        }
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
+        } else {
+            Icon(
+                painter = painterResource(R.drawable.ic_launcher_monochrome),
+                contentDescription = null,
+                tint = accent,
+                // The launcher vector has wide safe-zone padding, so scale the glyph up.
+                modifier = Modifier.size(18.dp).graphicsLayer {
+                    val breath = kotlin.math.sin(phase.value * 2.0 * Math.PI).toFloat()
+                    scaleX = 1.7f + 0.12f * breath
+                    scaleY = 1.7f + 0.12f * breath
+                }
+            )
+        }
     }
 }
 

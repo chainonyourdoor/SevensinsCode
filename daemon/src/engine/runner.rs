@@ -187,7 +187,6 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     // Route Agy Account models through persistent `agy acp` (with shared profile, memory,
     // cross-model handoff, multimodal attachments, interactive permissions & undo checkpoints!)
     if effective_model_ref.starts_with(&format!("{}/", crate::agy::AGY_PROVIDER_ID)) {
-        let is_auto = !should_ask_permission(perm_mode, *params.auto_approve.lock().unwrap(), ToolRisk::Shell);
         let latest_attachments: Vec<AttachmentRef> = initial_ui_msgs
             .iter()
             .rev()
@@ -215,6 +214,21 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         let run_c = Arc::clone(&params.run);
         let aid_c = assistant_id.clone();
         let agy_acp_c = Arc::clone(&params.agy_acp);
+
+        if active_sid_c.lock().await.as_deref() == Some(sid.as_str()) {
+            let clean_agy = effective_model_ref
+                .strip_prefix(&format!("{}/", crate::agy::AGY_PROVIDER_ID))
+                .unwrap_or(&effective_model_ref);
+            let _ = events_c.send(json!({
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "status",
+                    "phase": format!("Connecting to {clean_agy}…"),
+                    "detail": "Agy ACP runtime",
+                    "tone": "working"
+                }
+            }));
+        }
 
         let (acp_tx, mut acp_rx) = mpsc::unbounded_channel::<crate::agy_acp::AgyAcpEvent>();
         let forwarder = tokio::spawn(async move {
@@ -389,8 +403,9 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 &session.mode,
                 &enriched_prompt,
                 &latest_attachments,
-                is_auto,
-                perm_mode == PermissionMode::FullAccess,
+                Arc::clone(&params.db),
+                perm_mode,
+                Arc::clone(&params.auto_approve),
                 params.cancel_rx.clone(),
                 acp_tx,
             )
@@ -483,6 +498,12 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             }
                         }
                     });
+                    let live_perm = params
+                        .db
+                        .get_session(&sid)
+                        .ok()
+                        .flatten()
+                        .map_or(perm_mode, |s| PermissionMode::from_str(&s.permission_mode));
                     let fb_res = crate::agy::run_agy_turn(
                         &params.paths,
                         &sid,
@@ -491,7 +512,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         thinking.as_str(),
                         &session.mode,
                         &enriched_prompt,
-                        perm_mode == PermissionMode::FullAccess,
+                        live_perm == PermissionMode::FullAccess,
                         params.cancel_rx.clone(),
                         move |ch| {
                             let _ = chunk_tx.send(ch);
@@ -591,13 +612,36 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         let before_snap = snapshot_workspace_files(&cwd_path);
         let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
         let events_c = params.events.clone();
+        let active_sid_c = Arc::clone(&params.active_session_id);
+        let sid_c = sid.clone();
         let run_c = Arc::clone(&params.run);
         let aid_c = assistant_id.clone();
 
         let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<crate::infinite::InfiniteStreamChunk>();
         let forwarder = tokio::spawn(async move {
             while let Some(ch) = chunk_rx.recv().await {
+                let viewed_now = active_sid_c.lock().await.as_deref() == Some(sid_c.as_str()) || is_viewed;
                 match ch {
+                    crate::infinite::InfiniteStreamChunk::Status {
+                        phase,
+                        detail,
+                        step,
+                        total,
+                    } => {
+                        if viewed_now {
+                            let _ = events_c.send(json!({
+                                "type": "update",
+                                "update": {
+                                    "sessionUpdate": "status",
+                                    "phase": phase,
+                                    "detail": detail,
+                                    "tone": "network",
+                                    "step": step,
+                                    "total": total
+                                }
+                            }));
+                        }
+                    }
                     crate::infinite::InfiniteStreamChunk::Thought(t) => {
                         {
                             let mut live = run_c.live_messages.lock().await;
@@ -875,6 +919,26 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 session.updated_at = chrono::Utc::now().timestamp_millis();
                 let _ = params.db.update_session_progress(&session);
             }
+        }
+
+        if params.active_session_id.lock().await.as_deref() == Some(sid.as_str()) {
+            let model_short = effective_model_ref
+                .rsplit('/')
+                .next()
+                .unwrap_or(&effective_model_ref);
+            let _ = params.events.send(json!({
+                "type": "update",
+                "update": {
+                    "sessionUpdate": "status",
+                    "phase": if iter == 0 {
+                        format!("Contacting {model_short}…")
+                    } else {
+                        format!("Planning next step ({})…", iter + 1)
+                    },
+                    "detail": &effective_model_ref,
+                    "tone": "working"
+                }
+            }));
         }
 
         let req = LlmRequest {

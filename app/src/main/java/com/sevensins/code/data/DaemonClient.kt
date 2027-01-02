@@ -238,7 +238,7 @@ class DaemonClient(
                     applySnapshot(s)
                 }
                 "turn_start" -> {
-                    _state.update { it.copy(busy = true, lastError = null) }
+                    _state.update { it.copy(busy = true, liveStatus = null, lastError = null) }
                     CoreForegroundService.acquire(appContext, "turn", "SevensinsCode", "Agent working…", true)
                 }
                 "turn_end" -> {
@@ -249,7 +249,7 @@ class DaemonClient(
                             val last = msgs.last()
                             msgs[msgs.lastIndex] = last.copy(streaming = false, error = err ?: last.error)
                         }
-                        cur.copy(busy = false, messages = msgs, lastError = err ?: cur.lastError)
+                        cur.copy(busy = false, liveStatus = null, messages = msgs, lastError = err ?: cur.lastError)
                     }
                     CoreForegroundService.release(appContext, "turn")
                 }
@@ -310,6 +310,25 @@ class DaemonClient(
     private fun applyLiveUpdate(upd: JSONObject) {
         val kind = upd.optString("sessionUpdate", "")
         when (kind) {
+            "status" -> {
+                val phase = upd.optString("phase", "").trim()
+                val detail = upd.optString("detail", "").trim()
+                val tone = upd.optString("tone", "working").trim().ifEmpty { "working" }
+                val step = upd.optInt("step", 0)
+                val total = upd.optInt("total", 0)
+                _state.update { cur ->
+                    cur.copy(
+                        busy = true,
+                        liveStatus = if (phase.isEmpty()) null else LiveStatusState(
+                            phase = phase,
+                            detail = detail,
+                            tone = tone,
+                            step = step,
+                            total = total
+                        )
+                    )
+                }
+            }
             "agent_message_chunk" -> {
                 val chunk = upd.optJSONObject("content")?.optString("text", "")
                     ?: upd.optString("text", "")
@@ -323,7 +342,7 @@ class DaemonClient(
                     } else {
                         msgs.add(ChatMessage(id = "live-${System.currentTimeMillis()}", role = MessageRole.ASSISTANT, text = chunk, streaming = true))
                     }
-                    cur.copy(busy = true, messages = msgs)
+                    cur.copy(busy = true, liveStatus = null, messages = msgs)
                 }
             }
             "agent_thought_chunk" -> {
@@ -339,7 +358,7 @@ class DaemonClient(
                     } else {
                         msgs.add(ChatMessage(id = "live-${System.currentTimeMillis()}", role = MessageRole.ASSISTANT, thought = chunk, streaming = true))
                     }
-                    cur.copy(busy = true, messages = msgs)
+                    cur.copy(busy = true, liveStatus = null, messages = msgs)
                 }
             }
             "tool_call", "tool_call_update" -> {
@@ -458,6 +477,7 @@ class DaemonClient(
                 daemonVersion = s.optString("daemon_version", ""),
                 ready = s.optBoolean("ready", false),
                 busy = busyNow,
+                liveStatus = if (busyNow) cur.liveStatus else null,
                 sessionId = s.optNullableString("session_id"),
                 cwd = s.optString("cwd", ""),
                 title = s.optString("title", ""),
@@ -1959,6 +1979,27 @@ class DaemonClient(
                 error = j.optNullableString("error")
             )
         }
+        val depsArr = o.optJSONArray("dependencies")
+        val dependencies = buildList {
+            if (depsArr != null) {
+                for (i in 0 until depsArr.length()) {
+                    val d = depsArr.optJSONObject(i) ?: continue
+                    val id = d.optString("id", "").trim()
+                    if (id.isNotEmpty()) {
+                        add(
+                            InfiniteDependencyItem(
+                                id = id,
+                                name = d.optString("name", id),
+                                required = d.optBoolean("required", true),
+                                status = d.optString("status", "missing"),
+                                version = d.optNullableString("version"),
+                                detail = d.optString("detail", "")
+                            )
+                        )
+                    }
+                }
+            }
+        }
         return InfiniteOverviewData(
             installed = o.optBoolean("installed", false),
             installedVersion = o.optNullableString("installed_version"),
@@ -1966,9 +2007,11 @@ class DaemonClient(
             updateAvailable = o.optBoolean("update_available", false),
             sidecarRunning = o.optBoolean("sidecar_running", false),
             wireproxyInstalled = o.optBoolean("wireproxy_installed", false),
+            psiphonInstalled = o.optBoolean("psiphon_installed", false),
             torInstalled = o.optBoolean("tor_installed", false),
             gateUrl = o.optString("gate_url", "http://127.0.0.1:18120"),
             models = parseStringArray(o.optJSONArray("models")),
+            dependencies = dependencies,
             status = status,
             job = job
         )

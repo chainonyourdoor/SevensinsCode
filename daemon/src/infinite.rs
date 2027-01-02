@@ -43,6 +43,13 @@ const BUNDLED_SIDECAR_PATHS: &[&str] = &[
     "/usr/local/lib/sevensins/infinite-sidecar",
 ];
 
+const BUNDLED_PSIPHON_PATHS: &[&str] = &[
+    "/usr/local/lib/sevensinscode/psiphon-tunnel-core",
+    "/usr/local/lib/sevensins/psiphon-tunnel-core",
+];
+
+const MIN_OPENCODE_CLI_MAJOR: u64 = 2;
+
 const FALLBACK_FREE_MODELS: &[&str] = &[
     "big-pickle",
     "mimo-v2.6-flash-free",
@@ -102,6 +109,14 @@ pub fn tor_binary(paths: &DaemonPaths) -> PathBuf {
     sidecar_bin_dir(paths).join("tor")
 }
 
+pub fn psiphon_binary(paths: &DaemonPaths) -> PathBuf {
+    sidecar_bin_dir(paths).join("psiphon-tunnel-core")
+}
+
+pub fn opencode_cli_symlink(paths: &DaemonPaths) -> PathBuf {
+    sidecar_bin_dir(paths).join("opencode-cli")
+}
+
 pub fn bundled_sidecar_path(paths: &DaemonPaths) -> Option<PathBuf> {
     for p in BUNDLED_SIDECAR_PATHS {
         let pb = PathBuf::from(p);
@@ -112,6 +127,25 @@ pub fn bundled_sidecar_path(paths: &DaemonPaths) -> Option<PathBuf> {
     let in_bin = paths.bin_dir.join("infinite-sidecar");
     if in_bin.is_file() {
         return Some(in_bin);
+    }
+    None
+}
+
+pub fn bundled_psiphon_path(paths: &DaemonPaths) -> Option<PathBuf> {
+    for p in BUNDLED_PSIPHON_PATHS {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    for cand in [
+        paths.bin_dir.join("psiphon-tunnel-core"),
+        PathBuf::from("/usr/local/bin/psiphon-tunnel-core"),
+        PathBuf::from("/usr/bin/psiphon-tunnel-core"),
+    ] {
+        if cand.is_file() {
+            return Some(cand);
+        }
     }
     None
 }
@@ -176,6 +210,236 @@ pub fn find_opencode_binary(paths: &DaemonPaths) -> Option<PathBuf> {
         PathBuf::from("/usr/bin/opencode"),
     ];
     candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn detect_opencode_cli_version(bin: &Path) -> Option<String> {
+    let out = std::process::Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    combined
+        .split_whitespace()
+        .find_map(|tok| {
+            let clean = tok.trim_start_matches('v').trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+            let first = clean.split('.').next()?.parse::<u64>().ok()?;
+            if clean.contains('.') && first > 0 {
+                Some(clean.to_string())
+            } else {
+                None
+            }
+        })
+}
+
+pub fn opencode_cli_version_supported(ver: &str) -> bool {
+    ver.trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+        .and_then(|p| p.parse::<u64>().ok())
+        .is_some_and(|major| major >= MIN_OPENCODE_CLI_MAJOR)
+}
+
+/// `infinite-sidecar`'s CLI IP prober looks specifically for `opencode-cli` on PATH.
+/// Keep a symlink inside `sidecar/bin` (and `/usr/local/bin`) pointing to the real `opencode` binary.
+pub fn ensure_opencode_cli_symlink(paths: &DaemonPaths) {
+    let Some(real_bin) = find_opencode_binary(paths) else {
+        return;
+    };
+    for link in [opencode_cli_symlink(paths), paths.bin_dir.join("opencode-cli")] {
+        if let Some(parent) = link.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(target) = fs::read_link(&link) {
+            if target == real_bin {
+                continue;
+            }
+        }
+        let _ = fs::remove_file(&link);
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&real_bin, &link);
+    }
+}
+
+fn is_loopback_url_alive(url: &str) -> bool {
+    let stripped = url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))
+        .unwrap_or("");
+    let host_port = stripped.split('/').next().unwrap_or("");
+    let Some((host, port_str)) = host_port.rsplit_once(':') else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    let ip: std::net::IpAddr = match host {
+        "127.0.0.1" | "localhost" => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        "::1" | "[::1]" => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        _ => return false,
+    };
+    let addr = std::net::SocketAddr::new(ip, port);
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+/// Cleans stale OpenCode `service.json` and orphaned `pending-resumes.json` files left behind
+/// by ephemeral `opencode run` exits. Without this, `infinite-sidecar` tries to probe dead
+/// localhost ports (failing in 6ms) and gets permanently stuck in `recovering: true`.
+pub fn cleanup_stale_state(paths: &DaemonPaths) {
+    let mut live_service_found = false;
+    let service_files = [
+        paths.home_dir.join(".local/state/opencode/service.json"),
+        paths.home_dir.join(".config/opencode/service.json"),
+    ];
+    for svc in &service_files {
+        let Ok(raw) = fs::read_to_string(svc) else {
+            continue;
+        };
+        let url_alive = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("url").and_then(Value::as_str).map(String::from))
+            .is_some_and(|u| is_loopback_url_alive(&u));
+        if url_alive {
+            live_service_found = true;
+        } else {
+            let _ = fs::remove_file(svc);
+        }
+    }
+
+    if !live_service_found {
+        for state_dir in [
+            paths.opencode_infinite_state_dir(),
+            paths.home_dir.join(".local/state/opencode-infinite"),
+        ] {
+            let pending = state_dir.join("pending-resumes.json");
+            if pending.is_file() {
+                let _ = fs::remove_file(pending);
+            }
+        }
+    }
+}
+
+pub fn collect_dependencies(paths: &DaemonPaths) -> Vec<Value> {
+    let has_curl = [
+        Path::new("/usr/bin/curl"),
+        Path::new("/usr/local/bin/curl"),
+        Path::new("/bin/curl"),
+    ]
+    .iter()
+    .any(|p| p.is_file());
+    let has_ca = Path::new("/etc/ssl/certs/ca-certificates.crt").is_file()
+        || Path::new("/etc/ssl/cert.pem").is_file();
+
+    let oc_bin = find_opencode_binary(paths);
+    let oc_ver = oc_bin.as_deref().and_then(detect_opencode_cli_version);
+    let oc_supported = oc_ver
+        .as_deref()
+        .map(opencode_cli_version_supported)
+        .unwrap_or(false);
+    let oc_cli_bridge = opencode_cli_symlink(paths).exists();
+
+    let plugin_ver = detect_installed_version(paths);
+    let latest_ver = load_infinite_cache(paths).latest_version;
+    let plugin_outdated = is_update_available(plugin_ver.as_deref(), latest_ver.as_deref());
+
+    let sidecar_ok = sidecar_binary(paths).is_file();
+    let bundled_ver = bundled_sidecar_path(paths).and_then(|p| bundled_sidecar_version(&p));
+
+    let wireproxy_ok = wireproxy_binary(paths).is_file();
+    let psiphon_ok = psiphon_binary(paths).is_file() || bundled_psiphon_path(paths).is_some();
+    let tor_ok = tor_binary(paths).is_file()
+        || Path::new("/usr/bin/tor").is_file()
+        || Path::new("/usr/sbin/tor").is_file();
+
+    vec![
+        json!({
+            "id": "system",
+            "name": "System TLS & curl",
+            "required": true,
+            "status": if has_curl && has_ca { "ready" } else { "missing" },
+            "version": Value::Null,
+            "detail": if has_curl && has_ca { "curl & CA certificates available" } else { "Auto-installed via package manager during setup" }
+        }),
+        json!({
+            "id": "opencode",
+            "name": "OpenCode CLI",
+            "required": true,
+            "status": match (&oc_bin, oc_supported) {
+                (None, _) => "missing",
+                (Some(_), false) => "outdated",
+                (Some(_), true) if !oc_cli_bridge => "outdated",
+                (Some(_), true) => "ready",
+            },
+            "version": &oc_ver,
+            "detail": match (&oc_bin, oc_supported, oc_cli_bridge) {
+                (None, _, _) => "OpenCode v2+ runtime (auto-installed)",
+                (Some(_), false, _) => "Outdated OpenCode CLI (< v2.0); tap Repair/Update to upgrade",
+                (Some(_), true, false) => "Missing opencode-cli probe link; auto-repaired on start",
+                (Some(_), true, true) => "OpenCode v2+ & opencode-cli probe bridge ready",
+            }
+        }),
+        json!({
+            "id": "plugin",
+            "name": "OpenCode Infinite Plugin",
+            "required": true,
+            "status": match (&plugin_ver, plugin_outdated) {
+                (None, _) => "missing",
+                (Some(_), true) => "outdated",
+                (Some(_), false) => "ready",
+            },
+            "version": &plugin_ver,
+            "detail": if plugin_outdated {
+                format!("Update available: v{}", latest_ver.as_deref().unwrap_or("latest"))
+            } else if plugin_ver.is_some() {
+                "Plugin & egress identity rewrite active".to_string()
+            } else {
+                "Downloaded & SHA-256 verified from GitLab".to_string()
+            }
+        }),
+        json!({
+            "id": "sidecar",
+            "name": "infinite-sidecar Engine",
+            "required": true,
+            "status": if sidecar_ok { "ready" } else { "missing" },
+            "version": &bundled_ver,
+            "detail": if sidecar_ok { "Local control (18130) & rotating gate (18120)" } else { "Bundled ARM64 binary or auto-compiled via rustup" }
+        }),
+        json!({
+            "id": "wireproxy",
+            "name": "wireproxy (Cloudflare WARP)",
+            "required": true,
+            "status": if wireproxy_ok { "ready" } else { "missing" },
+            "version": if wireproxy_ok { Some(WIREPROXY_VERSION) } else { None },
+            "detail": if wireproxy_ok { "Built-in userspace WARP tunnel ready" } else { "Auto-downloaded with SHA-256 verification" }
+        }),
+        json!({
+            "id": "psiphon",
+            "name": "Psiphon Multi-Region Core",
+            "required": false,
+            "status": if psiphon_ok { "ready" } else { "missing" },
+            "version": Value::Null,
+            "detail": if psiphon_ok { "31-country clean failover when WARP hits free limit" } else { "Recommended fallback when WARP IPs are rate-limited" }
+        }),
+        json!({
+            "id": "tor",
+            "name": "Tor Routing",
+            "required": false,
+            "status": if tor_ok { "ready" } else { "missing" },
+            "version": Value::Null,
+            "detail": if tor_ok { "Extra Tor exit mode available" } else { "Optional route (auto-installed via apt if available)" }
+        }),
+    ]
 }
 
 pub fn register_opencode_plugin(paths: &DaemonPaths) {
@@ -285,9 +549,21 @@ async fn install_opencode_from_github(
     Ok(dest)
 }
 
-async fn install_opencode_binary_core(paths: &DaemonPaths, http: &Client) -> Result<PathBuf, String> {
-    if let Some(bin) = find_opencode_binary(paths) {
-        return Ok(bin);
+async fn install_opencode_binary_core(
+    paths: &DaemonPaths,
+    http: &Client,
+    force_upgrade: bool,
+) -> Result<PathBuf, String> {
+    if !force_upgrade {
+        if let Some(bin) = find_opencode_binary(paths) {
+            if detect_opencode_cli_version(&bin)
+                .as_deref()
+                .is_some_and(opencode_cli_version_supported)
+            {
+                ensure_opencode_cli_symlink(paths);
+                return Ok(bin);
+            }
+        }
     }
     // 1) Official bash installer (must run with bash, NOT POSIX sh/dash!)
     let out = Command::new("bash")
@@ -302,17 +578,26 @@ async fn install_opencode_binary_core(paths: &DaemonPaths, http: &Client) -> Res
         .await;
     if let Ok(o) = out {
         if o.status.success() {
+            let fresh_home = paths.home_dir.join(".opencode/bin/opencode");
+            let target = paths.bin_dir.join("opencode");
+            if fresh_home.is_file() {
+                let _ = copy_executable_atomic(&fresh_home, &target);
+            }
             if let Some(bin) = find_opencode_binary(paths) {
-                let target = paths.bin_dir.join("opencode");
-                if bin != target && !target.is_file() {
-                    let _ = copy_executable_atomic(&bin, &target);
+                if detect_opencode_cli_version(&bin)
+                    .as_deref()
+                    .is_some_and(opencode_cli_version_supported)
+                {
+                    ensure_opencode_cli_symlink(paths);
+                    return Ok(bin);
                 }
-                return Ok(find_opencode_binary(paths).unwrap_or(bin));
             }
         }
     }
     // 2) Fallback: direct GitHub release binary extraction
-    install_opencode_from_github(paths, http).await
+    let dest = install_opencode_from_github(paths, http).await?;
+    ensure_opencode_cli_symlink(paths);
+    Ok(dest)
 }
 
 async fn ensure_opencode_binary(
@@ -322,23 +607,75 @@ async fn ensure_opencode_binary(
     action: &str,
 ) -> Result<PathBuf, String> {
     if let Some(bin) = find_opencode_binary(paths) {
-        return Ok(bin);
+        let ver = detect_opencode_cli_version(&bin);
+        let supported = ver.as_deref().is_some_and(opencode_cli_version_supported);
+        if supported && action != "update" && action != "repair" {
+            ensure_opencode_cli_symlink(paths);
+            return Ok(bin);
+        }
+        let reason = if !supported {
+            format!(
+                "Outdated or unsupported OpenCode CLI ({}) — upgrading to latest v2.x...",
+                ver.as_deref().unwrap_or("unknown")
+            )
+        } else {
+            "Checking/upgrading OpenCode CLI to latest v2.x...".to_string()
+        };
+        update_job(
+            jobs,
+            action,
+            "running",
+            "Upgrading OpenCode CLI...",
+            0.80,
+            Some(&reason),
+            None,
+        );
+        match install_opencode_binary_core(paths, http, true).await {
+            Ok(upgraded) => return Ok(upgraded),
+            Err(e) if supported => {
+                update_job(
+                    jobs,
+                    action,
+                    "running",
+                    "Keeping existing OpenCode CLI...",
+                    0.82,
+                    Some(&format!("Upgrade skipped ({e}); keeping existing supported CLI")),
+                    None,
+                );
+                ensure_opencode_cli_symlink(paths);
+                return Ok(bin);
+            }
+            Err(e) => return Err(e),
+        }
     }
     update_job(
         jobs,
         action,
         "running",
         "Installing OpenCode runtime...",
-        0.82,
-        Some("Installing OpenCode binary (required for free models)..."),
+        0.80,
+        Some("Installing OpenCode v2 binary (required for free models)..."),
         None,
     );
-    install_opencode_binary_core(paths, http).await
+    install_opencode_binary_core(paths, http, true).await
 }
 
-/// Ensures infinite-sidecar is running, auto-rotate options are ON, and mode is AUTO (WARP/Tor/Proxy).
+/// Ensures infinite-sidecar is running, stale dead state is cleaned, auto-rotate options are ON,
+/// and mode is AUTO (WARP -> Psiphon -> Lantern).
 pub async fn ensure_auto_ready(paths: &DaemonPaths, http: &Client) -> Result<Value, String> {
-    let status = ensure_sidecar_running(paths, http).await?;
+    cleanup_stale_state(paths);
+    ensure_opencode_cli_symlink(paths);
+    let mut status = ensure_sidecar_running(paths, http).await?;
+
+    // If the sidecar is stuck in a stale recovery wait (from an exited ephemeral opencode run),
+    // cancel the dead recovery latch so rotation and probing work immediately.
+    if status.get("recovering").and_then(Value::as_bool) == Some(true) {
+        let _ = sidecar_request(paths, http, Method::POST, "/cancel", Some(json!({})), 10).await;
+        if let Some(fresh) = sidecar_status_if_alive(paths, http).await {
+            status = fresh;
+        }
+    }
+
     let opts = status.get("options");
     let auto_on = opts.and_then(|o| o.get("auto")).and_then(Value::as_bool).unwrap_or(false);
     let rotate_forever = opts
@@ -387,7 +724,7 @@ pub async fn ensure_auto_ready(paths: &DaemonPaths, http: &Client) -> Result<Val
             Method::POST,
             "/mode",
             Some(json!({ "mode": "AUTO" })),
-            60,
+            45,
         )
         .await;
     }
@@ -496,6 +833,12 @@ pub struct InfiniteTurnOutcome {
 
 #[derive(Debug, Clone)]
 pub enum InfiniteStreamChunk {
+    Status {
+        phase: String,
+        detail: String,
+        step: u8,
+        total: u8,
+    },
     Thought(String),
     Text(String),
     Tool {
@@ -508,9 +851,37 @@ pub enum InfiniteStreamChunk {
     },
 }
 
+async fn cancellable_sidecar_request(
+    paths: &DaemonPaths,
+    http: &Client,
+    method: Method,
+    path_and_query: &str,
+    body: Option<Value>,
+    timeout_secs: u64,
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<Value, String> {
+    if *cancel_rx.borrow() {
+        return Err("Cancelled".to_string());
+    }
+    let req_fut = sidecar_request(paths, http, method, path_and_query, body, timeout_secs);
+    tokio::pin!(req_fut);
+    tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            if *cancel_rx.borrow() {
+                let _ = sidecar_request(paths, http, Method::POST, "/cancel", Some(json!({})), 4).await;
+                Err("Cancelled".to_string())
+            } else {
+                req_fut.await
+            }
+        }
+        res = &mut req_fut => res,
+    }
+}
+
 /// Runs a turn on OpenCode Infinite's free models via the local OpenCode client routed
-/// through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming and
-/// automatic exit-IP rotation on free-limit errors.
+/// through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming,
+/// live rotation/failover status updates, and automatic exit-IP recovery on free-limit errors.
 pub async fn run_infinite_turn<F>(
     paths: &DaemonPaths,
     http: &Client,
@@ -527,14 +898,30 @@ pub async fn run_infinite_turn<F>(
 where
     F: FnMut(InfiniteStreamChunk) + Send,
 {
+    let max_attempts: usize = 5;
+    on_chunk(InfiniteStreamChunk::Status {
+        phase: "Preparing OpenCode Infinite…".to_string(),
+        detail: "Checking runtime & proxy gate".to_string(),
+        step: 1,
+        total: max_attempts as u8,
+    });
+
     let bin = match find_opencode_binary(paths) {
         Some(b) => b,
-        None => install_opencode_binary_core(paths, http).await.map_err(|e| {
-            format!("OpenCode runtime not found and auto-install failed: {e}")
-        })?,
+        None => {
+            on_chunk(InfiniteStreamChunk::Status {
+                phase: "Installing OpenCode CLI…".to_string(),
+                detail: "First-time runtime bootstrap".to_string(),
+                step: 1,
+                total: max_attempts as u8,
+            });
+            install_opencode_binary_core(paths, http, false)
+                .await
+                .map_err(|e| format!("OpenCode runtime not found and auto-install failed: {e}"))?
+        }
     };
     register_opencode_plugin(paths);
-    ensure_auto_ready(paths, http)
+    let initial_status = ensure_auto_ready(paths, http)
         .await
         .map_err(|e| format!("OpenCode Infinite proxy not ready: {e}"))?;
 
@@ -544,33 +931,56 @@ where
         .or_else(|| model_id.trim().strip_prefix("opencode/"))
         .unwrap_or(model_id.trim());
     let model_arg = format!("opencode/{clean_model}");
-    let _ = thinking_level; // thinking flag enabled below
+    let _ = thinking_level;
 
     let gate = gate_proxy_url();
-    let max_attempts = 8usize;
     let mut last_err = String::new();
+    let mut tried_routes: Vec<String> = Vec::new();
     let mut route_limit_hits = 0usize;
-    let mut active_route = sidecar_status_if_alive(paths, http)
-        .await
-        .and_then(|s| {
-            s.get("active")
-                .or_else(|| s.get("mode"))
-                .and_then(Value::as_str)
-                .map(|v| v.to_ascii_uppercase())
-        })
+    let mut last_ip = initial_status
+        .get("ip")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut active_route = initial_status
+        .get("active")
+        .or_else(|| initial_status.get("mode"))
+        .and_then(Value::as_str)
+        .map(|v| v.to_ascii_uppercase())
         .unwrap_or_else(|| "WARP".to_string());
-    let warp_reg_blocked = sidecar_status_if_alive(paths, http)
-        .await
-        .and_then(|s| s.get("message").and_then(Value::as_str).map(|m| m.to_ascii_lowercase()))
+    let warp_reg_blocked = initial_status
+        .get("message")
+        .and_then(Value::as_str)
+        .map(|m| m.to_ascii_lowercase())
         .is_some_and(|m| m.contains("refusing new warp") || m.contains("warp registration"));
     if warp_reg_blocked && active_route == "WARP" {
-        route_limit_hits = 1; // escalate straight to TOR/PROXY on first limit hit
+        route_limit_hits = 1;
     }
 
     for attempt in 0..max_attempts {
         if *cancel_rx.borrow() {
             return Err("Cancelled".to_string());
         }
+        let step_num = (attempt + 1) as u8;
+        let route_label = if last_ip.is_empty() {
+            active_route.clone()
+        } else {
+            format!("{active_route} · {last_ip}")
+        };
+        if !tried_routes.contains(&route_label) {
+            tried_routes.push(route_label.clone());
+        }
+        on_chunk(InfiniteStreamChunk::Status {
+            phase: if attempt == 0 {
+                format!("Sending to {clean_model}…")
+            } else {
+                format!("Retrying {clean_model} ({}/{})…", attempt + 1, max_attempts)
+            },
+            detail: format!("Via {route_label}"),
+            step: step_num,
+            total: max_attempts as u8,
+        });
+
         let started = std::time::Instant::now();
         let mut first_token_ms: Option<u64> = None;
         let mut outcome = InfiniteTurnOutcome::default();
@@ -838,59 +1248,163 @@ where
         }
 
         if (hit_free_limit || hit_transport_err) && !emitted_text && attempt + 1 < max_attempts {
+            // Ephemeral `opencode run` has exited: clear stale service.json / pending-resumes
+            // before sidecar rotates so sidecar probes cleanly via `opencode-cli` and never deadlocks.
+            cleanup_stale_state(paths);
             if hit_transport_err {
+                on_chunk(InfiniteStreamChunk::Status {
+                    phase: "Reconnecting proxy gate…".to_string(),
+                    detail: format!("Attempt {}/{}", attempt + 1, max_attempts),
+                    step: (attempt + 1) as u8,
+                    total: max_attempts as u8,
+                });
                 let _ = ensure_auto_ready(paths, http).await;
             }
             route_limit_hits += 1;
-            // Escalate across routes when a route is burned (e.g., WARP's 4 shared Cloudflare IPs)
+
+            let live_st = sidecar_status_if_alive(paths, http).await;
+            if live_st
+                .as_ref()
+                .and_then(|s| s.get("recovering").and_then(Value::as_bool))
+                == Some(true)
+            {
+                let _ = cancellable_sidecar_request(
+                    paths,
+                    http,
+                    Method::POST,
+                    "/cancel",
+                    Some(json!({})),
+                    6,
+                    &mut cancel_rx,
+                )
+                .await;
+            }
+            let has_psiphon = live_st
+                .as_ref()
+                .and_then(|s| s.pointer("/routes/psiphon").and_then(Value::as_bool))
+                .unwrap_or(false)
+                || psiphon_binary(paths).is_file();
+            let has_lantern = live_st
+                .as_ref()
+                .and_then(|s| s.pointer("/routes/lantern").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let has_custom_socks = live_st
+                .as_ref()
+                .and_then(|s| s.pointer("/options/socks").and_then(Value::as_str))
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_custom_proxies = live_st
+                .as_ref()
+                .and_then(|s| s.pointer("/options/custom").and_then(Value::as_str))
+                .is_some_and(|s| !s.trim().is_empty());
+
+            // Escalate only to routes that actually reset OpenCode Zen's free limit
+            // (WARP -> PSIPHON -> LANTERN -> user-configured SOCKS/PROXY). Never burn 95s
+            // on Tor or empty public proxy lists which Zen always rejects with free-limit.
             let next_route = if route_limit_hits >= 2 {
                 match active_route.as_str() {
-                    "WARP" | "AUTO" | "NONE" => Some("TOR"),
-                    "TOR" => Some("PROXY"),
+                    "WARP" | "AUTO" | "NONE" => {
+                        if has_psiphon {
+                            Some("PSIPHON")
+                        } else if has_lantern {
+                            Some("LANTERN")
+                        } else if has_custom_socks {
+                            Some("SOCKS")
+                        } else if has_custom_proxies {
+                            Some("PROXY")
+                        } else {
+                            None
+                        }
+                    }
+                    "PSIPHON" => {
+                        if has_lantern {
+                            Some("LANTERN")
+                        } else if has_custom_socks {
+                            Some("SOCKS")
+                        } else if has_custom_proxies {
+                            Some("PROXY")
+                        } else {
+                            None
+                        }
+                    }
                     _ => None,
                 }
             } else {
                 None
             };
-            if let Some(target_mode) = next_route {
+
+            let rot_res = if let Some(target_mode) = next_route {
                 route_limit_hits = 0;
                 active_route = target_mode.to_string();
-                let switch_res = sidecar_request(
+                on_chunk(InfiniteStreamChunk::Status {
+                    phase: format!("Free limit hit — switching to {target_mode}…"),
+                    detail: format!(
+                        "{} · attempt {}/{}",
+                        if last_ip.is_empty() { "Route exhausted".to_string() } else { format!("Limit on {last_ip}") },
+                        attempt + 2,
+                        max_attempts
+                    ),
+                    step: (attempt + 1) as u8,
+                    total: max_attempts as u8,
+                });
+                cancellable_sidecar_request(
                     paths,
                     http,
                     Method::POST,
                     "/mode",
                     Some(json!({ "mode": target_mode })),
-                    60,
+                    45,
+                    &mut cancel_rx,
                 )
-                .await;
-                let switched_ok = switch_res
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v.get("ok").and_then(Value::as_bool))
-                    .unwrap_or(false);
-                if !switched_ok && target_mode == "TOR" {
-                    active_route = "PROXY".to_string();
-                    let _ = sidecar_request(
-                        paths,
-                        http,
-                        Method::POST,
-                        "/mode",
-                        Some(json!({ "mode": "PROXY" })),
-                        60,
-                    )
-                    .await;
-                }
+                .await
             } else {
-                let _ = sidecar_request(
+                on_chunk(InfiniteStreamChunk::Status {
+                    phase: format!("Free limit hit — rotating {active_route} IP…"),
+                    detail: format!(
+                        "{} · attempt {}/{}",
+                        if last_ip.is_empty() { "Requesting fresh exit".to_string() } else { format!("Replacing {last_ip}") },
+                        attempt + 2,
+                        max_attempts
+                    ),
+                    step: (attempt + 1) as u8,
+                    total: max_attempts as u8,
+                });
+                cancellable_sidecar_request(
                     paths,
                     http,
                     Method::POST,
                     "/new-ip",
                     Some(json!({})),
-                    60,
+                    40,
+                    &mut cancel_rx,
                 )
-                .await;
+                .await
+            };
+
+            if let Err(ref e) = rot_res {
+                if e == "Cancelled" {
+                    return Err("Cancelled".to_string());
+                }
+            }
+            if let Ok(ref v) = rot_res {
+                if let Some(ip) = v.get("ip").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if ip == last_ip && active_route == "WARP" {
+                        // Same shared WARP IP returned — escalate immediately on next failure.
+                        route_limit_hits = route_limit_hits.max(1);
+                    }
+                    last_ip = ip.to_string();
+                }
+                if let Some(m) = v
+                    .get("active")
+                    .or_else(|| v.get("mode"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    active_route = m.to_ascii_uppercase();
+                }
+            } else if let Some(st) = sidecar_status_if_alive(paths, http).await {
+                if let Some(ip) = st.get("ip").and_then(Value::as_str) {
+                    last_ip = ip.to_string();
+                }
             }
             continue;
         }
@@ -903,11 +1417,27 @@ where
                 clean_err.chars().take(360).collect()
             };
         }
+        if hit_free_limit {
+            let routes_note = if tried_routes.is_empty() {
+                String::new()
+            } else {
+                format!(" Tried: {}.", tried_routes.join(", "))
+            };
+            let hint = if !psiphon_binary(paths).is_file() {
+                " WARP shared IPs are currently rate-limited; open Settings → OpenCode Infinite to run Repair/Update (installs Psiphon failover) or add a custom SOCKS5/HTTP proxy."
+            } else {
+                " Open Settings → OpenCode Infinite to rotate route or configure a custom SOCKS5/HTTP proxy."
+            };
+            return Err(format!("OpenCode Zen free limit reached.{routes_note}{hint}"));
+        }
         return Err(last_err);
     }
 
     Err(if last_err.is_empty() {
-        "OpenCode Infinite failed after rotating exit IPs".to_string()
+        format!(
+            "OpenCode Infinite failed after rotating exit IPs ({}). Open Settings → OpenCode Infinite to switch route or check diagnostics.",
+            tried_routes.join(", ")
+        )
     } else {
         last_err
     })
@@ -1217,6 +1747,8 @@ async fn reap_stale_sidecar_and_helpers(paths: &DaemonPaths) {
 }
 
 pub async fn ensure_sidecar_running(paths: &DaemonPaths, http: &Client) -> Result<Value, String> {
+    cleanup_stale_state(paths);
+    ensure_opencode_cli_symlink(paths);
     if let Some(status) = sidecar_status_if_alive(paths, http).await {
         return Ok(status);
     }
@@ -1249,6 +1781,13 @@ pub async fn ensure_sidecar_running(paths: &DaemonPaths, http: &Client) -> Resul
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err));
+
+    let psiphon_bin = psiphon_binary(paths);
+    if psiphon_bin.is_file() {
+        cmd.env("OPENCODE_PSIPHON_CORE", &psiphon_bin);
+    } else if let Some(bp) = bundled_psiphon_path(paths) {
+        cmd.env("OPENCODE_PSIPHON_CORE", &bp);
+    }
 
     #[cfg(unix)]
     {
@@ -1338,6 +1877,10 @@ pub async fn build_overview(
         .ok()
         .and_then(|g| g.get(INFINITE_PROVIDER_ID).cloned());
 
+    let dependencies = collect_dependencies(paths);
+    let psiphon_installed =
+        psiphon_binary(paths).is_file() || bundled_psiphon_path(paths).is_some();
+
     json!({
         "installed": installed,
         "installed_version": installed_version,
@@ -1345,9 +1888,11 @@ pub async fn build_overview(
         "update_available": update_available,
         "sidecar_running": sidecar_running,
         "wireproxy_installed": wireproxy_binary(paths).is_file(),
+        "psiphon_installed": psiphon_installed,
         "tor_installed": tor_binary(paths).is_file(),
         "gate_url": gate_proxy_url(),
         "models": models,
+        "dependencies": dependencies,
         "status": status,
         "tokens": tokens,
         "history": history.and_then(|v| v.get("history").cloned()).unwrap_or_else(|| json!([])),
@@ -1637,6 +2182,110 @@ async fn stage_wireproxy(
     Ok(())
 }
 
+async fn ensure_system_prereqs(
+    jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pkg_lock: &Arc<tokio::sync::Mutex<()>>,
+    action: &str,
+) {
+    let has_curl = [
+        Path::new("/usr/bin/curl"),
+        Path::new("/usr/local/bin/curl"),
+        Path::new("/bin/curl"),
+    ]
+    .iter()
+    .any(|p| p.is_file());
+    let has_ca = Path::new("/etc/ssl/certs/ca-certificates.crt").is_file()
+        || Path::new("/etc/ssl/cert.pem").is_file();
+    let has_bash = Path::new("/bin/bash").is_file() || Path::new("/usr/bin/bash").is_file();
+
+    if has_curl && has_ca && has_bash {
+        return;
+    }
+
+    update_job(
+        jobs,
+        action,
+        "running",
+        "Installing container prerequisites...",
+        0.04,
+        Some("Missing curl / ca-certificates / bash — installing automatically..."),
+        None,
+    );
+    let _guard = pkg_lock.lock().await;
+    let cmd = if Path::new("/usr/bin/apt-get").is_file() {
+        "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends curl ca-certificates bash"
+    } else if Path::new("/sbin/apk").is_file() {
+        "apk add --no-cache curl ca-certificates bash"
+    } else if Path::new("/usr/bin/dnf").is_file() {
+        "dnf install -y curl ca-certificates bash"
+    } else {
+        return;
+    };
+    let _ = Command::new("sh")
+        .args(["-c", cmd])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+async fn ensure_c_toolchain(
+    jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pkg_lock: &Arc<tokio::sync::Mutex<()>>,
+    action: &str,
+) {
+    if Path::new("/usr/bin/cc").is_file() || Path::new("/usr/bin/gcc").is_file() {
+        return;
+    }
+    update_job(
+        jobs,
+        action,
+        "running",
+        "Installing C compiler toolchain...",
+        0.45,
+        Some("Installing gcc & pkg-config to compile infinite-sidecar..."),
+        None,
+    );
+    let _guard = pkg_lock.lock().await;
+    let cmd = if Path::new("/usr/bin/apt-get").is_file() {
+        "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends build-essential pkg-config"
+    } else if Path::new("/sbin/apk").is_file() {
+        "apk add --no-cache build-base pkgconf"
+    } else {
+        return;
+    };
+    let _ = Command::new("sh")
+        .args(["-c", cmd])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+async fn stage_psiphon(
+    paths: &DaemonPaths,
+    jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    action: &str,
+) {
+    let target = psiphon_binary(paths);
+    if target.is_file() && action != "update" && action != "repair" {
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+        return;
+    }
+    if let Some(bundled) = bundled_psiphon_path(paths) {
+        update_job(
+            jobs,
+            action,
+            "running",
+            "Staging Psiphon multi-region core...",
+            0.75,
+            Some("Staging psiphon-tunnel-core for clean multi-region failover"),
+            None,
+        );
+        let _ = copy_executable_atomic(&bundled, &target);
+    }
+}
+
 async fn stage_tor(
     paths: &DaemonPaths,
     jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
@@ -1744,6 +2393,7 @@ fn bundled_sidecar_version(bundled: &Path) -> Option<String> {
 async fn stage_sidecar(
     paths: &DaemonPaths,
     jobs: &Arc<Mutex<HashMap<String, ToolJobState>>>,
+    pkg_lock: &Arc<tokio::sync::Mutex<()>>,
     action: &str,
     target_version: &str,
 ) -> Result<(), String> {
@@ -1753,7 +2403,7 @@ async fn stage_sidecar(
         let bver = bundled_sidecar_version(bpath);
         let bundled_is_fresh = match bver.as_deref() {
             Some(v) => !is_update_available(Some(v), Some(target_version)),
-            None => action != "update",
+            None => action != "update" && action != "repair",
         };
         if bundled_is_fresh {
             update_job(
@@ -1770,6 +2420,7 @@ async fn stage_sidecar(
         }
     }
 
+    ensure_c_toolchain(jobs, pkg_lock, action).await;
     let cargo_bin = find_or_install_modern_cargo(paths, jobs, action).await;
 
     if let Some(cargo) = cargo_bin {
@@ -1840,7 +2491,10 @@ pub async fn install_or_update(
     let tmp_dir = std::env::temp_dir().join(format!("sevensinscode-inf-{}", uuid::Uuid::new_v4()));
     let _ = fs::create_dir_all(&tmp_dir);
 
-    update_job(jobs, action, "running", "Resolving latest release...", 0.05, Some("Checking GitLab release manifest..."), None);
+    ensure_system_prereqs(jobs, pkg_lock, action).await;
+    cleanup_stale_state(paths);
+
+    update_job(jobs, action, "running", "Resolving latest release...", 0.08, Some("Checking GitLab release manifest..."), None);
     let version = fetch_latest_version(paths, http)
         .await
         .ok_or_else(|| "Failed to resolve latest OpenCode Infinite release from GitLab".to_string())?;
@@ -1889,12 +2543,14 @@ pub async fn install_or_update(
     let install_root = paths.opencode_infinite_root();
     extract_release_zip(&zip_path, &install_root)?;
 
-    stage_sidecar(paths, jobs, action, &version).await?;
+    stage_sidecar(paths, jobs, pkg_lock, action, &version).await?;
     stage_wireproxy(paths, http, &tmp_dir, jobs, action).await?;
+    stage_psiphon(paths, jobs, action).await;
     stage_tor(paths, jobs, pkg_lock, action).await;
     let _ = fs::remove_dir_all(&tmp_dir);
 
     ensure_opencode_binary(paths, http, jobs, action).await?;
+    ensure_opencode_cli_symlink(paths);
     register_opencode_plugin(paths);
 
     update_job(jobs, action, "running", "Fetching OpenCode free models...", 0.86, Some("Querying OpenCode Zen free model catalog..."), None);

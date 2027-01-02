@@ -109,6 +109,24 @@ jobs:
           printf '%s\n' "$SIDECAR_VER" > "$GITHUB_WORKSPACE/app/src/main/assets/daemon/infinite-sidecar.version"
           ls -lh "$GITHUB_WORKSPACE/app/src/main/assets/daemon/"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Build static ARM64 psiphon-tunnel-core (OpenCode Infinite failover)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/Psiphon-Labs/psiphon-tunnel-core.git "$RUNNER_TEMP/psiphon-tunnel-core"
+          cd "$RUNNER_TEMP/psiphon-tunnel-core/ConsoleClient"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets/daemon"
+          OUT="$GITHUB_WORKSPACE/app/src/main/assets/daemon/psiphon-tunnel-core"
+          if ! CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT" .; then
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="PSIPHON_DISABLE_QUIC" -ldflags="-s -w" -o "$OUT" .
+          fi
+          sha256sum "$OUT" | awk '{print $1}' > "${OUT}.sha256"
+          ls -lh "$OUT" "${OUT}.sha256"
+
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: 9.9.4

@@ -3,6 +3,7 @@ package com.sevensins.code.ui.chat
 import android.content.ClipData
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -120,6 +121,7 @@ import com.sevensins.code.data.ChatMessage
 import com.sevensins.code.data.ConfigOptionGroup
 import com.sevensins.code.data.ConfigOptionItem
 import com.sevensins.code.data.EngineUiState
+import com.sevensins.code.data.LiveStatusState
 import com.sevensins.code.data.MessageRole
 import com.sevensins.code.ui.settings.AgyQuotaBottomSheet
 import com.sevensins.code.ui.theme.ExpressiveSectionLabel
@@ -712,7 +714,11 @@ fun ChatScreen(
             }
             if (state.busy) {
                 item(key = "live_turn_status") {
-                    LiveTurnStatusRow(lastMessage = state.messages.lastOrNull(), startedAt = busySince)
+                    LiveTurnStatusRow(
+                        lastMessage = state.messages.lastOrNull(),
+                        liveStatus = state.liveStatus,
+                        startedAt = busySince
+                    )
                 }
             }
             val latestCompleted = state.messages.lastOrNull()
@@ -771,16 +777,17 @@ fun ChatScreen(
         }
 
         if (state.pendingPermissions.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            val frontPerm = state.pendingPermissions.first()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                state.pendingPermissions.forEach { perm ->
-                    PermissionOrAskCard(
-                        perm = perm,
-                        onResolve = { optId, auto -> onResolvePermission(perm.rpcId, optId, auto) }
-                    )
-                }
+                PermissionOrAskCard(
+                    perm = frontPerm,
+                    queueCount = state.pendingPermissions.size,
+                    onResolve = { optId, auto -> onResolvePermission(frontPerm.rpcId, optId, auto) }
+                )
             }
         }
 
@@ -1135,7 +1142,11 @@ private fun FollowUpChipsRow(
 }
 
 @Composable
-private fun LiveTurnStatusRow(lastMessage: ChatMessage?, startedAt: Long) {
+private fun LiveTurnStatusRow(
+    lastMessage: ChatMessage?,
+    liveStatus: LiveStatusState?,
+    startedAt: Long
+) {
     val scheme = MaterialTheme.colorScheme
     fun seconds() = ((SystemClock.elapsedRealtime() - startedAt) / 1000).toInt()
     var elapsedSec by remember(startedAt) { mutableIntStateOf(seconds()) }
@@ -1146,54 +1157,132 @@ private fun LiveTurnStatusRow(lastMessage: ChatMessage?, startedAt: Long) {
         }
     }
     val activeTool = lastMessage?.tools?.lastOrNull { it.status == "in_progress" || it.status == "running" }
+    val activeToolPres = remember(activeTool) { activeTool?.let { AgentActivityFormatter.present(it) } }
+    val statusPhase = liveStatus?.phase?.takeIf { it.isNotBlank() }
+    val statusDetail = liveStatus?.detail?.takeIf { it.isNotBlank() }
     val statusText = when {
-        activeTool != null -> AgentActivityFormatter.present(activeTool).activeTitle
-        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> "Responding…"
-        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> "Thinking…"
+        activeToolPres != null -> activeToolPres.activeTitle
+        statusPhase != null -> statusPhase
+        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> "Generating reply…"
+        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> "Reasoning…"
         else -> "Working…"
+    }
+    val detailText = when {
+        activeToolPres != null -> activeToolPres.detail?.lineSequence()?.firstOrNull()?.take(68)
+        statusDetail != null -> statusDetail
+        lastMessage != null && lastMessage.streaming && lastMessage.text.isNotBlank() -> {
+            val words = lastMessage.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+            if (words > 0) "$words words streamed" else null
+        }
+        lastMessage != null && lastMessage.streaming && lastMessage.thought.isNotBlank() -> {
+            val words = lastMessage.thought.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+            if (words > 0) "$words thought words" else null
+        }
+        else -> null
     }
 
     val tone = when {
-        activeTool != null -> toneFor(activeTool.name, AgentActivityFormatter.present(activeTool).kind)
+        activeTool != null && activeToolPres != null -> toneFor(activeTool.name, activeToolPres.kind)
+        liveStatus?.tone == "network" -> ActivityTone.NETWORK
         lastMessage?.text.isNullOrBlank() -> ActivityTone.THINK
         else -> ActivityTone.OTHER
     }
     val accent = if (tone == ActivityTone.OTHER) scheme.primary else tone.accent
+    val customIcon = when {
+        liveStatus?.tone == "network" && activeTool == null -> ActivityTone.NETWORK.icon
+        activeTool != null -> tone.icon
+        else -> null
+    }
+    val stepProgress = if (activeTool == null && liveStatus != null && liveStatus.step > 0 && liveStatus.total > 0) {
+        (liveStatus.step.toFloat() / liveStatus.total.toFloat()).coerceIn(0.08f, 1f)
+    } else {
+        null
+    }
 
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(vertical = 4.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
     ) {
-        WorkingMark(accent)
-        Row(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .clip(RoundedCornerShape(50))
-                .background(accent.copy(alpha = 0.12f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.labelLarge,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).shimmer(accent)
-            )
-            Text(
-                text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 11.sp,
-                color = scheme.onSurfaceVariant
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                WorkingMark(accent = accent, icon = customIcon)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.shimmer(accent)
+                    )
+                    if (!detailText.isNullOrBlank()) {
+                        Text(
+                            text = detailText,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (activeTool == null && liveStatus != null && liveStatus.step > 0 && liveStatus.total > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = accent.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "${liveStatus.step}/${liveStatus.total}",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            LiveProgressTrack(
+                accent = accent,
+                progress = stepProgress,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp)
+                    .height(3.dp)
             )
         }
-        // Keeps a visible stretch of line even when the label is long.
-        FlowLine(accent, Modifier.weight(0.35f))
     }
 }
 

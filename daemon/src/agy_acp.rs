@@ -9,15 +9,18 @@ use crate::agy::{
 };
 use crate::config::DaemonPaths;
 use crate::ecosystem::acp_mcp_servers_json;
+use crate::engine::db::EngineDb;
+use crate::engine::runner::{should_ask_permission, PermissionMode};
+use crate::engine::tools::shell::{is_destructive_command, is_readonly_command};
+use crate::engine::tools::ToolRisk;
 use crate::types::{AttachmentRef, PermissionOption, PlanEntry};
 use base64::Engine;
-use crate::engine::tools::shell::is_destructive_command;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -61,6 +64,158 @@ fn any_destructive_string(value: &Value) -> bool {
     }
 }
 
+fn extract_command_string(raw_input: Option<&Value>, title: &str) -> Option<String> {
+    if let Some(v) = raw_input {
+        if let Some(s) = v.as_str() {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        }
+        if let Some(obj) = v.as_object() {
+            for key in ["CommandLine", "command", "cmd", "script"] {
+                if let Some(s) = obj.get(key).and_then(Value::as_str) {
+                    if !s.trim().is_empty() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if !title.trim().is_empty() {
+        Some(title.to_string())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn classify_agy_tool_risk(
+    name: &str,
+    title: &str,
+    raw_input: Option<&Value>,
+) -> ToolRisk {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "delete"
+        || lower.contains("delete")
+        || is_destructive_command(title)
+        || raw_input.is_some_and(any_destructive_string)
+    {
+        return ToolRisk::Destructive;
+    }
+    if matches!(
+        lower.as_str(),
+        "read"
+            | "read_file"
+            | "view_file"
+            | "search"
+            | "grep"
+            | "grep_search"
+            | "glob"
+            | "find"
+            | "find_files"
+            | "list_dir"
+            | "list_directory"
+            | "fetch"
+            | "web_search"
+            | "web_fetch"
+            | "think"
+    ) {
+        return ToolRisk::ReadOnly;
+    }
+    if matches!(
+        lower.as_str(),
+        "edit"
+            | "write"
+            | "write_file"
+            | "edit_file"
+            | "multi_edit"
+            | "patch"
+            | "patch_file"
+            | "apply_patch"
+            | "create"
+            | "create_file"
+            | "move"
+    ) {
+        return ToolRisk::WorkspaceWrite;
+    }
+    if matches!(lower.as_str(), "execute" | "shell" | "bash" | "run_command" | "terminal") {
+        if let Some(cmd) = extract_command_string(raw_input, title) {
+            if is_readonly_command(&cmd) {
+                return ToolRisk::ReadOnly;
+            }
+        }
+    }
+    ToolRisk::Shell
+}
+
+fn is_reject_option(opt: &PermissionOption) -> bool {
+    let k = opt.kind.to_ascii_lowercase();
+    let id = opt.option_id.to_ascii_lowercase();
+    let n = opt.name.to_ascii_lowercase();
+    for s in [&k, &id, &n] {
+        if s.contains("reject")
+            || s.contains("deny")
+            || s.contains("cancel")
+            || s.contains("abort")
+            || s.contains("disallow")
+            || s.contains("refuse")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_allow_like(opt: &PermissionOption) -> bool {
+    if is_reject_option(opt) {
+        return false;
+    }
+    let k = opt.kind.to_ascii_lowercase();
+    let id = opt.option_id.to_ascii_lowercase();
+    let n = opt.name.to_ascii_lowercase();
+    for s in [&k, &id, &n] {
+        if s.contains("allow")
+            || s.contains("approve")
+            || s.contains("proceed")
+            || s.contains("accept")
+            || s == "yes"
+            || s.starts_with("yes_")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Picks the best allow option for auto-approval. Prefers one-off grants (`allow_once`)
+/// so a single auto-approved call never permanently silences future destructive prompts.
+pub(crate) fn pick_allow_option(
+    options: &[PermissionOption],
+    full_access: bool,
+) -> Option<&PermissionOption> {
+    let is_once = |o: &&PermissionOption| {
+        if is_reject_option(o) {
+            return false;
+        }
+        let k = o.kind.to_ascii_lowercase();
+        let id = o.option_id.to_ascii_lowercase();
+        let n = o.name.to_ascii_lowercase();
+        k == "allow_once"
+            || id == "allow_once"
+            || (is_allow_like(o) && (k.contains("once") || id.contains("once") || n.contains("once")))
+    };
+    options
+        .iter()
+        .find(is_once)
+        .or_else(|| options.iter().find(|o| is_allow_like(o)))
+        .or_else(|| {
+            if full_access {
+                options.iter().find(|o| !is_reject_option(o))
+            } else {
+                None
+            }
+        })
+}
+
 struct AcpProc {
     generation: u64,
     child: Child,
@@ -69,9 +224,11 @@ struct AcpProc {
 }
 
 struct ActiveTurnSink {
+    local_session_id: String,
     agy_session_id: String,
-    auto_approve: bool,
-    full_access: bool,
+    db: Arc<EngineDb>,
+    fallback_perm_mode: PermissionMode,
+    auto_approve: Arc<StdMutex<bool>>,
     tx: mpsc::UnboundedSender<AgyAcpEvent>,
 }
 
@@ -412,30 +569,38 @@ impl AgyAcpClient {
             }
         }
 
-        // Same rule as the native engine: destructive actions still ask
-        // unless the session is in Full Access.
-        let destructive = name == "delete"
-            || is_destructive_command(&title)
-            || tool_call
-                .and_then(|t| t.get("rawInput"))
-                .is_some_and(any_destructive_string);
+        // Read the LIVE session permission mode and auto_approve flag so mid-turn
+        // changes in the header menu or tapping "Always allow" take effect immediately.
+        let risk = classify_agy_tool_risk(&name, &title, tool_call.and_then(|t| t.get("rawInput")));
 
-        let (auto_approve, full_access, tx_opt) = {
+        let sink_info = {
             let inner = self.inner.lock().await;
-            match inner.active_turn.as_ref() {
-                Some(t) => (t.auto_approve, t.full_access, Some(t.tx.clone())),
-                None => (false, false, None),
-            }
+            inner.active_turn.as_ref().map(|t| {
+                (
+                    t.local_session_id.clone(),
+                    Arc::clone(&t.db),
+                    t.fallback_perm_mode,
+                    Arc::clone(&t.auto_approve),
+                    t.tx.clone(),
+                )
+            })
         };
 
-        if auto_approve && (full_access || !destructive) {
-            // Prefer a one-off grant: "always" would silence later destructive asks.
-            let kind = |o: &&PermissionOption| o.kind.to_ascii_lowercase();
-            let allow = options
-                .iter()
-                .find(|o| kind(o) == "allow_once")
-                .or_else(|| options.iter().find(|o| kind(o).starts_with("allow")));
-            if let Some(allow) = allow {
+        let Some((local_sid, db, fallback_mode, auto_lock, tx)) = sink_info else {
+            let _ = self.respond_permission(rpc_id, "reject").await;
+            return;
+        };
+
+        let live_mode = db
+            .get_session(&local_sid)
+            .ok()
+            .flatten()
+            .map_or(fallback_mode, |s| PermissionMode::from_str(&s.permission_mode));
+        let live_auto = auto_lock.lock().map(|g| *g).unwrap_or(false);
+        let needs_ask = should_ask_permission(live_mode, live_auto, risk);
+
+        if !needs_ask {
+            if let Some(allow) = pick_allow_option(&options, live_mode == PermissionMode::FullAccess) {
                 let _ = self.respond_permission(rpc_id, &allow.option_id).await;
                 return;
             }
@@ -445,18 +610,14 @@ impl AgyAcpClient {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        if let Some(tx) = tx_opt {
-            let _ = tx.send(AgyAcpEvent::PermissionRequest {
-                rpc_id,
-                rpc_id_str,
-                title,
-                name,
-                detail,
-                options,
-            });
-        } else {
-            let _ = self.respond_permission(rpc_id, "reject").await;
-        }
+        let _ = tx.send(AgyAcpEvent::PermissionRequest {
+            rpc_id,
+            rpc_id_str,
+            title,
+            name,
+            detail,
+            options,
+        });
     }
 
     async fn dispatch_session_update(&self, session_id: Option<&str>, update: &Value) {
@@ -715,8 +876,9 @@ impl AgyAcpClient {
         mode: &str,
         prompt_text: &str,
         attachments: &[AttachmentRef],
-        auto_approve: bool,
-        full_access: bool,
+        db: Arc<EngineDb>,
+        fallback_perm_mode: PermissionMode,
+        auto_approve: Arc<StdMutex<bool>>,
         mut cancel_rx: watch::Receiver<bool>,
         event_tx: mpsc::UnboundedSender<AgyAcpEvent>,
     ) -> Result<AgyTurnOutcome, String> {
@@ -731,9 +893,11 @@ impl AgyAcpClient {
         {
             let mut inner = self.inner.lock().await;
             inner.active_turn = Some(ActiveTurnSink {
+                local_session_id: local_session_id.to_string(),
                 agy_session_id: agy_sid.clone(),
+                db,
+                fallback_perm_mode,
                 auto_approve,
-                full_access,
                 tx: internal_tx,
             });
         }
@@ -884,4 +1048,73 @@ fn build_acp_prompt_blocks(text: &str, attachments: &[AttachmentRef]) -> Vec<Val
         "text": full_text
     }));
     blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt(id: &str, name: &str, kind: &str) -> PermissionOption {
+        PermissionOption {
+            option_id: id.to_string(),
+            name: name.to_string(),
+            kind: kind.to_string(),
+        }
+    }
+
+    #[test]
+    fn risk_classification_handles_readonly_write_and_destructive() {
+        assert_eq!(
+            classify_agy_tool_risk("read_file", "Read Cargo.toml", None),
+            ToolRisk::ReadOnly
+        );
+        assert_eq!(
+            classify_agy_tool_risk(
+                "execute",
+                "ls -la",
+                Some(&json!({ "CommandLine": "ls -la" }))
+            ),
+            ToolRisk::ReadOnly
+        );
+        assert_eq!(
+            classify_agy_tool_risk("edit_file", "Edit main.rs", None),
+            ToolRisk::WorkspaceWrite
+        );
+        assert_eq!(
+            classify_agy_tool_risk(
+                "execute",
+                "rm -rf /",
+                Some(&json!({ "CommandLine": "rm -rf /" }))
+            ),
+            ToolRisk::Destructive
+        );
+    }
+
+    #[test]
+    fn pick_allow_option_prefers_once_and_ignores_reject() {
+        let opts = vec![
+            opt("reject_once", "Deny", "reject_once"),
+            opt("allow_always", "Always allow", "allow_always"),
+            opt("allow_once", "Allow once", "allow_once"),
+        ];
+        assert_eq!(
+            pick_allow_option(&opts, false).map(|o| o.option_id.as_str()),
+            Some("allow_once")
+        );
+
+        let custom = vec![
+            opt("cancel", "Cancel", ""),
+            opt("proceed_action", "Proceed", ""),
+        ];
+        assert_eq!(
+            pick_allow_option(&custom, false).map(|o| o.option_id.as_str()),
+            Some("proceed_action")
+        );
+
+        let opaque = vec![opt("deny", "No", "reject"), opt("opt_1", "Continue", "")];
+        assert_eq!(
+            pick_allow_option(&opaque, true).map(|o| o.option_id.as_str()),
+            Some("opt_1")
+        );
+    }
 }

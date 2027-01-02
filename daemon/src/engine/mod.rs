@@ -502,6 +502,43 @@ impl NativeEngine {
             .insert(config_id.to_string(), value.to_string());
         let _ = save_daemon_prefs(&self.paths, &prefs);
 
+        // If the user upgraded permission mode mid-turn (e.g. Confirm All -> Full Access),
+        // immediately approve any currently-blocking permission prompts allowed by the new mode.
+        if config_id == "permission" {
+            let new_mode = crate::engine::runner::PermissionMode::from_str(value);
+            if matches!(
+                new_mode,
+                crate::engine::runner::PermissionMode::FullAuto
+                    | crate::engine::runner::PermissionMode::FullAccess
+            ) {
+                let run_opt = self.runs.lock().await.get(&sid).cloned();
+                if let Some(run) = run_opt {
+                    let pending: Vec<PendingPermission> =
+                        run.pending_permissions.lock().await.values().cloned().collect();
+                    let full_access = new_mode == crate::engine::runner::PermissionMode::FullAccess;
+                    for perm in pending {
+                        if perm.tool_name.eq_ignore_ascii_case("ask_user") {
+                            continue;
+                        }
+                        let risk = crate::agy_acp::classify_agy_tool_risk(
+                            &perm.tool_name,
+                            &perm.tool_title,
+                            serde_json::from_str::<Value>(&perm.tool_detail).ok().as_ref(),
+                        );
+                        if !crate::engine::runner::should_ask_permission(new_mode, false, risk) {
+                            if let Some(allow) =
+                                crate::agy_acp::pick_allow_option(&perm.options, full_access)
+                            {
+                                let _ = run
+                                    .resolve_permission(&perm.rpc_id_str, &allow.option_id)
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         self.broadcast_state().await;
         Ok(())
     }

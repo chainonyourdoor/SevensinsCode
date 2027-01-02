@@ -110,6 +110,7 @@ import com.sevensins.code.data.AgyOverviewData
 import com.sevensins.code.data.AgyQuotaData
 import com.sevensins.code.data.CustomProvider
 import com.sevensins.code.data.EnvToolJobData
+import com.sevensins.code.data.InfiniteDependencyItem
 import com.sevensins.code.data.InfiniteOptionsData
 import com.sevensins.code.data.InfiniteOverviewData
 import com.sevensins.code.data.ProviderApiMode
@@ -374,61 +375,8 @@ internal fun ModelsProvidersHubPage(
         }
 
         if (showProgressCard && activeJob != null) {
-            val isErr = activeJob.status == "error"
             ExpressiveSegment(index = 1, count = segCount) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(if (isErr) scheme.errorContainer.copy(alpha = 0.45f) else scheme.surfaceContainerHigh)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isErr) {
-                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = scheme.error, modifier = Modifier.size(16.dp))
-                        } else {
-                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = scheme.primary)
-                        }
-                        Text(
-                            text = "${activeJob.action.replaceFirstChar { it.uppercase() }} OpenCode Infinite · ${activeJob.phase}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isErr) scheme.error else scheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (!isErr) {
-                            Text(
-                                text = "${(activeJob.progress * 100).toInt()}%",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
-                                color = scheme.primary
-                            )
-                        }
-                    }
-                    if (!isErr) {
-                        if (activeJob.progress <= 0.1f) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        } else {
-                            LinearProgressIndicator(
-                                progress = { activeJob.progress },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    val tailLines = activeJob.log.lines().filter { it.isNotBlank() }.takeLast(4).joinToString("\n")
-                    if (tailLines.isNotBlank()) {
-                        Text(
-                            text = tailLines,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.5.sp,
-                            lineHeight = 14.sp,
-                            color = scheme.onSurfaceVariant
-                        )
-                    }
-                }
+                InfiniteLiveJobContent(activeJob = activeJob)
             }
         }
     }
@@ -1085,8 +1033,207 @@ internal fun CustomProviderEditorPage(
 
 // ─── Sub-Page 2: OpenCode Infinite Setup Page ────────────────────────────────
 
-private val INFINITE_PRIMARY_MODES = listOf("AUTO", "WARP", "TOR", "PROXY", "SOCKS", "NONE")
-private val INFINITE_EXTRA_MODES = listOf("LANTERN", "URNETWORK", "MULLVAD", "WINDSCRIBE")
+private val INFINITE_PRIMARY_MODES = listOf("AUTO", "WARP", "PSIPHON", "TOR", "PROXY", "SOCKS")
+private val INFINITE_EXTRA_MODES = listOf("NONE", "LANTERN", "URNETWORK", "MULLVAD", "WINDSCRIBE")
+
+@Composable
+private fun InfiniteLiveJobContent(activeJob: EnvToolJobData) {
+    val scheme = MaterialTheme.colorScheme
+    val isErr = activeJob.status == "error"
+    val accent = if (isErr) scheme.error else scheme.primary
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (isErr) scheme.errorContainer.copy(alpha = 0.35f) else scheme.surfaceContainerHigh)
+            .padding(horizontal = 15.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isErr) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = accent)
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "${activeJob.action.replaceFirstChar { it.uppercase() }} OpenCode Infinite",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isErr) scheme.error else scheme.onSurface
+                )
+                Text(
+                    text = activeJob.phase.ifBlank { if (isErr) "Setup failed" else "Working…" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isErr) scheme.error.copy(alpha = 0.9f) else scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!isErr) {
+                Surface(
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "${(activeJob.progress * 100).toInt().coerceIn(0, 100)}%",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+        if (!isErr) {
+            if (activeJob.progress <= 0.08f) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
+                    color = accent,
+                    trackColor = scheme.surfaceContainerHighest
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { activeJob.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
+                    color = accent,
+                    trackColor = scheme.surfaceContainerHighest
+                )
+            }
+        }
+        val tailLines = activeJob.log.lines().filter { it.isNotBlank() }.takeLast(5).joinToString("\n")
+        if (tailLines.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = scheme.surfaceContainerLowest,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = tailLines,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    color = if (isErr) scheme.error else scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfiniteDependenciesCard(
+    dependencies: List<InfiniteDependencyItem>,
+    isBusy: Boolean,
+    installed: Boolean,
+    onRepair: () -> Unit
+) {
+    if (dependencies.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    val statusColors = LocalStatusColors.current
+    val readyCount = dependencies.count { it.status == "ready" }
+    val needsAttention = dependencies.any { (it.required && it.status != "ready") || it.status == "outdated" }
+
+    ExpressiveSectionLabel("Dependencies ($readyCount/${dependencies.size})")
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSegmentGap)) {
+        dependencies.forEachIndexed { idx, dep ->
+            val (badgeText, badgeFg, badgeBg) = when (dep.status) {
+                "ready" -> Triple(
+                    dep.version?.let { "v$it" } ?: "Ready",
+                    statusColors.success,
+                    statusColors.success.copy(alpha = 0.16f)
+                )
+                "outdated" -> Triple(
+                    "Upgrade",
+                    statusColors.warning,
+                    statusColors.warning.copy(alpha = 0.16f)
+                )
+                else -> Triple(
+                    if (dep.required) "Missing" else "Optional",
+                    if (dep.required) scheme.error else scheme.onSurfaceVariant,
+                    if (dep.required) scheme.errorContainer.copy(alpha = 0.7f) else scheme.surfaceContainerHigh
+                )
+            }
+            ExpressiveSegment(index = idx, count = dependencies.size) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = when (dep.status) {
+                            "ready" -> Icons.Rounded.CheckCircle
+                            "outdated" -> Icons.Rounded.ArrowUpward
+                            else -> Icons.Rounded.ErrorOutline
+                        },
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = dep.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface
+                        )
+                        if (dep.detail.isNotBlank()) {
+                            Text(
+                                text = dep.detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(shape = CircleShape, color = badgeBg) {
+                        Text(
+                            text = badgeText,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (installed && needsAttention) {
+        FilledTonalButton(
+            onClick = onRepair,
+            enabled = !isBusy,
+            shape = CircleShape,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (isBusy) "Repairing…" else "Repair & Upgrade Dependencies")
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1150,39 +1297,39 @@ internal fun OpenCodeInfiniteSetupPage(
         }
     }
 
-    if (isBusy || isRotating) {
-        ExpressiveCard(color = scheme.primaryContainer) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = scheme.onPrimaryContainer,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = when {
-                            activeJob?.status == "running" -> activeJob.phase.ifBlank { "Installing OpenCode Infinite…" }
-                            isRotating -> state.status?.message?.ifBlank { "Rotating exit IP…" } ?: "Rotating exit IP…"
-                            else -> "Working…"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onPrimaryContainer,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (isRotating) {
+    if ((activeJob != null && (activeJob.status == "running" || activeJob.status == "error")) || isRotating) {
+        if (activeJob != null && (activeJob.status == "running" || activeJob.status == "error")) {
+            ExpressiveCard {
+                InfiniteLiveJobContent(activeJob = activeJob)
+            }
+        } else if (isRotating) {
+            ExpressiveCard(color = scheme.primaryContainer) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = scheme.onPrimaryContainer,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = state.status?.message?.ifBlank { "Rotating exit IP…" } ?: "Rotating exit IP…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
                         TextButton(onClick = onCancelRotation) {
                             Text("Cancel", color = scheme.error)
                         }
                     }
-                }
-                val prog = activeJob?.takeIf { it.status == "running" }?.progress ?: 0f
-                if (prog > 0.05f) {
-                    LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape)
+                    )
                 }
             }
         }
@@ -1204,7 +1351,7 @@ internal fun OpenCodeInfiniteSetupPage(
                     }
                 }
                 Text(
-                    text = "Automatic IP-rotation and free-tier limit recovery proxy for OpenCode free models. Supports built-in WARP, Tor, HTTP Proxy, and SOCKS5 natively inside your Linux container.",
+                    text = "Self-contained installer for fresh containers: checks prerequisites, installs or upgrades OpenCode CLI v2+, stages infinite-sidecar, wireproxy (WARP), Psiphon failover, and Tor automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -1216,10 +1363,16 @@ internal fun OpenCodeInfiniteSetupPage(
                 ) {
                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Install OpenCode Infinite")
+                    Text(if (isBusy) "Installing…" else "Install OpenCode Infinite")
                 }
             }
         }
+        InfiniteDependenciesCard(
+            dependencies = state.dependencies,
+            isBusy = isBusy,
+            installed = false,
+            onRepair = { onRunAction("install") }
+        )
         return
     }
 
@@ -1454,6 +1607,7 @@ internal fun OpenCodeInfiniteSetupPage(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { m ->
                             val sel = activeMode == m && state.sidecarRunning
+                            val label = if (m == "NONE") "DIRECT" else m
                             Surface(
                                 onClick = { if (!isBusy) onSetMode(m) },
                                 shape = RoundedCornerShape(12.dp),
@@ -1462,7 +1616,7 @@ internal fun OpenCodeInfiniteSetupPage(
                             ) {
                                 Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = m,
+                                        text = label,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (sel) scheme.onPrimary else scheme.onSurfaceVariant
                                     )
@@ -1474,6 +1628,14 @@ internal fun OpenCodeInfiniteSetupPage(
             }
         }
     }
+
+    // Environment & Dependencies Checklist (live readiness + 1-tap repair/upgrade)
+    InfiniteDependenciesCard(
+        dependencies = state.dependencies,
+        isBusy = isBusy,
+        installed = true,
+        onRepair = { onRunAction("repair") }
+    )
 
     // Free Models Catalog
     ExpressiveCard {

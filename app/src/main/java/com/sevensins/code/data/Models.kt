@@ -345,6 +345,14 @@ data class GoalSummaryData(
     val lastCheckOutput: String = ""
 )
 
+data class LiveStatusState(
+    val phase: String,
+    val detail: String = "",
+    val tone: String = "working",
+    val step: Int = 0,
+    val total: Int = 0
+)
+
 data class EngineUiState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
@@ -352,6 +360,7 @@ data class EngineUiState(
     val daemonVersion: String = "",
     val ready: Boolean = false,
     val busy: Boolean = false,
+    val liveStatus: LiveStatusState? = null,
     val sessionId: String? = null,
     val cwd: String = "",
     val title: String = "",
@@ -434,6 +443,15 @@ data class InfiniteStatusData(
     val options: InfiniteOptionsData = InfiniteOptionsData()
 )
 
+data class InfiniteDependencyItem(
+    val id: String,
+    val name: String,
+    val required: Boolean = true,
+    val status: String = "missing", // "ready" | "outdated" | "missing"
+    val version: String? = null,
+    val detail: String = ""
+)
+
 data class InfiniteOverviewData(
     val installed: Boolean = false,
     val installedVersion: String? = null,
@@ -441,9 +459,11 @@ data class InfiniteOverviewData(
     val updateAvailable: Boolean = false,
     val sidecarRunning: Boolean = false,
     val wireproxyInstalled: Boolean = false,
+    val psiphonInstalled: Boolean = false,
     val torInstalled: Boolean = false,
     val gateUrl: String = "http://127.0.0.1:18120",
     val models: List<String> = emptyList(),
+    val dependencies: List<InfiniteDependencyItem> = emptyList(),
     val status: InfiniteStatusData? = null,
     val job: EnvToolJobData? = null,
     val busy: Boolean = false,

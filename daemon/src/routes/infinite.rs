@@ -37,10 +37,10 @@ pub(super) async fn run_infinite_action(
     Json(body): Json<InfiniteActionBody>,
 ) -> impl IntoResponse {
     let action = body.action.trim().to_ascii_lowercase();
-    if !matches!(action.as_str(), "install" | "update" | "uninstall") {
+    if !matches!(action.as_str(), "install" | "update" | "repair" | "uninstall") {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "action must be install, update, or uninstall" })),
+            Json(json!({ "error": "action must be install, update, repair, or uninstall" })),
         )
             .into_response();
     }

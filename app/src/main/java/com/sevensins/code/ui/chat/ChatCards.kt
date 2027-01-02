@@ -35,17 +35,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Flag
@@ -55,10 +60,12 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -715,77 +722,330 @@ fun PlanChecklistCard(plan: List<PlanEntry>) {
     }
 }
 
+private data class ParsedPermissionPreview(
+    val categoryTitle: String,
+    val subtitle: String,
+    val primarySnippet: String,
+    val rawPayload: String,
+    val isDestructive: Boolean,
+    val icon: ImageVector
+)
+
+private fun parsePermissionPreview(perm: PermissionRequest): ParsedPermissionPreview {
+    val nameLow = perm.toolName.trim().lowercase()
+    val isQuestion = nameLow == "ask_user"
+    val rawDetail = perm.toolDetail.trim()
+    val titleTrim = perm.toolTitle.trim()
+
+    val jsonObj = runCatching {
+        if (rawDetail.startsWith("{")) org.json.JSONObject(rawDetail) else null
+    }.getOrNull()
+
+    fun jsonStr(vararg keys: String): String? {
+        for (k in keys) {
+            val v = jsonObj?.optString(k, "")?.trim()
+            if (!v.isNullOrEmpty() && v != "null") return v
+        }
+        return null
+    }
+
+    val extractedCmd = jsonStr("CommandLine", "command", "cmd", "script")
+    val extractedPath = jsonStr("path", "file_path", "Path", "target")
+    val extractedUrl = jsonStr("url", "Url")
+    val extractedSummary = jsonStr("toolSummary", "description", "summary")
+
+    val combinedCheck = "$nameLow $titleTrim ${extractedCmd.orEmpty()}".lowercase()
+    val isDestructive = !isQuestion && (
+        nameLow.contains("delete") ||
+            combinedCheck.contains("rm -rf") ||
+            combinedCheck.contains("rm -fr") ||
+            combinedCheck.contains("reset --hard") ||
+            combinedCheck.contains("push --force") ||
+            combinedCheck.contains("mkfs") ||
+            combinedCheck.contains("dd if=")
+        )
+
+    val (catTitle, icon) = when {
+        isQuestion -> "Agent Question" to Icons.Rounded.AutoAwesome
+        isDestructive -> "Destructive Action" to Icons.Rounded.WarningAmber
+        nameLow in setOf("execute", "shell", "bash", "run_command", "shell_exec", "terminal", "android_shell") ||
+            extractedCmd != null -> "Shell Command" to Icons.Rounded.Terminal
+        nameLow.contains("edit") || nameLow.contains("write") || nameLow.contains("patch") || nameLow.contains("create") ->
+            "File Modification" to Icons.Rounded.Edit
+        nameLow.contains("web") || extractedUrl != null -> "Network Request" to Icons.Rounded.Language
+        else -> "Permission Needed" to Icons.Rounded.Shield
+    }
+
+    val primarySnippet = when {
+        isQuestion -> rawDetail.ifBlank { titleTrim }
+        !extractedCmd.isNullOrBlank() -> extractedCmd
+        !extractedPath.isNullOrBlank() -> buildString {
+            append(extractedPath)
+            if (rawDetail.isNotBlank() && jsonObj == null) {
+                append("\n")
+                append(rawDetail)
+            }
+        }
+        !extractedUrl.isNullOrBlank() -> extractedUrl
+        rawDetail.isNotBlank() -> rawDetail
+        else -> titleTrim
+    }
+
+    // Avoid duplicating a huge shell command in both the header and the code box.
+    val subtitle = when {
+        isQuestion -> titleTrim.ifBlank { "Choose how to proceed" }
+        !extractedSummary.isNullOrBlank() -> extractedSummary
+        titleTrim.isNotBlank() && titleTrim != primarySnippet && titleTrim.length <= 96 && !titleTrim.contains('\n') -> titleTrim
+        !extractedPath.isNullOrBlank() -> extractedPath.substringAfterLast('/').ifBlank { extractedPath }
+        perm.toolName.isNotBlank() -> perm.toolName
+        else -> "Review before allowing"
+    }
+
+    return ParsedPermissionPreview(
+        categoryTitle = catTitle,
+        subtitle = subtitle,
+        primarySnippet = primarySnippet,
+        rawPayload = rawDetail,
+        isDestructive = isDestructive,
+        icon = icon
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PermissionOrAskCard(
     perm: PermissionRequest,
+    queueCount: Int = 1,
     onResolve: (optionId: String, autoApprove: Boolean) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     val isQuestion = perm.toolName.equals("ask_user", ignoreCase = true)
+    val preview = remember(perm.rpcId, perm.toolTitle, perm.toolDetail, perm.toolName) {
+        parsePermissionPreview(perm)
+    }
+    var showRawJson by remember(perm.rpcId) { mutableStateOf(false) }
+    val hasDistinctRaw = remember(preview) {
+        !isQuestion &&
+            preview.rawPayload.isNotBlank() &&
+            preview.rawPayload != preview.primarySnippet
+    }
+
+    val accent = when {
+        isQuestion -> scheme.primary
+        preview.isDestructive -> scheme.error
+        else -> statusColors.warning
+    }
+
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 360.dp),
         shape = RoundedCornerShape(22.dp),
         color = scheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, if (isQuestion) scheme.primary.copy(alpha = 0.5f) else statusColors.warning.copy(alpha = 0.6f))
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.48f))
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (isQuestion) Icons.Rounded.AutoAwesome else Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = if (isQuestion) scheme.primary else statusColors.warning,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = perm.toolTitle.ifBlank { if (isQuestion) "Question from agent" else "Approval needed" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = scheme.onSurface
-                )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact pinned header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(accent.copy(alpha = 0.09f))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = preview.icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = preview.categoryTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (queueCount > 1) {
+                            Surface(
+                                shape = CircleShape,
+                                color = accent.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = "1/$queueCount",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = preview.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (hasDistinctRaw) {
+                    Surface(
+                        onClick = { showRawJson = !showRawJson },
+                        shape = CircleShape,
+                        color = if (showRawJson) scheme.primaryContainer else scheme.surfaceContainerHighest
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Code,
+                                contentDescription = null,
+                                tint = if (showRawJson) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (showRawJson) "Cmd" else "JSON",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (showRawJson) scheme.onPrimaryContainer else scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (preview.primarySnippet.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val textToCopy = if (showRawJson) preview.rawPayload else preview.primarySnippet
+                                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("permission", textToCopy)))
+                            }
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy details",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
             }
-            if (perm.toolDetail.isNotBlank()) {
+
+            // Strictly bounded scrollable body so long commands NEVER push buttons off-screen
+            val bodyText = if (showRawJson && hasDistinctRaw) preview.rawPayload else preview.primarySnippet
+            if (bodyText.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = scheme.surfaceContainerLowest,
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .heightIn(min = 38.dp, max = 165.dp)
                 ) {
-                    Text(
-                        text = perm.toolDetail,
-                        style = if (isQuestion) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = bodyText,
+                                style = if (isQuestion) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = LocalCodeFontFamily.current,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                },
+                                color = if (isQuestion) scheme.onSurface else scheme.onSurface.copy(alpha = 0.92f)
+                            )
+                        }
+                    }
                 }
             }
+
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.35f))
+
+            // Always-visible pinned action footer
+            val optionsToRender = perm.options.ifEmpty {
+                listOf(
+                    com.sevensins.code.data.PermissionOption("allow_once", "Allow", "allow_once"),
+                    com.sevensins.code.data.PermissionOption("deny", "Deny", "reject_once")
+                )
+            }
             FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                perm.options.forEach { opt ->
+                optionsToRender.forEach { opt ->
                     val isReject = opt.kind.contains("reject", ignoreCase = true) ||
                         opt.optionId.contains("deny", ignoreCase = true) ||
-                        opt.optionId.contains("reject", ignoreCase = true)
-                    val isAlways = opt.optionId.contains("always", ignoreCase = true)
+                        opt.optionId.contains("reject", ignoreCase = true) ||
+                        opt.optionId.contains("cancel", ignoreCase = true)
+                    val isAlways = opt.kind.contains("always", ignoreCase = true) ||
+                        opt.optionId.contains("always", ignoreCase = true)
                     if (isReject) {
                         OutlinedButton(
                             onClick = { onResolve(opt.optionId, false) },
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.6f))
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.55f)),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Text(opt.name, color = scheme.error)
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = scheme.error, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(opt.name, color = scheme.error, style = MaterialTheme.typography.labelLarge)
                         }
                     } else {
                         Button(
                             onClick = { onResolve(opt.optionId, isAlways) },
-                            shape = RoundedCornerShape(50),
+                            shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isAlways) scheme.primaryContainer else scheme.primary,
                                 contentColor = if (isAlways) scheme.onPrimaryContainer else scheme.onPrimary
-                            )
+                            ),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 15.dp, vertical = 8.dp)
                         ) {
-                            Text(opt.name)
+                            Icon(
+                                imageVector = if (isAlways) Icons.Rounded.DoneAll else Icons.Rounded.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(opt.name, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
