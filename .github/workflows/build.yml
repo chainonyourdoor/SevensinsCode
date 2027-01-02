@@ -109,9 +109,9 @@ jobs:
           printf '%s\n' "$SIDECAR_VER" > "$GITHUB_WORKSPACE/app/src/main/assets/daemon/infinite-sidecar.version"
           ls -lh "$GITHUB_WORKSPACE/app/src/main/assets/daemon/"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.23"
+          go-version: "1.26"
 
       - name: Build static ARM64 psiphon-tunnel-core (OpenCode Infinite failover)
         continue-on-error: true
