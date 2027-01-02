@@ -12,6 +12,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -100,6 +105,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -224,6 +230,7 @@ fun ChatScreen(
     var findOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
 
     val imeVisible = WindowInsets.isImeVisible
     var wasImeVisible by remember { mutableStateOf(false) }
@@ -335,6 +342,18 @@ fun ChatScreen(
         val end = listState.layoutInfo.totalItemsCount - 1
         if (followBottom && !dragged && !findOpen && end >= 0) {
             listState.scrollToItem(end, 1_000_000)
+        }
+    }
+
+    val showScrollToBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total <= 0) return@derivedStateOf false
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            val itemsBelow = (total - 1) - lastVisible.index
+            val clippedBelowPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+            itemsBelow >= 1 || clippedBelowPx > 140
         }
     }
 
@@ -716,54 +735,100 @@ fun ChatScreen(
             }
         }
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = {
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                    })
-                },
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(itemSpacing)
         ) {
-            if (displayedMessages.isEmpty() && !findOpen) {
-                item {
-                    ExpressiveEmptyState(
-                        hasProviders = hasProviders,
-                        cwd = state.cwd,
-                        onSuggestion = onSendPrompt,
-                        onAddProvider = onOpenProviders
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        })
+                    },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(itemSpacing)
+            ) {
+                if (displayedMessages.isEmpty() && !findOpen) {
+                    item {
+                        ExpressiveEmptyState(
+                            hasProviders = hasProviders,
+                            cwd = state.cwd,
+                            onSuggestion = onSendPrompt,
+                            onAddProvider = onOpenProviders
+                        )
+                    }
+                }
+                items(displayedMessages, key = { it.id }) { msg ->
+                    ChatMessageEntry(
+                        msg = msg,
+                        connected = state.connected,
+                        chatFontSizeSp = chatFontSizeSp,
+                        codeFontSizeSp = codeFontSizeSp,
+                        onOpenFilePath = onOpenFilePath,
+                        onOpenAttachment = { att -> viewerTarget = att to false },
+                        onSaveAnswer = onSaveAnswer,
+                        onSpeakText = onSpeakText,
+                        onQuote = { snippet ->
+                            val quoted = snippet.lines().take(3).joinToString("\n") { "> $it" }
+                            onDraftChange("$quoted\n\n$draftText")
+                        }
                     )
                 }
-            }
-            items(displayedMessages, key = { it.id }) { msg ->
-                ChatMessageEntry(
-                    msg = msg,
-                    connected = state.connected,
-                    chatFontSizeSp = chatFontSizeSp,
-                    codeFontSizeSp = codeFontSizeSp,
-                    onOpenFilePath = onOpenFilePath,
-                    onOpenAttachment = { att -> viewerTarget = att to false },
-                    onSaveAnswer = onSaveAnswer,
-                    onSpeakText = onSpeakText,
-                    onQuote = { snippet ->
-                        val quoted = snippet.lines().take(3).joinToString("\n") { "> $it" }
-                        onDraftChange("$quoted\n\n$draftText")
+                val latestCompleted = state.messages.lastOrNull()
+                if (!state.busy && !findOpen && latestCompleted != null && latestCompleted.role == MessageRole.ASSISTANT && !latestCompleted.streaming && latestCompleted.text.isNotBlank()) {
+                    item(key = "followup_chips_${latestCompleted.id}") {
+                        FollowUpChipsRow(
+                            lastMessage = latestCompleted,
+                            activeMode = activeMode,
+                            onPick = onSendPrompt
+                        )
                     }
-                )
+                }
             }
-            val latestCompleted = state.messages.lastOrNull()
-            if (!state.busy && !findOpen && latestCompleted != null && latestCompleted.role == MessageRole.ASSISTANT && !latestCompleted.streaming && latestCompleted.text.isNotBlank()) {
-                item(key = "followup_chips_${latestCompleted.id}") {
-                    FollowUpChipsRow(
-                        lastMessage = latestCompleted,
-                        activeMode = activeMode,
-                        onPick = onSendPrompt
-                    )
+
+            // Floating jump-to-bottom pill button when scrolled up in chat history
+            AnimatedVisibility(
+                visible = showScrollToBottom && displayedMessages.isNotEmpty(),
+                enter = fadeIn(tween(150)) + scaleIn(tween(170), initialScale = 0.82f),
+                exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+            ) {
+                Surface(
+                    onClick = {
+                        followBottom = true
+                        val end = listState.layoutInfo.totalItemsCount - 1
+                        if (end >= 0) {
+                            scrollScope.launch {
+                                val cur = listState.firstVisibleItemIndex
+                                if (end - cur > 10) {
+                                    listState.scrollToItem((end - 6).coerceAtLeast(0))
+                                }
+                                listState.animateScrollToItem(end, 1_000_000)
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = scheme.surfaceContainerHighest,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = "Scroll to bottom",
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
