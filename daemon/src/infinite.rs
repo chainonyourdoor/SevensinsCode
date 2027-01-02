@@ -831,6 +831,7 @@ pub fn forget_mapped_opencode_session(paths: &DaemonPaths, local_sid: &str) {
 
 #[derive(Debug, Clone, Default)]
 pub struct InfiniteTurnOutcome {
+    pub external_session_id: String,
     pub text: String,
     pub thought: String,
     pub input_tokens: u64,
@@ -920,6 +921,29 @@ fn is_transport_error(msg: &str) -> bool {
         || low.contains("acp channel closed")
 }
 
+pub fn build_opencode_acp_spec(paths: &DaemonPaths, bin: PathBuf) -> AcpLaunchSpec {
+    let gate = gate_proxy_url();
+    AcpLaunchSpec {
+        label: "OpenCode Infinite".to_string(),
+        binary: bin,
+        args: vec!["acp".to_string()],
+        env: vec![
+            ("HOME".to_string(), paths.home_dir.to_string_lossy().to_string()),
+            ("HTTP_PROXY".to_string(), gate.clone()),
+            ("HTTPS_PROXY".to_string(), gate.clone()),
+            ("ALL_PROXY".to_string(), gate.clone()),
+            ("http_proxy".to_string(), gate.clone()),
+            ("https_proxy".to_string(), gate.clone()),
+            ("all_proxy".to_string(), gate),
+            ("NO_PROXY".to_string(), "127.0.0.1,localhost,::1".to_string()),
+            ("no_proxy".to_string(), "127.0.0.1,localhost,::1".to_string()),
+            ("OPENCODE_DISABLE_CHANNEL_DB".to_string(), "1".to_string()),
+            ("OPENCODE_INFINITE_FREE_RETRY".to_string(), "0".to_string()),
+            ("OPENCODE_CONFIG_CONTENT".to_string(), opencode_acp_ask_all_config()),
+        ],
+    }
+}
+
 /// Runs a turn on OpenCode Infinite's free models via persistent `opencode acp`
 /// routed through `infinite-sidecar`'s rotating gate (`127.0.0.1:18120`), with live streaming,
 /// interactive permission cards, mid-turn mode switching, and automatic exit-IP recovery.
@@ -979,26 +1003,7 @@ pub async fn run_infinite_turn(
         _ => "build",
     };
 
-    let gate = gate_proxy_url();
-    let launch_spec = AcpLaunchSpec {
-        label: "OpenCode Infinite".to_string(),
-        binary: bin,
-        args: vec!["acp".to_string()],
-        env: vec![
-            ("HOME".to_string(), paths.home_dir.to_string_lossy().to_string()),
-            ("HTTP_PROXY".to_string(), gate.clone()),
-            ("HTTPS_PROXY".to_string(), gate.clone()),
-            ("ALL_PROXY".to_string(), gate.clone()),
-            ("http_proxy".to_string(), gate.clone()),
-            ("https_proxy".to_string(), gate.clone()),
-            ("all_proxy".to_string(), gate.clone()),
-            ("NO_PROXY".to_string(), "127.0.0.1,localhost,::1".to_string()),
-            ("no_proxy".to_string(), "127.0.0.1,localhost,::1".to_string()),
-            ("OPENCODE_DISABLE_CHANNEL_DB".to_string(), "1".to_string()),
-            ("OPENCODE_INFINITE_FREE_RETRY".to_string(), "0".to_string()),
-            ("OPENCODE_CONFIG_CONTENT".to_string(), opencode_acp_ask_all_config()),
-        ],
-    };
+    let launch_spec = build_opencode_acp_spec(paths, bin);
     let turn_cfg = AcpTurnConfig {
         model_id: Some(model_arg),
         mode_id: Some(acp_mode.to_string()),
@@ -1091,6 +1096,7 @@ pub async fn run_infinite_turn(
                     save_mapped_opencode_session(paths, local_session_id, &out.external_session_id);
                 }
                 return Ok(InfiniteTurnOutcome {
+                    external_session_id: out.external_session_id,
                     text: out.text,
                     thought: out.thought,
                     input_tokens: out.input_tokens,

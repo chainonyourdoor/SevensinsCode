@@ -8,9 +8,19 @@ use crate::engine::tools::fs::short_rel;
 use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const REPO_MAP_CACHE_TTL: Duration = Duration::from_secs(45);
+
+fn repo_map_cache() -> &'static Mutex<HashMap<(PathBuf, PathBuf, usize), (Instant, String)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf, usize), (Instant, String)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone)]
 pub struct SymbolDef {
@@ -207,7 +217,18 @@ pub fn code_graph_tool(args: &Value, ctx: &ToolContext) -> ToolExecResult {
 }
 
 /// Build an Aider-style compact Repo Map for system prompt injection or inspection.
+/// Cached briefly per `(scan_root, workspace_root, max_chars)` to avoid walking the repository
+/// on every turn/iteration while still staying fresh across edits.
 pub fn build_repo_map(scan_root: &Path, workspace_root: &Path, max_chars: usize) -> String {
+    let key = (scan_root.to_path_buf(), workspace_root.to_path_buf(), max_chars);
+    if let Ok(cache) = repo_map_cache().lock() {
+        if let Some((built_at, cached)) = cache.get(&key) {
+            if built_at.elapsed() < REPO_MAP_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+
     let syms = index_workspace_symbols(scan_root, workspace_root);
     let mut by_file: BTreeMap<String, Vec<SymbolDef>> = BTreeMap::new();
     for s in syms {
@@ -228,6 +249,16 @@ pub fn build_repo_map(scan_root: &Path, workspace_root: &Path, max_chars: usize)
             break;
         }
         out.push_str(&block);
+    }
+
+    if let Ok(mut cache) = repo_map_cache().lock() {
+        if cache.len() >= 16 {
+            cache.retain(|_, (t, _)| t.elapsed() < REPO_MAP_CACHE_TTL);
+            if cache.len() >= 16 {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), out.clone()));
     }
     out
 }

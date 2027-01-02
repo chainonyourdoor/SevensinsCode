@@ -35,8 +35,10 @@ use base64::Engine;
 use futures_util::future::join_all;
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -195,10 +197,9 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             .map(|m| m.attachments.clone())
             .unwrap_or_default();
 
-        let last_synced = crate::agy::load_mapped_agy_session(&params.paths, &sid)
-            .map(|m| m.last_synced_msg_count)
-            .unwrap_or(0);
-        let enriched_prompt = build_external_prompt_with_handoff(
+        let external = crate::agy::load_mapped_agy_session(&params.paths, &sid);
+        let last_synced = external.as_ref().map(|m| m.last_synced_msg_count).unwrap_or(0);
+        let ext_prompt_bundle = build_external_prompt_bundle(
             &params.paths,
             &params.db,
             &session,
@@ -207,7 +208,22 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             last_synced,
             &latest_user_text,
         );
-        let before_snap = snapshot_workspace_files(&cwd_path);
+        let context_synced = match external.as_ref().map(|m| m.external_id.as_str()) {
+            Some(ext_id) if !ext_id.is_empty() => {
+                params
+                    .agy_acp
+                    .context_already_sent(ext_id, ext_prompt_bundle.context_hash)
+                    .await
+            }
+            _ => false,
+        };
+        let acp_prompt = if context_synced {
+            &ext_prompt_bundle.compact_prompt
+        } else {
+            &ext_prompt_bundle.full_prompt
+        };
+        let cwd_snap = cwd_path.clone();
+        let snap_task = tokio::task::spawn_blocking(move || snapshot_workspace_files(&cwd_snap));
 
         let events_c = params.events.clone();
         let active_sid_c = Arc::clone(&params.active_session_id);
@@ -414,8 +430,9 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                     mode_id: is_plan_mode.then(|| "plan".to_string()),
                     thought_level: None,
                 };
-                let external = crate::agy::load_mapped_agy_session(&params.paths, &sid);
-                params
+                let ctx_hash = ext_prompt_bundle.context_hash;
+                let agy_acp_mark = Arc::clone(&params.agy_acp);
+                let run_out = params
                     .agy_acp
                     .run_turn(
                         &spec,
@@ -423,7 +440,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         external.as_ref().map(|m| m.external_id.as_str()),
                         &cwd_path,
                         &config,
-                        &enriched_prompt,
+                        acp_prompt,
                         &latest_attachments,
                         Arc::clone(&params.db),
                         perm_mode,
@@ -431,15 +448,19 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         params.cancel_rx.clone(),
                         acp_tx,
                     )
-                    .await
-                    .map(|out| {
+                    .await;
+                match run_out {
+                    Ok(out) => {
+                        agy_acp_mark
+                            .mark_context_sent(&out.external_session_id, ctx_hash)
+                            .await;
                         crate::agy::save_mapped_agy_session(
                             &params.paths,
                             &sid,
                             &out.external_session_id,
                             last_synced,
                         );
-                        crate::agy::AgyTurnOutcome {
+                        Ok(crate::agy::AgyTurnOutcome {
                             text: out.text,
                             thought: out.thought,
                             input_tokens: out.input_tokens,
@@ -447,8 +468,10 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                             cache_read_tokens: out.cache_read_tokens,
                             duration_ms: out.duration_ms,
                             first_token_ms: out.first_token_ms,
-                        }
-                    })
+                        })
+                    }
+                    Err(e) => Err(e),
+                }
             }
         };
         let _ = forwarder.await;
@@ -552,7 +575,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                         &effective_model_ref,
                         thinking.as_str(),
                         &session.mode,
-                        &enriched_prompt,
+                        &ext_prompt_bundle.full_prompt,
                         live_perm == PermissionMode::FullAccess,
                         params.cancel_rx.clone(),
                         move |ch| {
@@ -598,7 +621,14 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             Err(e) => Some(e),
         };
 
-        record_external_checkpoints(&params.db, &sid, &assistant_id, &cwd_path, &before_snap);
+        let before_snap = snap_task.await.unwrap_or_default();
+        spawn_external_checkpoints(
+            Arc::clone(&params.db),
+            sid.clone(),
+            assistant_id.clone(),
+            cwd_path.clone(),
+            before_snap,
+        );
         finalize_turn_skill_proposals(
             &params.paths,
             &sid,
@@ -638,10 +668,9 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             .find(|m| m.role == "USER")
             .map(|m| m.attachments.clone())
             .unwrap_or_default();
-        let last_synced = crate::infinite::load_mapped_infinite_session(&params.paths, &sid)
-            .map(|m| m.last_synced_msg_count)
-            .unwrap_or(0);
-        let enriched_prompt = build_external_prompt_with_handoff(
+        let mapped_inf = crate::infinite::load_mapped_infinite_session(&params.paths, &sid);
+        let last_synced = mapped_inf.as_ref().map(|m| m.last_synced_msg_count).unwrap_or(0);
+        let ext_prompt_bundle = build_external_prompt_bundle(
             &params.paths,
             &params.db,
             &session,
@@ -650,7 +679,22 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             last_synced,
             &latest_user_text,
         );
-        let before_snap = snapshot_workspace_files(&cwd_path);
+        let context_synced = match mapped_inf.as_ref().map(|m| m.external_id.as_str()) {
+            Some(ext_id) if !ext_id.is_empty() => {
+                params
+                    .infinite_acp
+                    .context_already_sent(ext_id, ext_prompt_bundle.context_hash)
+                    .await
+            }
+            _ => false,
+        };
+        let inf_prompt = if context_synced {
+            &ext_prompt_bundle.compact_prompt
+        } else {
+            &ext_prompt_bundle.full_prompt
+        };
+        let cwd_snap = cwd_path.clone();
+        let snap_task = tokio::task::spawn_blocking(move || snapshot_workspace_files(&cwd_snap));
         let is_viewed = params.active_session_id.lock().await.as_deref() == Some(sid.as_str());
         let events_c = params.events.clone();
         let active_sid_c = Arc::clone(&params.active_session_id);
@@ -877,7 +921,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             &effective_model_ref,
             thinking.as_str(),
             &session.mode,
-            &enriched_prompt,
+            inf_prompt,
             &latest_attachments,
             Arc::clone(&params.db),
             perm_mode,
@@ -890,6 +934,12 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
 
         let turn_error = match inf_res {
             Ok(out) => {
+                if !out.external_session_id.is_empty() {
+                    params
+                        .infinite_acp
+                        .mark_context_sent(&out.external_session_id, ext_prompt_bundle.context_hash)
+                        .await;
+                }
                 session.total_input_tokens = session.total_input_tokens.saturating_add(out.input_tokens);
                 session.total_output_tokens = session.total_output_tokens.saturating_add(out.output_tokens);
                 session.total_cache_read = session.total_cache_read.saturating_add(out.cache_read_tokens);
@@ -919,7 +969,14 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             Err(e) => Some(e),
         };
 
-        record_external_checkpoints(&params.db, &sid, &assistant_id, &cwd_path, &before_snap);
+        let before_snap = snap_task.await.unwrap_or_default();
+        spawn_external_checkpoints(
+            Arc::clone(&params.db),
+            sid.clone(),
+            assistant_id.clone(),
+            cwd_path.clone(),
+            before_snap,
+        );
         finalize_turn_skill_proposals(
             &params.paths,
             &sid,
@@ -952,18 +1009,22 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
     let mut turn_error: Option<String> = None;
     let mut stop_hook_nudged = false;
 
-    // Lazy-connect configured native MCP servers once per daemon/reload (bounded timeout so broken MCP can never freeze chat)
-    let _ = tokio::time::timeout(
-        Duration::from_secs(8),
-        params.mcp.ensure_loaded(Some(&cwd_path)),
-    )
-    .await;
+    // Lazy-connect configured native MCP servers only in Code mode (Chat & Plan never expose MCP tools)
+    if !is_chat_mode && !is_plan_mode {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(8),
+            params.mcp.ensure_loaded(Some(&cwd_path)),
+        )
+        .await;
+    }
+
+    let store = load_effective_providers(&params.paths);
+    let secrets = collect_all_secret_keys(&store);
 
     // Compact older turns durably before they crowd out this one.
     let window = estimate_context_window(&effective_model_ref);
     let limit = session.auto_compact_tokens.unwrap_or_else(|| (window * 80) / 100).max(16_000);
     if estimate_request_tokens("", &llm_history.history, &[]) > limit * 3 / 4 {
-        let store = load_effective_providers(&params.paths);
         let summarizer = Summarizer {
             http: &params.http,
             store: &store,
@@ -994,6 +1055,42 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
         }
     }
 
+    // Build tool definitions and system prompt once per turn (not per tool iteration)
+    // to eliminate redundant disk scans and preserve LLM KV prompt caching across tool loops.
+    let mut tool_defs = if is_chat_mode {
+        Vec::new()
+    } else {
+        all_tool_defs(is_plan_mode)
+    };
+    if !is_chat_mode {
+        tool_defs.push(subagent_tool_def());
+    }
+    if !is_plan_mode && !is_chat_mode {
+        tool_defs.extend(params.mcp.llm_tool_defs().await);
+    }
+
+    let mut system_prompt = {
+        let p_paths = params.paths.clone();
+        let p_db = Arc::clone(&params.db);
+        let p_session = session.clone();
+        let p_cwd = cwd_path.clone();
+        let p_user = latest_user_text.clone();
+        tokio::task::spawn_blocking(move || {
+            build_system_prompt(&p_paths, &p_db, &p_session, &p_cwd, &p_user, is_plan_mode)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            build_system_prompt(
+                &params.paths,
+                &params.db,
+                &session,
+                &cwd_path,
+                &latest_user_text,
+                is_plan_mode,
+            )
+        })
+    };
+
     for iter in 0..MAX_AGENT_ITERATIONS {
         if *params.cancel_rx.borrow() {
             turn_error = Some("Cancelled".to_string());
@@ -1016,29 +1113,6 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
 
         // Shrink old tool outputs to keep context window crisp
         shrink_stale_tool_results(&mut llm_history.history, 8);
-
-        let store = load_effective_providers(&params.paths);
-        let secrets = collect_all_secret_keys(&store);
-        let mut tool_defs = if is_chat_mode {
-            Vec::new()
-        } else {
-            all_tool_defs(is_plan_mode)
-        };
-        if !is_chat_mode {
-            tool_defs.push(subagent_tool_def());
-        }
-        if !is_plan_mode && !is_chat_mode {
-            tool_defs.extend(params.mcp.llm_tool_defs().await);
-        }
-
-        let system_prompt = build_system_prompt(
-            &params.paths,
-            &params.db,
-            &session,
-            &cwd_path,
-            &latest_user_text,
-            is_plan_mode,
-        );
 
         let est_window = estimate_context_window(&effective_model_ref);
         session.context_size = est_window;
@@ -1065,6 +1139,19 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
                 session.summary = new_summary;
                 session.updated_at = chrono::Utc::now().timestamp_millis();
                 let _ = params.db.update_session_progress(&session);
+                // Refresh system_prompt only when compaction actually changed session.summary
+                let p_paths = params.paths.clone();
+                let p_db = Arc::clone(&params.db);
+                let p_session = session.clone();
+                let p_cwd = cwd_path.clone();
+                let p_user = latest_user_text.clone();
+                if let Ok(rebuilt) = tokio::task::spawn_blocking(move || {
+                    build_system_prompt(&p_paths, &p_db, &p_session, &p_cwd, &p_user, is_plan_mode)
+                })
+                .await
+                {
+                    system_prompt = rebuilt;
+                }
             }
         }
 
@@ -1092,7 +1179,7 @@ pub async fn run_agent_turn(mut params: RunParams) -> Result<NativeSessionRecord
             model: effective_model_ref.clone(),
             system_prompt: system_prompt.clone(),
             messages: llm_history.history.clone(),
-            tools: tool_defs,
+            tools: tool_defs.clone(),
             thinking,
             max_tokens: 16_384,
         };
@@ -2220,20 +2307,23 @@ pub fn build_system_prompt(
         ));
     }
 
-    // Inject compact available skills catalog (full SKILL.md loaded on demand via load_skill)
-    let skills = list_available_skills(paths, cwd);
-    if !skills.is_empty() {
-        prompt.push_str("\n## Available Skills (call load_skill to read full instructions)\n");
-        for sk in skills.iter().take(24) {
-            prompt.push_str(&format!("- `{}` ({}): {}\n", sk.name, sk.source, sk.description));
+    // Skip workspace skills catalog & repository symbol walk in fast CHAT mode (tools are disabled)
+    if !is_chat_mode {
+        // Inject compact available skills catalog (full SKILL.md loaded on demand via load_skill)
+        let skills = list_available_skills(paths, cwd);
+        if !skills.is_empty() {
+            prompt.push_str("\n## Available Skills (call load_skill to read full instructions)\n");
+            for sk in skills.iter().take(24) {
+                prompt.push_str(&format!("- `{}` ({}): {}\n", sk.name, sk.source, sk.description));
+            }
         }
-    }
 
-    // Inject compact Aider-style Repo Map so the agent sees project symbols immediately
-    let repo_map = build_repo_map(cwd, cwd, 2800);
-    if !repo_map.trim().is_empty() {
-        prompt.push_str("\n## Workspace Repo Map\n");
-        prompt.push_str(&repo_map);
+        // Inject compact Aider-style Repo Map so the agent sees project symbols immediately
+        let repo_map = build_repo_map(cwd, cwd, 2800);
+        if !repo_map.trim().is_empty() {
+            prompt.push_str("\n## Workspace Repo Map\n");
+            prompt.push_str(&repo_map);
+        }
     }
 
     prompt
@@ -2317,10 +2407,17 @@ fn estimate_request_tokens(
     total
 }
 
-/// Builds a compact shared context envelope for external backends (`agy acp` and `opencode-infinite`)
-/// so Active Agent Profile (SOUL.md, AGENTS.md, profile memory/skills), global/project memories,
-/// pinned session rules, caveman style, and cross-model handoff turns from other models are shared seamlessly.
-fn build_external_prompt_with_handoff(
+struct ExternalPromptBundle {
+    full_prompt: String,
+    compact_prompt: String,
+    context_hash: u64,
+}
+
+/// Builds both a full shared-context envelope and a compact follow-up prompt (for already-warm
+/// ACP sessions whose static context hash hasn't changed), so Agy & OpenCode Infinite don't
+/// re-send ~5 KB of SOUL.md/AGENTS.md/memories on every turn while still picking up edits &
+/// cross-model handoffs immediately.
+fn build_external_prompt_bundle(
     paths: &DaemonPaths,
     db: &Arc<EngineDb>,
     session: &NativeSessionRecord,
@@ -2328,14 +2425,14 @@ fn build_external_prompt_with_handoff(
     initial_ui_msgs: &[ChatMessage],
     last_synced_msg_count: usize,
     latest_user_text: &str,
-) -> String {
-    let mut ctx = String::new();
+) -> ExternalPromptBundle {
+    let mut static_ctx = String::new();
 
     // 1) Active Agent Profile (SOUL.md, AGENTS.md, profile memory & skills + self-learning rule)
     let profile_block = crate::profiles::build_profile_prompt_block(paths, latest_user_text);
     if !profile_block.trim().is_empty() {
-        ctx.push_str(profile_block.trim());
-        ctx.push('\n');
+        static_ctx.push_str(profile_block.trim());
+        static_ctx.push('\n');
     }
 
     // 2) Caveman output style
@@ -2346,9 +2443,9 @@ fn build_external_prompt_with_handoff(
         .map(|s| s.as_str())
         .unwrap_or("off");
     match caveman_mode {
-        "lite" => ctx.push_str("\n[Output style: Caveman Lite — tight, direct, zero filler.]\n"),
-        "full" => ctx.push_str("\n[Output style: Caveman Full — terse, high-signal fragments, exact code/paths.]\n"),
-        "ultra" => ctx.push_str("\n[Output style: Caveman Ultra — telegraphic shorthand, exact code/commands only.]\n"),
+        "lite" => static_ctx.push_str("\n[Output style: Caveman Lite — tight, direct, zero filler.]\n"),
+        "full" => static_ctx.push_str("\n[Output style: Caveman Full — terse, high-signal fragments, exact code/paths.]\n"),
+        "ultra" => static_ctx.push_str("\n[Output style: Caveman Ultra — telegraphic shorthand, exact code/commands only.]\n"),
         _ => {}
     }
 
@@ -2358,7 +2455,7 @@ fn build_external_prompt_with_handoff(
         if let Ok(raw) = fs::read_to_string(&ws_agents) {
             let clipped: String = raw.trim().chars().take(3500).collect();
             if !clipped.is_empty() {
-                ctx.push_str(&format!("\n### Workspace AGENTS.md\n{clipped}\n"));
+                static_ctx.push_str(&format!("\n### Workspace AGENTS.md\n{clipped}\n"));
             }
         }
     }
@@ -2379,62 +2476,97 @@ fn build_external_prompt_with_handoff(
             .take(16)
             .collect();
         if !active_mems.is_empty() {
-            ctx.push_str("\n### Shared Memories\n");
+            static_ctx.push_str("\n### Shared Memories\n");
             for m in active_mems {
-                ctx.push_str(&format!("- [{}|{}] {}\n", m.folder, m.scope, m.content));
+                static_ctx.push_str(&format!("- [{}|{}] {}\n", m.folder, m.scope, m.content));
             }
         }
     }
 
     // 5) Pinned session instructions & compaction summary
     if !session.pinned_instructions.trim().is_empty() {
-        ctx.push_str(&format!(
+        static_ctx.push_str(&format!(
             "\n### Pinned Session Instructions\n{}\n",
             session.pinned_instructions.trim()
         ));
     }
     if !session.summary.trim().is_empty() {
-        ctx.push_str(&format!(
+        static_ctx.push_str(&format!(
             "\n### Conversation Summary\n{}\n",
             session.summary.trim()
         ));
     }
 
+    let mut hasher = DefaultHasher::new();
+    static_ctx.hash(&mut hasher);
+    let context_hash = hasher.finish();
+
     // 6) Cross-Model Handoff: prior turns completed by other models since last_synced_msg_count
+    let mut handoff_ctx = String::new();
     let prior_end = initial_ui_msgs.len().saturating_sub(1);
     if prior_end > last_synced_msg_count {
         let missed = &initial_ui_msgs[last_synced_msg_count..prior_end];
         if !missed.is_empty() {
-            ctx.push_str("\n### Cross-Model Session Handoff (completed by another model in this same chat)\n");
+            handoff_ctx.push_str("### Cross-Model Session Handoff (completed by another model in this same chat)\n");
             for msg in missed.iter().rev().take(12).rev() {
                 let role = if msg.role == "USER" { "User" } else { "Assistant" };
                 let body: String = msg.text.trim().chars().take(700).collect();
                 if !body.is_empty() {
-                    ctx.push_str(&format!("- **{role}**: {body}\n"));
+                    handoff_ctx.push_str(&format!("- **{role}**: {body}\n"));
                 } else if !msg.tools.is_empty() {
                     let tnames: Vec<&str> = msg.tools.iter().take(6).map(|t| t.name.as_str()).collect();
-                    ctx.push_str(&format!("- **{role} ran tools**: {}\n", tnames.join(", ")));
+                    handoff_ctx.push_str(&format!("- **{role} ran tools**: {}\n", tnames.join(", ")));
                 }
             }
         }
     }
 
-    if ctx.trim().is_empty() {
+    let full_ctx = match (static_ctx.trim().is_empty(), handoff_ctx.trim().is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => static_ctx.trim().to_string(),
+        (true, false) => handoff_ctx.trim().to_string(),
+        (false, false) => format!("{}\n\n{}", static_ctx.trim(), handoff_ctx.trim()),
+    };
+
+    let full_prompt = if full_ctx.is_empty() {
         latest_user_text.to_string()
     } else {
         format!(
-            "<sevensinscode_shared_context>\n{}\n</sevensinscode_shared_context>\n\n{}",
-            ctx.trim(),
-            latest_user_text
+            "<sevensinscode_shared_context>\n{full_ctx}\n</sevensinscode_shared_context>\n\n{latest_user_text}"
         )
+    };
+    let compact_prompt = if handoff_ctx.trim().is_empty() {
+        latest_user_text.to_string()
+    } else {
+        format!(
+            "<sevensinscode_shared_context>\n{}\n</sevensinscode_shared_context>\n\n{latest_user_text}",
+            handoff_ctx.trim()
+        )
+    };
+
+    ExternalPromptBundle {
+        full_prompt,
+        compact_prompt,
+        context_hash,
     }
+}
+
+fn has_git_root(cwd: &Path) -> bool {
+    let mut cur = Some(cwd);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            return true;
+        }
+        cur = dir.parent();
+    }
+    false
 }
 
 /// Snapshots currently modified git-tracked files before an external turn (`agy` / `opencode`)
 /// so any edits made by the external agent can be recorded into SevensinsCode's Undo checkpoints.
 fn snapshot_workspace_files(cwd: &Path) -> HashMap<String, Option<Vec<u8>>> {
     let mut snap = HashMap::new();
-    if !cwd.is_dir() {
+    if !cwd.is_dir() || !has_git_root(cwd) {
         return snap;
     }
     let out = std::process::Command::new("git")
@@ -2467,6 +2599,21 @@ fn snapshot_workspace_files(cwd: &Path) -> HashMap<String, Option<Vec<u8>>> {
         }
     }
     snap
+}
+
+fn spawn_external_checkpoints(
+    db: Arc<EngineDb>,
+    sid: String,
+    assistant_id: String,
+    cwd: PathBuf,
+    before_snap: HashMap<String, Option<Vec<u8>>>,
+) {
+    if !cwd.is_dir() || !has_git_root(&cwd) {
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        record_external_checkpoints(&db, &sid, &assistant_id, &cwd, &before_snap);
+    });
 }
 
 fn record_external_checkpoints(

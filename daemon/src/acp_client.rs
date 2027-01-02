@@ -272,17 +272,54 @@ pub(crate) fn pick_allow_option(
         })
 }
 
-fn extract_config_option_ids(val: &Value) -> HashSet<String> {
-    let mut ids = HashSet::new();
+struct ExtractedConfigState {
+    ids: HashSet<String>,
+    model: Option<String>,
+    mode: Option<String>,
+    effort: Option<String>,
+}
+
+fn extract_config_option_state(val: &Value) -> ExtractedConfigState {
+    let mut state = ExtractedConfigState {
+        ids: HashSet::new(),
+        model: val
+            .get("models")
+            .and_then(|m| m.get("currentModelId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from),
+        mode: val
+            .get("modes")
+            .and_then(|m| m.get("currentModeId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from),
+        effort: None,
+    };
     let Some(arr) = val.get("configOptions").and_then(Value::as_array) else {
-        return ids;
+        return state;
     };
     for item in arr {
-        if let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            ids.insert(id.to_string());
+        let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        state.ids.insert(id.to_string());
+        let cur = item
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+        if cur.is_none() {
+            continue;
+        }
+        match id {
+            "model" => state.model = cur,
+            "mode" => state.mode = cur,
+            "thought_level" | "reasoning_effort" | "variant" => state.effort = cur,
+            _ => {}
         }
     }
-    ids
+    state
 }
 
 struct AcpProc {
@@ -296,6 +333,9 @@ struct AcpProc {
     applied_config: HashMap<String, (Option<String>, Option<String>, Option<String>)>,
     /// Config option IDs advertised by the ACP runtime for each external session ID.
     session_config_ids: HashMap<String, HashSet<String>>,
+    /// Hash of the last `<sevensinscode_shared_context>` envelope delivered per external session ID
+    /// so unchanged profile/memory/rules blocks aren't re-sent on every warm follow-up turn.
+    sent_context_hash: HashMap<String, u64>,
 }
 
 struct ActiveTurnSink {
@@ -421,6 +461,33 @@ impl AcpClient {
         }
     }
 
+    /// Opportunistically spawns and initializes the persistent ACP process in the background
+    /// without blocking any active user turn.
+    pub async fn prewarm(self: &Arc<Self>, spec: &AcpLaunchSpec, cwd: &Path) {
+        let Ok(_guard) = self.turn_lock.try_lock() else {
+            return;
+        };
+        let _ = self.ensure_started(spec, cwd).await;
+    }
+
+    /// True when the ACP process is currently alive, has `ext_sid` loaded, and already received
+    /// an identical shared-context hash in this live session.
+    pub async fn context_already_sent(&self, ext_sid: &str, hash: u64) -> bool {
+        let inner = self.inner.lock().await;
+        let Some(ref p) = inner.proc else {
+            return false;
+        };
+        p.loaded_sessions.contains(ext_sid) && p.sent_context_hash.get(ext_sid) == Some(&hash)
+    }
+
+    /// Records that `ext_sid` has received the shared-context envelope with `hash`.
+    pub async fn mark_context_sent(&self, ext_sid: &str, hash: u64) {
+        let mut inner = self.inner.lock().await;
+        if let Some(ref mut p) = inner.proc {
+            p.sent_context_hash.insert(ext_sid.to_string(), hash);
+        }
+    }
+
     pub async fn respond_permission(&self, rpc_id: Value, option_id: &str) -> Result<(), String> {
         let outcome = if option_id == "reject" || option_id == "cancel" {
             json!({ "outcome": "cancelled" })
@@ -502,6 +569,7 @@ impl AcpClient {
                 loaded_sessions: HashSet::new(),
                 applied_config: HashMap::new(),
                 session_config_ids: HashMap::new(),
+                sent_context_hash: HashMap::new(),
             });
             g
         };
@@ -905,12 +973,18 @@ impl AcpClient {
                     .await;
                 match load_res {
                     Ok(load_val) => {
-                        let advertised = extract_config_option_ids(&load_val);
+                        let parsed = extract_config_option_state(&load_val);
                         let mut inner = self.inner.lock().await;
                         if let Some(ref mut p) = inner.proc {
                             p.loaded_sessions.insert(existing.to_string());
-                            if !advertised.is_empty() {
-                                p.session_config_ids.insert(existing.to_string(), advertised);
+                            if !parsed.ids.is_empty() {
+                                p.session_config_ids.insert(existing.to_string(), parsed.ids);
+                            }
+                            if parsed.model.is_some() || parsed.mode.is_some() || parsed.effort.is_some() {
+                                p.applied_config.insert(
+                                    existing.to_string(),
+                                    (parsed.model, parsed.mode, parsed.effort),
+                                );
                             }
                         }
                         existing.to_string()
@@ -953,9 +1027,9 @@ impl AcpClient {
                     .await;
                 match res {
                     Ok(val) => {
-                        let refreshed = extract_config_option_ids(&val);
-                        if !refreshed.is_empty() {
-                            known_config_ids = refreshed;
+                        let refreshed = extract_config_option_state(&val);
+                        if !refreshed.ids.is_empty() {
+                            known_config_ids = refreshed.ids;
                         }
                         next_model = Some(model_id.clone());
                     }
@@ -1084,13 +1158,19 @@ impl AcpClient {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| "Missing sessionId in ACP session/new response".to_string())?
             .to_string();
-        let advertised = extract_config_option_ids(&res);
+        let parsed = extract_config_option_state(&res);
         {
             let mut inner = self.inner.lock().await;
             if let Some(ref mut p) = inner.proc {
                 p.loaded_sessions.insert(sid.clone());
-                if !advertised.is_empty() {
-                    p.session_config_ids.insert(sid.clone(), advertised);
+                if !parsed.ids.is_empty() {
+                    p.session_config_ids.insert(sid.clone(), parsed.ids);
+                }
+                if parsed.model.is_some() || parsed.mode.is_some() || parsed.effort.is_some() {
+                    p.applied_config.insert(
+                        sid.clone(),
+                        (parsed.model, parsed.mode, parsed.effort),
+                    );
                 }
             }
         }

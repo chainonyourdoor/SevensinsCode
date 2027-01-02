@@ -101,6 +101,46 @@ impl NativeEngine {
     pub fn start_background_services(self: &Arc<Self>) {
         scheduler::spawn_scheduler_loop(Arc::clone(self));
         telegram::spawn_telegram_bot_loop(Arc::clone(self));
+
+        // Pre-warm the active ACP runtime in the background so the first chat turn
+        // after daemon/container startup doesn't pay a 2-6s cold-spawn penalty.
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            let prefs = load_daemon_prefs(&engine.paths);
+            let default_cwd = prefs
+                .last_cwd
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| engine.paths.default_workspace());
+            let last_model = prefs
+                .last_config
+                .get("model")
+                .map(|s| s.as_str())
+                .unwrap_or("");
+
+            if last_model.starts_with(&format!("{}/", crate::infinite::INFINITE_PROVIDER_ID)) {
+                if let Some(bin) = crate::infinite::find_opencode_binary(&engine.paths) {
+                    crate::infinite::register_opencode_plugin(&engine.paths);
+                    let spec = crate::infinite::build_opencode_acp_spec(&engine.paths, bin);
+                    engine.infinite_acp.prewarm(&spec, &default_cwd).await;
+                }
+            } else if last_model.is_empty()
+                || last_model.starts_with(&format!("{}/", crate::agy::AGY_PROVIDER_ID))
+            {
+                if let Some(binary) = crate::agy::find_agy_binary(&engine.paths) {
+                    if !crate::agy::list_signed_in_accounts(&engine.paths).is_empty() {
+                        let spec = crate::acp_client::AcpLaunchSpec {
+                            label: "Agy".to_string(),
+                            binary,
+                            args: vec!["acp".to_string()],
+                            env: crate::agy::agy_cmd_env(&engine.paths.home_dir),
+                        };
+                        engine.agy_acp.prewarm(&spec, &default_cwd).await;
+                    }
+                }
+            }
+        });
     }
 
     /// True while restarting the daemon would cut off work in progress.
